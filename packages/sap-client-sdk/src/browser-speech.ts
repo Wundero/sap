@@ -40,6 +40,8 @@ export interface BrowserSpeechSynthesisLike {
   getVoices(): BrowserSpeechVoiceLike[];
   speak(utterance: BrowserUtteranceLike): void;
   cancel(): void;
+  pause?(): void;
+  resume?(): void;
   addEventListener?(type: "voiceschanged", listener: () => void): void;
   removeEventListener?(type: "voiceschanged", listener: () => void): void;
 }
@@ -120,8 +122,22 @@ export function createBrowserSpeechSynthesizer(
     return available;
   };
 
+  const completedSentences: string[] = [];
+  let currentSentence = "";
   const synthesizer: SpeechSynthesizer & { readonly privacyCaveat: string } = {
     privacyCaveat: BROWSER_SPEECH_PRIVACY_CAVEAT,
+    get spokenText(): string {
+      return [...completedSentences, currentSentence]
+        .map((sentence) => sentence.trim())
+        .filter((sentence) => sentence.length > 0)
+        .join(" ");
+    },
+    pause(): void {
+      if (!closed) speech.pause?.();
+    },
+    resume(): void {
+      if (!closed) speech.resume?.();
+    },
     get languages(): string[] {
       return readLanguages();
     },
@@ -186,6 +202,8 @@ export function createBrowserSpeechSynthesizer(
           },
         );
       }
+      completedSentences.length = 0;
+      currentSentence = "";
       let sentenceIndex = 0;
       for await (const sentence of streamSpeechSentences(text, {
         ...(options.cleanup === undefined && streamOptions.cleanup === undefined
@@ -200,6 +218,7 @@ export function createBrowserSpeechSynthesizer(
         }
         throwIfSpeechAborted(streamOptions.signal);
         const textId = String(sentenceIndex++);
+        currentSentence = sentence;
         const utterance = new Utterance(sentence);
         utterance.text = sentence;
         utterance.lang = selectedVoice?.lang ?? requestedLanguage ?? "";
@@ -271,6 +290,8 @@ export function createBrowserSpeechSynthesizer(
           speech.speak(utterance);
         });
         throwIfSpeechAborted(streamOptions.signal);
+        completedSentences.push(sentence);
+        currentSentence = "";
         yield {
           audio: new Float32Array(0),
           sampleRate: 0,

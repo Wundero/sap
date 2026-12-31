@@ -160,11 +160,11 @@ interface PendingBarge {
 
 interface ActiveSpeech {
   player: SpeechPlayer;
+  speaker: SpeechSynthesizer;
   interrupted: boolean;
   reason: VoiceInterruptedReason | null;
   snapshot: SpeechPlayerSnapshot | null;
   replySignal: AbortController | null;
-  inputText: string;
 }
 
 export interface VoiceCoreDeps {
@@ -212,6 +212,11 @@ export class VoiceCore {
 
   public getState(): VoiceSessionState {
     const snapshot = this.activeSpeech?.player.getState() ?? null;
+    const activeSpoken = this.activeSpeech?.speaker.spokenText;
+    const spokenText =
+      activeSpoken !== undefined && activeSpoken.length >= (snapshot?.spokenText.length ?? 0)
+        ? activeSpoken
+        : (snapshot?.spokenText ?? this.lastSpokenText);
     return {
       state: this.state,
       mode: this.mode,
@@ -219,7 +224,7 @@ export class VoiceCore {
       transcript: this.transcript,
       error: this.error,
       heardText: snapshot?.heardText ?? this.lastHeardText,
-      spokenText: snapshot?.spokenText ?? this.lastSpokenText,
+      spokenText,
     };
   }
 
@@ -260,6 +265,8 @@ export class VoiceCore {
 
   public beginListening(): void {
     if (this.closed) return;
+    this.lastTurnAbort?.abort();
+    this.lastTurnAbort = null;
     this.cancelActiveTurn();
     this.cancelConversationState();
     this.preRoll = [];
@@ -273,6 +280,8 @@ export class VoiceCore {
 
   public resumeListening(): void {
     if (this.closed) return;
+    this.lastTurnAbort?.abort();
+    this.lastTurnAbort = null;
     this.cancelActiveTurn();
     this.cancelConversationState();
     this.preRoll = [];
@@ -383,6 +392,8 @@ export class VoiceCore {
       this.pendingBarge !== null ||
       this.activeSpeech !== null;
     this.stopActiveSpeech("cancelled", true);
+    this.lastTurnAbort?.abort();
+    this.lastTurnAbort = null;
     this.cancelActiveTurn();
     this.cancelConversationState();
     this.preRoll = [];
@@ -453,7 +464,7 @@ export class VoiceCore {
         false,
       );
     }
-    if (this.state === "muted" || this.state === "error") {
+    if (this.state === "muted" || this.state === "error" || this.state === "user-speaking") {
       throw new SessionError(
         "speech-failed",
         `cannot speak while the voice session is ${this.state}`,
@@ -465,19 +476,21 @@ export class VoiceCore {
     if (this.activeSpeech !== null) {
       this.stopActiveSpeech("cancelled", true);
     }
+    this.pendingBarge = null;
+    this.preRoll = [];
+    this.preRollSamples = 0;
+    this.speechOnsetMs = 0;
     const player = this.ensurePlayer();
     this.transition("agent-speaking");
     const speech: ActiveSpeech = {
       player,
+      speaker,
       interrupted: false,
       reason: null,
       snapshot: null,
       replySignal: this.lastTurnAbort,
-      inputText: typeof text === "string" ? text : "",
     };
     this.activeSpeech = speech;
-    const source =
-      typeof text === "string" ? text : this.trackSpeechInput(text, speech);
     const onExternalAbort = (): void => {
       if (this.activeSpeech !== speech) return;
       this.stopActiveSpeech("cancelled", true);
@@ -487,7 +500,7 @@ export class VoiceCore {
     };
     options.signal?.addEventListener("abort", onExternalAbort, { once: true });
     try {
-      const snapshot = await player.play(speaker, source, {
+      const snapshot = await player.play(speaker, text, {
         ...(options.voice === undefined ? {} : { voice: options.voice }),
         ...(options.language === undefined ? {} : { language: options.language }),
         ...(options.cleanup === undefined ? {} : { cleanup: options.cleanup }),
@@ -496,12 +509,9 @@ export class VoiceCore {
         this.activeSpeech === speech
           ? snapshot
           : speech.snapshot ?? snapshot;
+      const spokenText = this.spokenFor(speech, finalSnapshot);
       if (this.activeSpeech === speech) {
         this.activeSpeech = null;
-        const spokenText =
-          finalSnapshot.spokenText.length > 0
-            ? finalSnapshot.spokenText
-            : speech.inputText;
         this.lastHeardText = finalSnapshot.heardText;
         this.lastSpokenText = spokenText;
         this.rememberSpoken(spokenText);
@@ -510,10 +520,7 @@ export class VoiceCore {
         }
       }
       return {
-        spokenText:
-          finalSnapshot.spokenText.length > 0
-            ? finalSnapshot.spokenText
-            : speech.inputText,
+        spokenText,
         heardText: finalSnapshot.heardText,
         interrupted: speech.interrupted,
       };
@@ -533,7 +540,7 @@ export class VoiceCore {
       }
       const snapshot = speech.snapshot ?? player.getState();
       return {
-        spokenText: snapshot.spokenText,
+        spokenText: this.spokenFor(speech, snapshot),
         heardText: snapshot.heardText,
         interrupted: speech.interrupted,
       };
@@ -565,11 +572,15 @@ export class VoiceCore {
       snapshot = speech.player.getState();
     }
     speech.snapshot = snapshot;
-    const spokenText = snapshot.spokenText.length > 0 ? snapshot.spokenText : speech.inputText;
+    const spokenText = this.spokenFor(speech, snapshot);
     this.lastHeardText = snapshot.heardText;
     this.lastSpokenText = spokenText;
     this.rememberSpoken(spokenText);
     speech.replySignal?.abort();
+    this.pendingBarge = null;
+    this.preRoll = [];
+    this.preRollSamples = 0;
+    this.speechOnsetMs = 0;
     if (emitInterrupted) {
       this.deps.emit("interrupted", {
         spokenText,
@@ -580,16 +591,12 @@ export class VoiceCore {
     return snapshot;
   }
 
-  private trackSpeechInput(
-    input: AsyncIterable<string>,
-    speech: ActiveSpeech,
-  ): AsyncIterable<string> {
-    return (async function* () {
-      for await (const chunk of input) {
-        if (typeof chunk === "string") speech.inputText += chunk;
-        yield chunk;
-      }
-    })();
+  private spokenFor(speech: ActiveSpeech, snapshot: SpeechPlayerSnapshot): string {
+    const fromSpeaker = speech.speaker.spokenText;
+    if (fromSpeaker !== undefined && fromSpeaker.length >= snapshot.spokenText.length) {
+      return fromSpeaker;
+    }
+    return snapshot.spokenText;
   }
 
   private pushConversationFrame(frame: VoicePcmFrame): void {
@@ -706,6 +713,13 @@ export class VoiceCore {
     voicedMs: number,
     bargeIn: boolean,
   ): void {
+    if (!bargeIn) {
+      this.lastTurnAbort?.abort();
+      this.lastTurnAbort = null;
+    }
+    this.transcript = "";
+    this.lastTranscriptText = null;
+    this.lastTranscriptFinal = false;
     const turn: ConversationTurn = {
       phase: "recording",
       bargeIn,
@@ -887,21 +901,17 @@ export class VoiceCore {
       turn.lastLiveUpdate = update;
     }
     if (text.trim().length > 0) {
-      if (turn.bargeIn && !turn.bargeInConfirmed) {
-        if (this.isEchoText(text)) {
-          this.abortBargeInAsEcho(turn);
-          return;
-        }
+      if (this.isEchoText(text)) {
+        // Hold possible echo until the full utterance shows divergence or confirms echo.
+      } else if (turn.bargeIn && !turn.bargeInConfirmed) {
         if (this.isBackchannelCandidate(text)) {
           // Wait for the utterance to end so "mm" can become "mm-hm" or longer speech.
         } else if (turn.voicedMs >= this.deps.conversation.bargeInConfirmMs) {
           this.confirmBargeIn(turn);
           this.emitTranscript(update);
         }
-      } else if (!turn.bargeIn && this.isEchoText(text)) {
-        this.cancelConversationTurn(turn);
-        if (this.state === "user-speaking") this.transition("listening");
-        return;
+      } else if (turn.bargeIn && turn.bargeInConfirmed) {
+        if (!this.isBackchannelCandidate(text)) this.emitTranscript(update);
       } else if (!this.isBackchannelCandidate(text)) {
         this.emitTranscript(update);
       }
@@ -1063,12 +1073,6 @@ export class VoiceCore {
     this.stopActiveSpeech("barge-in", true);
   }
 
-  private abortBargeInAsEcho(turn: ConversationTurn): void {
-    if (!this.isConversationActive(turn)) return;
-    this.cancelConversationTurn(turn);
-    this.resumeAfterFalseAlarm();
-  }
-
   private resumeAfterFalseAlarm(): void {
     this.preRoll = [];
     this.preRollSamples = 0;
@@ -1167,11 +1171,8 @@ export class VoiceCore {
     if (this.activeSpeech !== null) {
       const spoken = this.activeSpeech.player.getState().spokenText;
       if (spoken.length > 0) candidates.push(spoken);
-      if (spoken.length === 0 || this.deps.speaker?.sampleRate === 0) {
-        if (this.activeSpeech.inputText.length > 0) {
-          candidates.push(this.activeSpeech.inputText);
-        }
-      }
+      const fromSpeaker = this.activeSpeech.speaker.spokenText;
+      if (fromSpeaker !== undefined && fromSpeaker.length > 0) candidates.push(fromSpeaker);
     }
     for (const entry of this.recentSpeech) {
       if (now - entry.at <= config.echoSuppressionWindowMs) {
@@ -1205,6 +1206,8 @@ export class VoiceCore {
 
   private startTurn(): boolean {
     if (this.state !== "listening" || this.activeTurn !== null) return false;
+    this.lastTurnAbort?.abort();
+    this.lastTurnAbort = null;
     this.transcript = "";
     this.lastTranscriptText = null;
     this.lastTranscriptFinal = false;

@@ -51,6 +51,16 @@
   counts already-played sentence groups even when the synthesizer stream has
   not finalized them; this fixes interruptions between sentences and exposes
   both texts in `speak()` results and `interrupted` events.
+- **Review hardening**: turn signals abort on `cancel()` and when a new
+  conversation/PTT turn starts (and speaking is rejected during an active user
+  turn); conversation turns reset transcript dedup state so repeated identical
+  finals emit; `SpeechPlayer.pause()` works while loading and keeps new chunks
+  paused; browser `speechSynthesis` implements optional `pause`/`resume`/
+  `spokenText` hooks so external playback pauses/resumes and reports the
+  sentence currently being spoken instead of over-reporting the whole input;
+  echo-matching live partials are held rather than cancelling the utterance so
+  a diverging genuine reply still interrupts; `stopActiveSpeech` clears stale
+  pending barge candidates and pre-roll.
 - **Adapters/cleanup**: `createLocalVoiceTranscriber` advertises
   `supportsEndOfTurn: true`; `createServerVoiceTranscriber` advertises `false`.
   `voice.speak()` works with injected/custom, local `SpeechRegistry`,

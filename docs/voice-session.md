@@ -171,10 +171,17 @@ and injectable transcriber adapters as push-to-talk:
   This plays through the shared `SpeechPlayer` with the session's
   `SpeechSynthesizer` (injected custom, local registry/Phonon/Moonshine,
   sap-server `/v1/tts`, or browser `speechSynthesis`). The turn signal is
-  aborted on interruption/cancellation, so an app can pass it to its reply
-  generator (`agent.reply(text, { signal })`), and playback also stops if the
-  synthesizer stream ignores it. `speak()` resolves with spoken/heard text and
-  whether it was interrupted; normal completion returns to `listening`.
+  aborted on interruption/cancellation/new turn/mode change, so an app can pass
+  it to its reply generator (`agent.reply(text, { signal })`); `speak()` is
+  rejected while a user turn is active or muted/error, and playback also stops
+  if the synthesizer stream ignores the signal. `speak()` resolves with
+  spoken/heard text and whether it was interrupted; normal completion returns
+  to `listening`. Browser/external synthesizers can implement the optional
+  `pause()`/`resume()` hooks (used by `createBrowserSpeechSynthesizer`) and the
+  optional `spokenText` getter so barge-in pauses browser speech and reports
+  the sentence currently being spoken; `SpeechPlayer.pause()` also takes
+  effect while audio is still in the `loading` state and defers scheduled
+  chunks until resume.
 
 ### Interruptions and barge-in
 
@@ -190,11 +197,18 @@ and injectable transcriber adapters as push-to-talk:
 - Short coughs, typing clicks, and background noise do not meet the confirm
   window / speech thresholds. Playback calls `resume()` and continues from the
   paused point, without stopping the reply or emitting `turn`/`interrupted`.
+- Live partials that match recent agent speech are treated as possible echo
+  and held: they do not confirm barge-in, and if later words diverge the full
+  utterance is evaluated again; if the whole utterance still matches, playback
+  is resumed and no turn is emitted. Live partials that look like a
+  backchannel/prefix are held the same way.
 - For transcribers without live streaming (such as the sap-server adapter), the
   candidate audio is collected while playback is paused, transcribed at the
   candidate's end, and only then classified as echo, backchannel, false alarm,
   or genuine barge-in. Confirmed genuine speech stops the reply and emits its
-  turn; echo/backchannel/false alarm resumes playback.
+  turn; echo/backchannel/false alarm resumes playback. External/browser speech
+  is paused with its own `speechSynthesis.pause()`/`resume()` hooks and
+  cancelled on confirmed barge-in.
 - All thresholds (`speechThreshold`, `speechStartMs`, `bargeInConfirmMs`,
   `silenceMs`, `endOfTurnThreshold`, `endOfTurnWaitMs`, `maxTurnMs`,
   `backchannelMaxMs`, echo options) are configurable in `VoiceSessionOptions`.
@@ -236,9 +250,12 @@ second transcript-based check:
   ignored as a user turn and do not confirm barge-in, and a paused reply resumes.
 - This check is configurable (`echoSuppression: false`,
   `echoSuppressionWindowMs`, `echoSimilarityThreshold`, `echoMinWords`) and
-  only applies while text is recent/active. Genuine new user speech without a
-  close match is delivered normally; tests cover both echo and genuine
-  interruption.
+  only applies while text is recent/active. Partial matches are held rather
+  than immediately discarding the utterance, so a genuine reply that starts
+  with the same words and then diverges still interrupts; full-pass final text
+  decides when the utterance ends. Genuine new user speech without a close
+  match is delivered normally; tests cover echo, partial-prefix divergence,
+  and genuine interruption.
 - This second check is not a substitute for real speaker/headphone testing.
   Physical-device speaker, headphone, and phone echo behavior across Chromium,
   Firefox, and WebKit remains pending manual validation tracked on #189, as
@@ -277,8 +294,9 @@ The stream is preserved across `setMode()` calls. Error codes and recovery:
 - `transcription-failed` — the adapter's full pass failed; the session enters
   `error` with the adapter message. `recover()` (or `start()`) retries after a
   transient failure.
-- `speech-failed` — `voice.speak()` was called without a speaker, while muted or
-  in an error state, or the synthesizer/player failed.
+- `speech-failed` — `voice.speak()` was called without a speaker, while muted,
+  in an error state, or during an active user turn, or the synthesizer/player
+  failed (the session enters `error`).
 
 Browsers suspend background tabs, especially on phones, and may suspend audio
 contexts or `getUserMedia` tracks. Reliable background/always-on listening
@@ -317,7 +335,9 @@ interface VoiceTranscriber {
 
 For speech, `voice.speak()` accepts any `SpeechSynthesizer` in
 `VoiceSessionOptions.speaker`; `SpeechPlayer` handles gapless Web Audio
-playback, pause/resume, stop, and sentence-accurate `heardText`/`spokenText`.
+playback, pause/resume (including loading-state pause and optional external
+speaker pause/resume hooks), stop, and sentence-accurate
+`heardText`/`spokenText`.
 The `/local` bundle guard forbids `voice.ts`, `voice-core.ts`, and
 `voice-server.ts`; speech modules import local types from `local-engine.ts` so
 the `/local` build remains server-free. The combined `/local` bundle (local

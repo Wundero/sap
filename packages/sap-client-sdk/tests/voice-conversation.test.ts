@@ -924,6 +924,12 @@ describe("voice session conversation", () => {
     await flush();
     capture.emit(frame(10, 0.2));
     await flush();
+    expect(player.pauseCalls).toBe(1);
+    expect(player.stopCalls).toBe(0);
+    for (let index = 0; index < 3; index++) {
+      capture.emit(frame(10, 0));
+      await flush();
+    }
     await until(() => player.resumeCalls >= 1);
     expect(player.stopCalls).toBe(0);
     expect(interrupted).toEqual([]);
@@ -996,6 +1002,52 @@ describe("voice session conversation", () => {
     await until(() => disabledInterrupted.length === 1);
     expect(disabledInterrupted).toEqual(["barge-in"]);
     await disabled.session.close();
+  });
+
+  test("a partial echo prefix that later diverges still confirms genuine barge-in", async () => {
+    const { session, context, player, captures } = harness({
+      speechStartMs: 10,
+      bargeInConfirmMs: 20,
+      silenceMs: 30,
+      transcriberOptions: {
+        supportsStreaming: true,
+        supportsEndOfTurn: false,
+        updates: (_frame, index) => [
+          {
+            text:
+              index <= 1
+                ? "the weather today"
+                : "the weather today in paris",
+            final: false,
+          },
+        ],
+        result: () => ({ text: "the weather today in paris" }),
+      },
+    });
+    const turns: string[] = [];
+    const interrupted: string[] = [];
+    session.on("turn", (event) => turns.push(event.text));
+    session.on("interrupted", (event) => interrupted.push(event.reason));
+    await session.start();
+    const capture = captures[0]!;
+    void session.speak("The weather today is sunny.");
+    await flush();
+    capture.emit(frame(10, 0.2));
+    await flush();
+    expect(player.stopCalls).toBe(0);
+    expect(interrupted).toEqual([]);
+    capture.emit(frame(10, 0.2));
+    await flush();
+    await until(() => interrupted.length === 1);
+    expect(interrupted).toEqual(["barge-in"]);
+    expect(turns).toEqual([]);
+    for (let index = 0; index < 3; index++) {
+      capture.emit(frame(10, 0));
+      await flush();
+    }
+    await until(() => turns.length === 1);
+    expect(turns).toEqual(["the weather today in paris"]);
+    await session.close();
   });
 
   test("conversation uses the local transcriber adapter with end-of-turn score", async () => {
@@ -1390,6 +1442,254 @@ describe("voice session conversation", () => {
     expect(captures).toHaveLength(1);
     await session.close();
     expect(captures[0]!.stream.getAudioTracks()[0]!.stopCalls).toBe(1);
+  });
+
+  test("synthesis failures and speak() precondition errors report speech-failed", async () => {
+    const noSpeaker = createVoiceSession({
+      mode: "conversation",
+      transcriber: new ScriptedTranscriber({ supportsStreaming: false }),
+      player: new RecordingPlayer(new FakeAudioContext()),
+      mediaDevices: fakeDevices().devices,
+      createCapture: (stream, onFrame) => new FakeCapture(stream, onFrame),
+      visibility: fakeVisibility().visibility,
+    });
+    await noSpeaker.start();
+    await expect(noSpeaker.speak("hello")).rejects.toMatchObject({ code: "speech-failed" });
+    await noSpeaker.close();
+
+    const failingSpeaker: SpeechSynthesizer = {
+      languages: ["en"],
+      voices: [],
+      sampleRate: 1_000,
+      async *stream() {
+        throw new Error("synthesis exploded");
+      },
+      async close() {},
+    };
+    const failing = harness({ speaker: failingSpeaker });
+    const errors: string[] = [];
+    failing.session.on("error", (error) => errors.push(error.code));
+    await failing.session.start();
+    await expect(failing.session.speak("boom")).rejects.toMatchObject({
+      code: "speech-failed",
+    });
+    expect(failing.session.getState().state).toBe("error");
+    expect(errors).toEqual(["speech-failed"]);
+    await failing.session.close();
+  });
+
+  test("speaking while muted rejects, and mute interrupts active speech", async () => {
+    const { session, transcriber, captures } = harness();
+    const interrupted: string[] = [];
+    session.on("interrupted", (event) => interrupted.push(event.reason));
+    await session.start();
+    const speaking = session.speak("A long reply.");
+    await flush();
+    await session.mute();
+    expect(interrupted).toContain("muted");
+    expect(session.getState().state).toBe("muted");
+    await expect(session.speak("while muted")).rejects.toMatchObject({
+      code: "speech-failed",
+    });
+    await expect(speaking).resolves.toMatchObject({ interrupted: true });
+    expect(captures[0]!.stream.getAudioTracks()[0]!.stopCalls).toBe(1);
+    expect(transcriber.fullCalls).toHaveLength(0);
+    await session.close();
+  });
+
+  test("cancel and new turns abort stale turn reply signals", async () => {
+    const { session, captures } = harness({
+      speechStartMs: 20,
+      silenceMs: 30,
+      transcriberOptions: {
+        supportsStreaming: false,
+        supportsEndOfTurn: false,
+        result: () => ({ text: "turn" }),
+      },
+    });
+    const signals: AbortSignal[] = [];
+    session.on("turn", ({ signal }) => signals.push(signal));
+    await session.start();
+    const capture = captures[0]!;
+    const emitTurn = async () => {
+      capture.emit(frame(10, 0.2));
+      capture.emit(frame(10, 0.2));
+      for (let index = 0; index < 3; index++) capture.emit(frame(10, 0));
+    };
+    await emitTurn();
+    await until(() => signals.length === 1);
+    await until(() => session.getState().state === "listening");
+    expect(signals[0]!.aborted).toBe(false);
+    session.cancel();
+    expect(signals[0]!.aborted).toBe(true);
+
+    await emitTurn();
+    await until(() => signals.length === 2);
+    await until(() => session.getState().state === "listening");
+    expect(signals[1]!.aborted).toBe(false);
+    await emitTurn();
+    // The new turn aborts the previous turn's stale reply signal immediately.
+    expect(signals[1]!.aborted).toBe(true);
+    await until(() => signals.length === 3);
+    await session.close();
+  });
+
+  test("consecutive identical turns each emit a final transcript and reset transcript state", async () => {
+    const { session, captures } = harness({
+      speechStartMs: 20,
+      silenceMs: 30,
+      transcriberOptions: {
+        supportsStreaming: false,
+        supportsEndOfTurn: false,
+        result: () => ({ text: "yes" }),
+      },
+    });
+    const finals: string[] = [];
+    session.on("transcript", (event) => {
+      if (event.final) finals.push(event.text);
+    });
+    await session.start();
+    const capture = captures[0]!;
+    for (let turn = 0; turn < 2; turn++) {
+      capture.emit(frame(10, 0.2));
+      capture.emit(frame(10, 0.2));
+      expect(session.getState().transcript).toBe("");
+      for (let index = 0; index < 3; index++) capture.emit(frame(10, 0));
+      await until(() => finals.length === turn + 1);
+      await until(() => session.getState().state === "listening");
+    }
+    expect(finals).toEqual(["yes", "yes"]);
+  });
+
+  test("browser speechSynthesis speaker pauses, resumes, and cancels during barge-in", async () => {
+    function browserSpeechHarness() {
+      const context = new FakeAudioContext();
+      const player = new RecordingPlayer(context);
+      let utterance: BrowserUtteranceLike | null = null;
+      let pauses = 0;
+      let resumes = 0;
+      let cancels = 0;
+      const speech: BrowserSpeechSynthesisLike = {
+        getVoices: () => [{ name: "Local", lang: "en-US", default: true, voiceURI: "local" }],
+        speak(next) {
+          utterance = next;
+        },
+        cancel() {
+          cancels += 1;
+        },
+        pause() {
+          pauses += 1;
+        },
+        resume() {
+          resumes += 1;
+        },
+      };
+      class FakeUtterance implements BrowserUtteranceLike {
+        public text: string;
+        public lang = "";
+        public voice: BrowserUtteranceLike["voice"] = null;
+        public onstart: (() => void) | null = null;
+        public onend: (() => void) | null = null;
+        public onerror: ((event: { error?: string }) => void) | null = null;
+        public constructor(text = "") {
+          this.text = text;
+        }
+      }
+      const speaker = createBrowserSpeechSynthesizer({
+        speechSynthesis: speech,
+        SpeechSynthesisUtterance: FakeUtterance,
+      });
+      const transcriber = new ScriptedTranscriber({
+        supportsStreaming: true,
+        supportsEndOfTurn: false,
+        updates: () => [{ text: "tell me a joke", final: false }],
+        result: () => ({ text: "tell me a joke" }),
+      });
+      const devices = fakeDevices();
+      const captures: FakeCapture[] = [];
+      const session = createVoiceSession({
+        mode: "conversation",
+        transcriber,
+        speaker,
+        player,
+        mediaDevices: devices.devices,
+        createCapture: (stream, onFrame) => {
+          const capture = new FakeCapture(stream, onFrame);
+          captures.push(capture);
+          return capture;
+        },
+        visibility: fakeVisibility().visibility,
+        speechStartMs: 10,
+        bargeInConfirmMs: 20,
+        silenceMs: 30,
+      });
+      return {
+        session,
+        player,
+        speech,
+        captures,
+        get utterance() {
+          return utterance;
+        },
+        counters: () => ({ pauses, resumes, cancels }),
+      };
+    }
+
+    const falseAlarm = browserSpeechHarness();
+    let falseResult: Awaited<ReturnType<typeof falseAlarm.session.speak>> | null = null;
+    const falseInterrupted: string[] = [];
+    falseAlarm.session.on("interrupted", (event) => falseInterrupted.push(event.reason));
+    await falseAlarm.session.start();
+    void (async () => {
+      falseResult = await falseAlarm.session.speak("First sentence. Second sentence.");
+    })();
+    await flush();
+    expect(falseAlarm.session.getState().spokenText).toBe("First sentence.");
+    const falseCapture = falseAlarm.captures[0]!;
+    falseCapture.emit(frame(10, 0.2));
+    await flush();
+    falseCapture.emit(frame(10, 0));
+    falseCapture.emit(frame(10, 0));
+    falseCapture.emit(frame(10, 0));
+    await until(() => falseAlarm.counters().pauses === 1);
+    await until(() => falseAlarm.counters().resumes === 1);
+    expect(falseInterrupted).toEqual([]);
+    expect(falseAlarm.player.stopCalls).toBe(0);
+    // Finish both browser utterances so normal playback resolves.
+    falseAlarm.utterance!.onend?.();
+    await flush();
+    await until(() => falseAlarm.utterance !== null);
+    falseAlarm.utterance!.onend?.();
+    await until(() => falseResult !== null);
+    expect(falseResult).toMatchObject({
+      interrupted: false,
+      heardText: "First sentence. Second sentence.",
+    });
+    await falseAlarm.session.close();
+
+    const genuine = browserSpeechHarness();
+    let genuineResult: Awaited<ReturnType<typeof genuine.session.speak>> | null = null;
+    const interrupted: VoiceSessionEventMap["interrupted"][] = [];
+    genuine.session.on("interrupted", (event) => interrupted.push(event));
+    await genuine.session.start();
+    void (async () => {
+      genuineResult = await genuine.session.speak("First sentence. Second sentence.");
+    })();
+    await flush();
+    genuine.captures[0]!.emit(frame(10, 0.2));
+    await flush();
+    genuine.captures[0]!.emit(frame(10, 0.2));
+    await flush();
+    await until(() => interrupted.length === 1);
+    expect(interrupted[0]).toMatchObject({
+      reason: "barge-in",
+      heardText: "",
+    });
+    expect(interrupted[0]!.spokenText).toBe("First sentence.");
+    expect(genuine.counters().cancels).toBeGreaterThanOrEqual(1);
+    await until(() => genuineResult !== null);
+    expect(genuineResult).toMatchObject({ interrupted: true });
+    await genuine.session.close();
   });
 
   test("closing during conversation cancels turns, speech, timers, and adapters", async () => {

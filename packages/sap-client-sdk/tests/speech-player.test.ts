@@ -394,3 +394,30 @@ test("stop counts a fully played sentence even when the stream has not finalized
   });
   expect((await playPromise).heardText).toBe("Only sentence.");
 });
+
+test("pause during loading keeps new chunks paused until resume", async () => {
+  const context = new FakeAudioContext();
+  const player = new SpeechPlayer({ audioContext: context });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const synth = scriptedSynthesizer(async function* () {
+    await gate;
+    yield { ...chunkOf(0.2, "Loaded."), textId: "sentence-1" };
+  });
+  const playPromise = player.play(synth, "Loaded.");
+  await flush();
+  expect(player.getState().state).toBe("loading");
+  player.pause();
+  expect(player.getState()).toMatchObject({ state: "paused", paused: true });
+  release();
+  await flush();
+  expect(player.getState()).toMatchObject({ state: "paused", paused: true });
+  expect(context.sources).toHaveLength(1);
+  await player.resume();
+  expect(player.getState()).toMatchObject({ state: "playing", paused: false });
+  context.advance(0.3);
+  const result = await playPromise;
+  expect(result.heardText).toBe("Loaded.");
+});

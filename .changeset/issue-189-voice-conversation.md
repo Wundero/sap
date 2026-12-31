@@ -16,4 +16,6 @@ paused point for false alarms; configurable short-reply/backchannel handling
 that emits `backchannel` without cancelling replies or becoming turns; and a
 configurable transcript-based echo check alongside the required echo-cancellation
 constraints. Extend `SpeechPlayer` with `spokenText` and include fully played
-sentence groups in heard text when stopped across sentence boundaries.
+sentence groups in heard text when stopped across sentence boundaries; support
+pause while loading and optional external synthesizer `pause`/`resume`/
+`spokenText` hooks (implemented by the browser speechSynthesis adapter).

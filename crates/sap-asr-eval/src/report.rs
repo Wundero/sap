@@ -1097,7 +1097,7 @@ fn system_order(run: &RunRecord) -> Vec<String> {
     names
 }
 
-fn system_languages(run: &RunRecord) -> BTreeMap<String, Option<Vec<String>>> {
+pub(crate) fn system_languages(run: &RunRecord) -> BTreeMap<String, Option<Vec<String>>> {
     let mut languages = BTreeMap::new();
     let mut unrestricted = false;
     let mut consensus: Vec<String> = Vec::new();
@@ -1128,7 +1128,7 @@ fn system_languages(run: &RunRecord) -> BTreeMap<String, Option<Vec<String>>> {
     languages
 }
 
-fn supports_language(languages: Option<&[String]>, language: &str) -> bool {
+pub(crate) fn supports_language(languages: Option<&[String]>, language: &str) -> bool {
     languages.is_none_or(|languages| {
         languages
             .iter()

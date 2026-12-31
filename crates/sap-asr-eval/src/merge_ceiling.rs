@@ -1,6 +1,6 @@
 //! Oracle merge-ceiling study over saved run hypotheses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +11,7 @@ use crate::manifest::{
 use crate::normalize::{
     NORMALIZATION_VERSION, ScoringUnit, normalize, normalize_mixed, scoring_unit,
 };
-use crate::report::ModelInfo;
+use crate::report::{ModelInfo, supports_language, system_languages};
 use crate::runner::RunRecord;
 use crate::score::Counts;
 use crate::stats::{Interval, bootstrap_difference, bootstrap_wer};
@@ -92,6 +92,19 @@ pub struct OracleComparison {
     pub difference_interval: Option<Interval>,
 }
 
+/// A system/language combination excluded because the model does not support it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsupportedGroupReport {
+    /// Model or system label.
+    pub system: String,
+    /// Domain label.
+    pub domain: String,
+    /// Unsupported reference language.
+    pub language: String,
+    /// Number of items skipped for this system/language.
+    pub items: usize,
+}
+
 /// Model disagreement counts on reference-token slots.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisagreementSummary {
@@ -156,6 +169,12 @@ pub struct MergeGroupReport {
     /// Oracle used for the pre-registered decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_oracle: Option<String>,
+    /// Whether this slice's contributing dev items allow tuning and have an oracle.
+    #[serde(default)]
+    pub tuning_eligible: bool,
+    /// Contributing items whose corpus or run uses do not allow tuning.
+    #[serde(default)]
+    pub tuning_blocked_items: usize,
     /// `diagnostic_only`, `meets_threshold`, or `below_threshold`.
     pub decision: String,
 }
@@ -180,6 +199,15 @@ pub struct MergeCeilingReport {
     /// Items left out by allowed-use checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_by_allowed_uses: Vec<ExcludedItems>,
+    /// System/language combinations excluded because the model does not support them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_groups: Vec<UnsupportedGroupReport>,
+    /// Contributing items whose corpus or saved-run uses do not allow tuning.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuning_blocked_items: Vec<String>,
+    /// Languages whose slices could not choose a tuning decision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuning_blocked_languages: Vec<String>,
     /// Models and versions recorded with the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelInfo>,
@@ -288,17 +316,36 @@ struct SliceKey {
 #[derive(Debug, Default)]
 struct SliceData {
     systems: BTreeMap<String, BTreeMap<String, ErrorCounts>>,
+    items: BTreeSet<String>,
+    blocked_items: BTreeSet<String>,
     disagreement: Option<DisagreementAccumulator>,
 }
 
 impl SliceData {
-    fn add_system(&mut self, name: &str, session: &str, counts: ErrorCounts) {
+    fn add_system(
+        &mut self,
+        item_id: &str,
+        tuning_allowed: bool,
+        name: &str,
+        session: &str,
+        counts: ErrorCounts,
+    ) {
+        self.items.insert(item_id.to_owned());
+        if !tuning_allowed {
+            self.blocked_items.insert(item_id.to_owned());
+        }
         self.systems
             .entry(name.to_owned())
             .or_default()
             .entry(session.to_owned())
             .or_default()
             .add(counts);
+    }
+
+    fn has_system(&self, name: &str) -> bool {
+        self.systems
+            .get(name)
+            .is_some_and(|sessions| !sessions.is_empty())
     }
 
     fn add_disagreement(&mut self, disagreement: &DisagreementAccumulator) {
@@ -317,7 +364,13 @@ struct SystemSpec {
 struct OracleSpec {
     name: String,
     models: Vec<String>,
-    indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct UnsupportedKey {
+    system: String,
+    domain: String,
+    language: String,
 }
 
 /// Scores the oracle merge ceiling for one split.
@@ -361,22 +414,9 @@ pub fn merge_ceiling_split_strict(
         return Err(MergeCeilingError::NoModels);
     }
     let has_consensus = run.systems.contains_key("consensus");
-    let mut any_human = false;
-    let mut all_tuning = true;
-    for item in &corpus.items {
-        if split.is_some_and(|selected| item.split != selected)
-            || item.reference.kind != ReferenceKind::HumanVerified
-        {
-            continue;
-        }
-        any_human = true;
-        all_tuning &= corpus.item_allows(item, AllowedUse::Tuning)
-            && run.item_allows(&item.id, AllowedUse::Tuning);
-    }
-    let tuning_eligible = split == Some(Split::Dev) && any_human && all_tuning;
-    let oracle_specs = oracle_specs(&individual_names);
-    let all_oracle_name = oracle_name(&individual_names);
+    let capabilities = system_languages(run);
     let mut slices: BTreeMap<SliceKey, SliceData> = BTreeMap::new();
+    let mut unsupported: BTreeMap<UnsupportedKey, usize> = BTreeMap::new();
     let mut missing_items = 0_usize;
     let mut unscoreable_items = 0_usize;
 
@@ -391,114 +431,187 @@ pub fn merge_ceiling_split_strict(
             unscoreable_items += 1;
             continue;
         }
-        let mut alignments = Vec::new();
-        let mut usable = true;
+        let item_languages = reference_languages(&item.reference);
+        let tuning_allowed = corpus.item_allows(item, AllowedUse::Tuning)
+            && run.item_allows(&item.id, AllowedUse::Tuning);
+        let mut alignments = BTreeMap::new();
+        let mut real_missing = false;
         for name in &individual_names {
+            let languages = languages_of(&capabilities, name);
+            for language in &item_languages {
+                if !supports_language(languages, language) {
+                    *unsupported
+                        .entry(UnsupportedKey {
+                            system: name.clone(),
+                            domain: item.domain.clone(),
+                            language: language.clone(),
+                        })
+                        .or_default() += 1;
+                }
+            }
+            if !item_languages
+                .iter()
+                .any(|language| supports_language(languages, language))
+            {
+                continue;
+            }
             let Some(result) = run
                 .systems
                 .get(name)
                 .and_then(|results| results.get(&item.id))
-                .filter(|result| result.is_usable())
             else {
-                usable = false;
+                real_missing = true;
                 break;
             };
-            alignments.push(align(&reference, &item.reference, result));
+            if result.is_usable() {
+                alignments.insert(name.clone(), align(&reference, &item.reference, result));
+            } else if !is_unsupported_error(result) {
+                real_missing = true;
+                break;
+            }
         }
-        if !usable {
+        if real_missing {
             missing_items += 1;
             continue;
         }
+
         let consensus_alignment = if has_consensus {
-            let Some(result) = run
-                .systems
-                .get("consensus")
-                .and_then(|results| results.get(&item.id))
-                .filter(|result| result.is_usable())
-            else {
-                missing_items += 1;
-                continue;
-            };
-            Some(align(&reference, &item.reference, result))
+            let languages = languages_of(&capabilities, "consensus");
+            for language in &item_languages {
+                if !supports_language(languages, language) {
+                    *unsupported
+                        .entry(UnsupportedKey {
+                            system: "consensus".into(),
+                            domain: item.domain.clone(),
+                            language: language.clone(),
+                        })
+                        .or_default() += 1;
+                }
+            }
+            let supports_any = item_languages
+                .iter()
+                .any(|language| supports_language(languages, language));
+            if supports_any {
+                match run
+                    .systems
+                    .get("consensus")
+                    .and_then(|results| results.get(&item.id))
+                {
+                    Some(result) if result.is_usable() => {
+                        Some(align(&reference, &item.reference, result))
+                    }
+                    Some(result) if is_unsupported_error(result) => None,
+                    _ => {
+                        missing_items += 1;
+                        continue;
+                    }
+                }
+            } else {
+                None
+            }
         } else {
             None
         };
 
-        for (name, alignment) in individual_names.iter().zip(&alignments) {
-            for (language, counts) in &alignment.counts_by_language {
-                add_contribution(&mut slices, item, language, name, *counts);
-            }
-        }
-        if let Some(alignment) = &consensus_alignment {
-            for (language, counts) in &alignment.counts_by_language {
-                add_contribution(&mut slices, item, language, "consensus", *counts);
-            }
-        }
-        for spec in &oracle_specs {
-            let selected: Vec<&Alignment> = spec
-                .indices
+        for language in &item_languages {
+            let supporting: Vec<String> = individual_names
                 .iter()
-                .filter_map(|index| alignments.get(*index))
+                .filter(|name| supports_language(languages_of(&capabilities, name), language))
+                .cloned()
                 .collect();
-            if selected.len() != spec.models.len() {
-                continue;
+            for name in &supporting {
+                if let Some(alignment) = alignments.get(name)
+                    && let Some(counts) = alignment.counts_by_language.get(language)
+                {
+                    add_contribution(&mut slices, item, language, name, *counts, tuning_allowed);
+                }
             }
-            let outcome = oracle_merge(&reference, &selected, &spec.models);
-            for (language, counts) in &outcome.counts_by_language {
-                add_contribution(&mut slices, item, language, &spec.name, *counts);
-            }
-            if all_oracle_name.as_deref() == Some(spec.name.as_str())
-                && let Some(disagreement) = &outcome.disagreement
-            {
-                for (language, accumulator) in disagreement {
+            let specs = oracle_specs(&supporting);
+            let all_oracle = oracle_name(&supporting);
+            for spec in &specs {
+                let selected: Vec<&Alignment> = spec
+                    .models
+                    .iter()
+                    .filter_map(|name| alignments.get(name))
+                    .collect();
+                if selected.len() != spec.models.len() {
+                    continue;
+                }
+                let outcome = oracle_merge(&reference, &selected, &spec.models);
+                if let Some(counts) = outcome.counts_by_language.get(language) {
+                    add_contribution(
+                        &mut slices,
+                        item,
+                        language,
+                        &spec.name,
+                        *counts,
+                        tuning_allowed,
+                    );
+                }
+                if all_oracle.as_deref() == Some(spec.name.as_str())
+                    && let Some(disagreement) = &outcome.disagreement
+                    && let Some(accumulator) = disagreement.get(language)
+                {
                     for key in slice_keys(item, language) {
                         slices.entry(key).or_default().add_disagreement(accumulator);
                     }
                 }
             }
+            if has_consensus
+                && supports_language(languages_of(&capabilities, "consensus"), language)
+                && let Some(alignment) = &consensus_alignment
+                && let Some(counts) = alignment.counts_by_language.get(language)
+            {
+                add_contribution(
+                    &mut slices,
+                    item,
+                    language,
+                    "consensus",
+                    *counts,
+                    tuning_allowed,
+                );
+            }
         }
     }
 
-    let mut system_specs = Vec::new();
-    for name in &individual_names {
-        system_specs.push(SystemSpec {
-            name: name.clone(),
-            kind: "single",
-            models: vec![name.clone()],
-        });
-    }
-    if has_consensus {
-        system_specs.push(SystemSpec {
-            name: "consensus".into(),
-            kind: "consensus",
-            models: individual_names.clone(),
-        });
-    }
-    for spec in &oracle_specs {
-        system_specs.push(SystemSpec {
-            name: spec.name.clone(),
-            kind: "oracle",
-            models: spec.models.clone(),
-        });
-    }
-
+    let unsupported_groups = unsupported
+        .into_iter()
+        .map(|(key, items)| UnsupportedGroupReport {
+            system: key.system,
+            domain: key.domain,
+            language: key.language,
+            items,
+        })
+        .collect();
     let mut groups = Vec::new();
     let mut languages = Vec::new();
     for (key, data) in &slices {
-        let report = build_group(
-            key,
-            data,
-            &system_specs,
-            &individual_names,
-            all_oracle_name.as_deref(),
-            tuning_eligible,
-        );
+        let supporting: Vec<String> = individual_names
+            .iter()
+            .filter(|name| supports_language(languages_of(&capabilities, name), &key.language))
+            .cloned()
+            .collect();
+        let system_specs =
+            system_specs_for_slice(key, data, &supporting, has_consensus, &capabilities);
+        let all_oracle = oracle_name(&supporting);
+        let report = build_group(key, data, &system_specs, all_oracle.as_deref(), split);
         if key.domain.is_some() {
             groups.push(report);
         } else {
             languages.push(report);
         }
     }
+    let mut blocked_items = BTreeSet::new();
+    for data in slices.values() {
+        blocked_items.extend(data.blocked_items.iter().cloned());
+    }
+    let tuning_blocked_items: Vec<String> = blocked_items.into_iter().collect();
+    let tuning_blocked_languages: Vec<String> = languages
+        .iter()
+        .filter(|group| !group.tuning_eligible)
+        .map(|group| group.language.clone())
+        .collect();
+    let tuning_eligible = languages.iter().any(|group| group.tuning_eligible);
 
     Ok(MergeCeilingReport {
         corpus_version: corpus.version.clone(),
@@ -509,10 +622,66 @@ pub fn merge_ceiling_split_strict(
         missing_items,
         unscoreable_items,
         excluded_by_allowed_uses,
+        unsupported_groups,
+        tuning_blocked_items,
+        tuning_blocked_languages,
         models: model_infos(run),
         groups,
         languages,
     })
+}
+
+fn languages_of<'a>(
+    capabilities: &'a BTreeMap<String, Option<Vec<String>>>,
+    name: &str,
+) -> Option<&'a [String]> {
+    capabilities.get(name).and_then(Option::as_deref)
+}
+
+fn is_unsupported_error(result: &SystemResult) -> bool {
+    result
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("unsupported language"))
+}
+
+fn system_specs_for_slice(
+    key: &SliceKey,
+    data: &SliceData,
+    supporting: &[String],
+    has_consensus: bool,
+    capabilities: &BTreeMap<String, Option<Vec<String>>>,
+) -> Vec<SystemSpec> {
+    let mut specs = Vec::new();
+    for name in supporting {
+        if data.has_system(name) {
+            specs.push(SystemSpec {
+                name: name.clone(),
+                kind: "single",
+                models: vec![name.clone()],
+            });
+        }
+    }
+    if has_consensus
+        && supports_language(languages_of(capabilities, "consensus"), &key.language)
+        && data.has_system("consensus")
+    {
+        specs.push(SystemSpec {
+            name: "consensus".into(),
+            kind: "consensus",
+            models: supporting.to_vec(),
+        });
+    }
+    for spec in oracle_specs(supporting) {
+        if data.has_system(&spec.name) {
+            specs.push(SystemSpec {
+                name: spec.name,
+                kind: "oracle",
+                models: spec.models,
+            });
+        }
+    }
+    specs
 }
 
 fn model_infos(run: &RunRecord) -> Vec<ModelInfo> {
@@ -556,7 +725,6 @@ fn oracle_specs(models: &[String]) -> Vec<OracleSpec> {
             specs.push(OracleSpec {
                 name: oracle_name(&combo).expect("two models"),
                 models: combo,
-                indices: vec![left, right],
             });
         }
     }
@@ -564,7 +732,6 @@ fn oracle_specs(models: &[String]) -> Vec<OracleSpec> {
         specs.push(OracleSpec {
             name: oracle_name(models).expect("multiple models"),
             models: models.to_vec(),
-            indices: (0..models.len()).collect(),
         });
     }
     specs
@@ -589,12 +756,16 @@ fn add_contribution(
     language: &str,
     system: &str,
     counts: ErrorCounts,
+    tuning_allowed: bool,
 ) {
     for key in slice_keys(item, language) {
-        slices
-            .entry(key)
-            .or_default()
-            .add_system(system, &item.session, counts);
+        slices.entry(key).or_default().add_system(
+            &item.id,
+            tuning_allowed,
+            system,
+            &item.session,
+            counts,
+        );
     }
 }
 
@@ -815,9 +986,8 @@ fn build_group(
     key: &SliceKey,
     data: &SliceData,
     system_specs: &[SystemSpec],
-    individual_names: &[String],
     all_oracle_name: Option<&str>,
-    tuning_eligible: bool,
+    split: Option<Split>,
 ) -> MergeGroupReport {
     let mut systems = Vec::new();
     for (index, spec) in system_specs.iter().enumerate() {
@@ -886,26 +1056,25 @@ fn build_group(
         });
     }
     let decision_oracle = all_oracle_name.map(str::to_owned);
+    let decision_comparison = all_oracle_name.and_then(|name| {
+        oracle_comparisons
+            .iter()
+            .find(|comparison| comparison.oracle == name)
+    });
+    let tuning_eligible = split == Some(Split::Dev)
+        && !data.items.is_empty()
+        && data.blocked_items.is_empty()
+        && decision_comparison.is_some();
     let decision = if !tuning_eligible {
         DIAGNOSTIC_ONLY.to_owned()
+    } else if decision_comparison.is_some_and(|comparison| comparison.meets_minimum_reduction) {
+        MEETS_THRESHOLD.to_owned()
     } else {
-        let meets = all_oracle_name
-            .and_then(|name| {
-                oracle_comparisons
-                    .iter()
-                    .find(|comparison| comparison.oracle == name)
-            })
-            .is_some_and(|comparison| comparison.meets_minimum_reduction);
-        if meets {
-            MEETS_THRESHOLD.to_owned()
-        } else {
-            BELOW_THRESHOLD.to_owned()
-        }
+        BELOW_THRESHOLD.to_owned()
     };
     let disagreement = data
         .disagreement
         .as_ref()
-        .filter(|_| individual_names.len() >= 2)
         .map(DisagreementAccumulator::summary);
     let sessions = data.systems.values().next().map_or(0, BTreeMap::len);
     MergeGroupReport {
@@ -918,6 +1087,8 @@ fn build_group(
         oracle_comparisons,
         disagreement,
         decision_oracle,
+        tuning_eligible,
+        tuning_blocked_items: data.blocked_items.len(),
         decision,
     }
 }
@@ -981,16 +1152,14 @@ impl MergeCeilingReport {
             None => "all",
         };
         let mut output = format!(
-            "Merge ceiling: corpus {} split {} (normalization v{}, threshold {:.1}% fewer errors)
-",
+            "Merge ceiling: corpus {} split {} (normalization v{}, threshold {:.1}% fewer errors)\n",
             self.corpus_version,
             split,
             self.normalization_version,
             self.decision_threshold * 100.0
         );
         output.push_str(&format!(
-            "Tuning decision eligible: {}
-",
+            "Tuning decision eligible: {}\n",
             if self.tuning_eligible {
                 "yes"
             } else {
@@ -999,23 +1168,35 @@ impl MergeCeilingReport {
         ));
         if self.missing_items > 0 {
             output.push_str(&format!(
-                "{} item(s) skipped because a model result was missing or failed
-",
+                "{} item(s) skipped because a model result was missing or failed\n",
                 self.missing_items
             ));
         }
         if self.unscoreable_items > 0 {
             output.push_str(&format!(
-                "{} item(s) skipped because the reference was unscoreable
-",
+                "{} item(s) skipped because the reference was unscoreable\n",
                 self.unscoreable_items
             ));
         }
         for excluded in &self.excluded_by_allowed_uses {
+            output.push_str(&format!("Filtered data: {}\n", excluded.message()));
+        }
+        for group in &self.unsupported_groups {
             output.push_str(&format!(
-                "Filtered data: {}
-",
-                excluded.message()
+                "Unsupported: {} {}/{} ({} item(s))\n",
+                group.system, group.domain, group.language, group.items
+            ));
+        }
+        if !self.tuning_blocked_items.is_empty() {
+            output.push_str(&format!(
+                "Tuning blocked items: {}\n",
+                self.tuning_blocked_items.join(", ")
+            ));
+        }
+        if !self.tuning_blocked_languages.is_empty() {
+            output.push_str(&format!(
+                "Tuning blocked languages: {}\n",
+                self.tuning_blocked_languages.join(", ")
             ));
         }
         for group in &self.languages {
@@ -1038,18 +1219,29 @@ fn render_group(output: &mut String, group: &MergeGroupReport, label: &str) {
         ScoringUnit::Character => "characters",
     };
     output.push_str(&format!(
-        "
-{label} {name} ({} session(s), decision: {})
-",
-        group.sessions, group.decision
+        "\n{label} {name} ({} session(s), decision: {}, tuning eligible: {})\n",
+        group.sessions, group.decision, group.tuning_eligible
     ));
-    for system in &group.systems {
+    if group.tuning_blocked_items > 0 {
         output.push_str(&format!(
-            "  {} ({}) WER {:.2}% ({} / {} {}, sub {} del {} ins {})
-",
+            "  tuning blocked contributing items: {}\n",
+            group.tuning_blocked_items
+        ));
+    }
+    for system in &group.systems {
+        let interval = system.interval.map_or_else(String::new, |interval| {
+            format!(
+                " [{:.2}%, {:.2}%]",
+                interval.lower * 100.0,
+                interval.upper * 100.0
+            )
+        });
+        output.push_str(&format!(
+            "  {} ({}) WER {:.2}%{} ({} / {} {}, sub {} del {} ins {})\n",
             system.name,
             system.kind,
             system.wer * 100.0,
+            interval,
             system.counts.errors,
             system.counts.ref_tokens,
             unit,
@@ -1060,27 +1252,33 @@ fn render_group(output: &mut String, group: &MergeGroupReport, label: &str) {
     }
     if let Some(best) = &group.best_single {
         output.push_str(&format!(
-            "  best single: {} WER {:.2}%
-",
+            "  best single: {} WER {:.2}%\n",
             best.name,
             best.wer * 100.0
         ));
     }
     if let Some(oracle) = &group.decision_oracle {
-        output.push_str(&format!(
-            "  decision oracle: {oracle}
-"
-        ));
+        output.push_str(&format!("  decision oracle: {oracle}\n"));
     }
     for comparison in &group.oracle_comparisons {
+        let interval = comparison
+            .difference_interval
+            .map_or_else(String::new, |interval| {
+                format!(
+                    " [{:+.2}, {:+.2}] pp",
+                    interval.lower * 100.0,
+                    interval.upper * 100.0
+                )
+            });
         output.push_str(&format!(
-            "  {} vs best single {}: error reduction {:.2}% ({} vs {} errors), threshold met: {}
-",
+            "  {} vs best single {}: error reduction {:.2}% ({} vs {} errors), WER delta {:+.2} pp{}, threshold met: {}\n",
             comparison.oracle,
             comparison.best_single,
             comparison.error_reduction * 100.0,
             comparison.oracle_errors,
             comparison.best_single_errors,
+            comparison.wer_difference * 100.0,
+            interval,
             if comparison.meets_minimum_reduction {
                 "yes"
             } else {
@@ -1106,8 +1304,7 @@ fn render_group(output: &mut String, group: &MergeGroupReport, label: &str) {
             .collect::<Vec<_>>()
             .join(", ");
         output.push_str(&format!(
-            "  disagreement: {:.2}% ({}/{} reference tokens); oracle right on {}; all wrong on {}; right/solely right: {model_right}
-",
+            "  disagreement: {:.2}% ({}/{} reference tokens); oracle right on {}; all wrong on {}; right/solely right: {model_right}\n",
             disagreement.disagreement_rate * 100.0,
             disagreement.disagreement_tokens,
             disagreement.compared_reference_tokens,
@@ -1238,6 +1435,53 @@ mod tests {
             systems,
             e2e_failed_items: std::collections::BTreeSet::new(),
             diarization: BTreeMap::new(),
+        }
+    }
+
+    fn run_custom(
+        corpus: &Corpus,
+        specs: Vec<ModelSpec>,
+        systems: BTreeMap<String, BTreeMap<String, SystemResult>>,
+    ) -> RunRecord {
+        RunRecord {
+            corpus_version: corpus.version.clone(),
+            corpus_commit: None,
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
+            window_ms: 30_000,
+            settings: serde_json::Value::Null,
+            stage: crate::runner::ModelStage::Asr,
+            mode: crate::runner::EvaluationMode::Consensus,
+            language_mode: crate::runner::LanguageMode::Given,
+            hardware: None,
+            peak_gpu_memory_mb: None,
+            models: specs,
+            allowed_uses: corpus.recorded_uses(),
+            excluded_by_allowed_uses: Vec::new(),
+            systems,
+            e2e_failed_items: std::collections::BTreeSet::new(),
+            diarization: BTreeMap::new(),
+        }
+    }
+
+    fn model_spec(name: &str, languages: Option<&[&str]>) -> ModelSpec {
+        ModelSpec {
+            name: name.into(),
+            kind: ModelKind::Secondary,
+            version: "1".into(),
+            url: "http://example.test".into(),
+            weight: 1.0,
+            languages: languages.map(|values| values.iter().map(|value| (*value).into()).collect()),
+            manifest: None,
+        }
+    }
+
+    fn failed_unsupported() -> SystemResult {
+        SystemResult {
+            transcript: None,
+            error: Some("unsupported language zh".into()),
+            chunks: Vec::new(),
+            latency_ms: None,
+            audio_ms: None,
         }
     }
 
@@ -1508,5 +1752,314 @@ mod tests {
         assert_eq!(report.missing_items, 1);
         assert!(report.groups.is_empty());
         assert!(report.languages.is_empty());
+    }
+
+    #[test]
+    fn unsupported_language_model_is_excluded_from_group_and_not_missing() {
+        let corpus = corpus(
+            vec![item("zh-one", Split::Test, &[("zh", "你好")])],
+            all_uses(),
+        );
+        let systems = BTreeMap::from([
+            (
+                "english_only".into(),
+                BTreeMap::from([("zh-one".into(), failed_unsupported())]),
+            ),
+            (
+                "multi_a".into(),
+                BTreeMap::from([("zh-one".into(), result("你好"))]),
+            ),
+            (
+                "multi_b".into(),
+                BTreeMap::from([("zh-one".into(), result("你好"))]),
+            ),
+        ]);
+        let run = run_custom(
+            &corpus,
+            vec![
+                model_spec("english_only", Some(&["en"])),
+                model_spec("multi_a", None),
+                model_spec("multi_b", None),
+            ],
+            systems,
+        );
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Test), false).unwrap();
+        assert_eq!(report.missing_items, 0);
+        assert!(report.unsupported_groups.iter().any(|group| {
+            group.system == "english_only"
+                && group.domain == "misc"
+                && group.language == "zh"
+                && group.items == 1
+        }));
+        let zh = report
+            .groups
+            .iter()
+            .find(|group| group.domain.as_deref() == Some("misc") && group.language == "zh")
+            .unwrap();
+        assert!(zh.systems.iter().any(|system| system.name == "multi_a"));
+        assert!(zh.systems.iter().any(|system| system.name == "multi_b"));
+        assert!(
+            zh.systems
+                .iter()
+                .any(|system| system.name == "oracle:multi_a+multi_b")
+        );
+        assert!(
+            !zh.systems
+                .iter()
+                .any(|system| system.name == "english_only")
+        );
+        assert!(
+            !zh.systems
+                .iter()
+                .any(|system| system.name.contains("english_only"))
+        );
+        let oracle = zh
+            .systems
+            .iter()
+            .find(|system| system.name == "oracle:multi_a+multi_b")
+            .unwrap();
+        assert_eq!(oracle.counts.errors, 0);
+    }
+
+    #[test]
+    fn mixed_language_item_keeps_supported_groups_and_skips_unsupported_model() {
+        let corpus = corpus(
+            vec![item(
+                "mixed",
+                Split::Test,
+                &[("en", "hello"), ("zh", "你好")],
+            )],
+            all_uses(),
+        );
+        let systems = BTreeMap::from([
+            (
+                "english_only".into(),
+                BTreeMap::from([("mixed".into(), failed_unsupported())]),
+            ),
+            (
+                "multilingual".into(),
+                BTreeMap::from([("mixed".into(), result("hello 你好"))]),
+            ),
+        ]);
+        let run = run_custom(
+            &corpus,
+            vec![
+                model_spec("english_only", Some(&["en"])),
+                model_spec("multilingual", None),
+            ],
+            systems,
+        );
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Test), false).unwrap();
+        assert_eq!(report.missing_items, 0);
+        assert!(report.unsupported_groups.iter().any(|group| {
+            group.system == "english_only" && group.language == "zh" && group.items == 1
+        }));
+        let en = report
+            .groups
+            .iter()
+            .find(|group| group.domain.as_deref() == Some("misc") && group.language == "en")
+            .unwrap();
+        let zh = report
+            .groups
+            .iter()
+            .find(|group| group.domain.as_deref() == Some("misc") && group.language == "zh")
+            .unwrap();
+        assert_eq!(en.systems.len(), 1);
+        assert_eq!(en.systems[0].name, "multilingual");
+        assert_eq!(zh.systems.len(), 1);
+        assert_eq!(zh.systems[0].name, "multilingual");
+        assert_eq!(en.systems[0].counts.errors, 0);
+        assert_eq!(zh.systems[0].counts.errors, 0);
+    }
+
+    #[test]
+    fn single_model_dev_run_is_diagnostic_only_without_oracle() {
+        let corpus = corpus(
+            vec![item("one", Split::Dev, &[("en", "hello world")])],
+            all_uses(),
+        );
+        let run = run(&corpus, &[("only", "hello word")]);
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Dev), false).unwrap();
+        assert!(!report.tuning_eligible);
+        let language = &report.languages[0];
+        assert!(language.oracle_comparisons.is_empty());
+        assert_eq!(language.decision, "diagnostic_only");
+        assert_eq!(language.systems.len(), 1);
+    }
+
+    #[test]
+    fn tuning_eligibility_is_per_language_and_reports_blocked_items() {
+        let mut corpus = corpus(
+            vec![
+                item("en-one", Split::Dev, &[("en", "hello world")]),
+                item("zh-one", Split::Dev, &[("zh", "你好")]),
+            ],
+            all_uses(),
+        );
+        corpus.sources.insert(
+            "eval_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Evaluation],
+            },
+        );
+        corpus.items[1].source_id = Some("eval_only".into());
+        let mut systems = BTreeMap::new();
+        for (name, en_text, zh_text) in [
+            ("a", "hello word", "wrong a"),
+            ("b", "yellow world", "wrong b"),
+        ] {
+            systems.insert(
+                name.into(),
+                BTreeMap::from([
+                    ("en-one".into(), result(en_text)),
+                    ("zh-one".into(), result(zh_text)),
+                ]),
+            );
+        }
+        let run = run_custom(
+            &corpus,
+            vec![model_spec("a", None), model_spec("b", None)],
+            systems,
+        );
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Dev), false).unwrap();
+        assert!(report.tuning_eligible);
+        let en = report
+            .languages
+            .iter()
+            .find(|group| group.language == "en")
+            .unwrap();
+        let zh = report
+            .languages
+            .iter()
+            .find(|group| group.language == "zh")
+            .unwrap();
+        assert!(en.tuning_eligible);
+        assert_eq!(en.decision, "meets_threshold");
+        assert!(!zh.tuning_eligible);
+        assert_eq!(zh.tuning_blocked_items, 1);
+        assert_eq!(zh.decision, "diagnostic_only");
+        assert_eq!(report.tuning_blocked_items, vec!["zh-one".to_owned()]);
+        assert!(report.tuning_blocked_languages.contains(&"zh".to_owned()));
+        assert!(!report.tuning_blocked_languages.contains(&"en".to_owned()));
+    }
+
+    #[test]
+    fn three_models_include_pairs_all_and_disagreement() {
+        let corpus = corpus(
+            vec![item(
+                "one",
+                Split::Test,
+                &[("en", "alpha beta gamma delta")],
+            )],
+            all_uses(),
+        );
+        let run = run(
+            &corpus,
+            &[
+                ("a", "x beta gamma delta"),
+                ("b", "y beta gamma delta"),
+                ("c", "alpha beta z delta"),
+            ],
+        );
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Test), false).unwrap();
+        let group = report
+            .groups
+            .iter()
+            .find(|group| group.domain.as_deref() == Some("misc") && group.language == "en")
+            .unwrap();
+        let names: Vec<&str> = group
+            .systems
+            .iter()
+            .map(|system| system.name.as_str())
+            .collect();
+        for name in ["oracle:a+b", "oracle:a+c", "oracle:b+c", "oracle:a+b+c"] {
+            assert!(names.contains(&name), "missing {name} in {names:?}");
+        }
+        assert_eq!(
+            system(&report, Some("misc"), "en", "oracle:a+b")
+                .counts
+                .errors,
+            1
+        );
+        assert_eq!(
+            system(&report, Some("misc"), "en", "oracle:a+c")
+                .counts
+                .errors,
+            0
+        );
+        assert_eq!(
+            system(&report, Some("misc"), "en", "oracle:b+c")
+                .counts
+                .errors,
+            0
+        );
+        assert_eq!(
+            system(&report, Some("misc"), "en", "oracle:a+b+c")
+                .counts
+                .errors,
+            0
+        );
+        let disagreement = group.disagreement.as_ref().unwrap();
+        assert_eq!(disagreement.compared_reference_tokens, 4);
+        assert_eq!(disagreement.disagreement_tokens, 2);
+        assert_eq!(disagreement.oracle_correct_at_disagreement, 2);
+        assert_eq!(disagreement.model_right["c"], 1);
+        assert_eq!(disagreement.model_right["a"], 1);
+        assert_eq!(disagreement.model_right["b"], 1);
+        assert_eq!(disagreement.model_solely_right["c"], 1);
+    }
+
+    #[test]
+    fn error_breakdown_totals_match_score_item() {
+        use crate::score::score_item;
+        let cases: [(&str, u64, u64, u64, u64); 4] = [
+            ("one two three four", 0, 0, 0, 0),
+            ("one wrong three four", 1, 1, 0, 0),
+            ("one three four", 1, 0, 1, 0),
+            ("one extra two three four", 1, 0, 0, 1),
+        ];
+        for (transcript, errors, substitutions, deletions, insertions) in cases {
+            let corpus = corpus(
+                vec![item("one", Split::Test, &[("en", "one two three four")])],
+                all_uses(),
+            );
+            let run = run(&corpus, &[("a", transcript)]);
+            let report =
+                merge_ceiling_split_strict(&corpus, &run, Some(Split::Test), false).unwrap();
+            let counts = system(&report, Some("misc"), "en", "a").counts;
+            assert_eq!(counts.errors, errors, "{transcript}");
+            assert_eq!(counts.substitutions, substitutions, "{transcript}");
+            assert_eq!(counts.deletions, deletions, "{transcript}");
+            assert_eq!(counts.insertions, insertions, "{transcript}");
+            let scored = score_item(&corpus.items[0].reference, transcript).unwrap();
+            let en = scored.by_language.get("en").unwrap();
+            assert_eq!(counts.ref_tokens, en.ref_words, "{transcript}");
+            assert_eq!(
+                counts.errors, en.errors,
+                "{transcript} differs from score_item"
+            );
+            assert_eq!(
+                counts.errors,
+                counts.substitutions + counts.deletions + counts.insertions,
+                "{transcript}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_text_includes_intervals_and_deltas() {
+        let corpus = corpus(
+            vec![
+                item("one", Split::Test, &[("en", "hello world")]),
+                item("two", Split::Test, &[("en", "hello world")]),
+            ],
+            all_uses(),
+        );
+        let run = run(&corpus, &[("a", "hello word"), ("b", "yellow world")]);
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Test), false).unwrap();
+        let text = report.render_text();
+        assert!(text.contains("WER delta"), "{text}");
+        assert!(text.contains("[-50.00, -50.00]"), "{text}");
+        assert!(text.contains("["), "{text}");
     }
 }

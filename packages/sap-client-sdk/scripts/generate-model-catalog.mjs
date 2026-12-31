@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
- * Generate the client SDK model catalog from config/on-device-models.json and
- * config/tinyasr-models.json. Use --check in tests/CI to detect drift.
+ * Generate the client SDK model catalog from config/on-device-models.json,
+ * config/tts-models.json, and config/tinyasr-models.json. Use --check in
+ * tests/CI to detect drift.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -95,6 +96,68 @@ function onDeviceModels(config) {
     const files = Array.isArray(model.files) ? model.files : [];
     if (files.length === 0) fail(`${label} (${id}) has no files`);
     const seenFiles = new Set();
+    const parsedFiles = files.map((file, fileIndex) => {
+      const fileLabel = `${label}.files[${fileIndex}]`;
+      const name = safeName(file?.name, `${fileLabel}.name`);
+      if (seenFiles.has(name)) fail(`${id} repeats file '${name}'`);
+      seenFiles.add(name);
+      const url = pinnedUrl(file.url, `${fileLabel}.url`);
+      const basename = new URL(url).pathname.split("/").pop();
+      if (basename !== name) {
+        fail(`${fileLabel}.url must end with the pinned file name '${name}'`);
+      }
+      return {
+        name,
+        url,
+        sha256: digest(file.sha256, `${fileLabel}.sha256`),
+        sizeBytes: size(file.size_bytes, `${fileLabel}.size_bytes`),
+        mediaType: nonEmptyString(
+          file.media_type ?? "application/octet-stream",
+          `${fileLabel}.media_type`,
+        ),
+        ...readLicenseFields(file, fileLabel),
+      };
+    });
+    const license = nonEmptyString(model.license, `${label}.license`);
+    const attribution = nonEmptyString(model.attribution, `${label}.attribution`);
+    let voices;
+    if (model.voices !== undefined) {
+      if (!Array.isArray(model.voices) || model.voices.length === 0) {
+        fail(`${label}.voices must be a non-empty array`);
+      }
+      const seenVoices = new Set();
+      voices = model.voices.map((voice, voiceIndex) => {
+        const voiceLabel = `${label}.voices[${voiceIndex}]`;
+        const voiceId = nonEmptyString(voice?.id, `${voiceLabel}.id`);
+        if (seenVoices.has(voiceId)) fail(`${id} repeats voice '${voiceId}'`);
+        seenVoices.add(voiceId);
+        const file = voice.file === undefined ? undefined : safeName(voice.file, `${voiceLabel}.file`);
+        if (file !== undefined && !seenFiles.has(file)) {
+          fail(`${voiceLabel}.file '${file}' is not one of ${id}'s files`);
+        }
+        return {
+          id: voiceId,
+          name: nonEmptyString(voice.name, `${voiceLabel}.name`),
+          language: nonEmptyString(voice.language, `${voiceLabel}.language`),
+          ...(file === undefined ? {} : { file }),
+          license: nonEmptyString(voice.license ?? license, `${voiceLabel}.license`),
+          attribution: nonEmptyString(voice.attribution ?? attribution, `${voiceLabel}.attribution`),
+          ...(typeof voice.license_url === "string"
+            ? { licenseUrl: nonEmptyString(voice.license_url, `${voiceLabel}.license_url`) }
+            : {}),
+          ...(typeof voice.provisional === "boolean"
+            ? { provisional: voice.provisional }
+            : {}),
+        };
+      });
+    }
+    const defaultVoice =
+      model.default_voice === undefined
+        ? undefined
+        : nonEmptyString(model.default_voice, `${label}.default_voice`);
+    if (defaultVoice !== undefined && voices?.some((voice) => voice.id === defaultVoice) !== true) {
+      fail(`${label}.default_voice '${defaultVoice}' is not one of the model's voices`);
+    }
     return {
       id,
       name: nonEmptyString(model.name, `${label}.name`),
@@ -103,33 +166,15 @@ function onDeviceModels(config) {
       ...(typeof model.detects_language === "boolean"
         ? { detectsLanguage: model.detects_language }
         : {}),
-      license: nonEmptyString(model.license, `${label}.license`),
-      attribution: nonEmptyString(model.attribution, `${label}.attribution`),
+      license,
+      attribution,
       ...(typeof model.license_url === "string"
         ? { licenseUrl: nonEmptyString(model.license_url, `${label}.license_url`) }
         : {}),
-      files: files.map((file, fileIndex) => {
-        const fileLabel = `${label}.files[${fileIndex}]`;
-        const name = safeName(file?.name, `${fileLabel}.name`);
-        if (seenFiles.has(name)) fail(`${id} repeats file '${name}'`);
-        seenFiles.add(name);
-        const url = pinnedUrl(file.url, `${fileLabel}.url`);
-        const basename = new URL(url).pathname.split("/").pop();
-        if (basename !== name) {
-          fail(`${fileLabel}.url must end with the pinned file name '${name}'`);
-        }
-        return {
-          name,
-          url,
-          sha256: digest(file.sha256, `${fileLabel}.sha256`),
-          sizeBytes: size(file.size_bytes, `${fileLabel}.size_bytes`),
-          mediaType: nonEmptyString(
-            file.media_type ?? "application/octet-stream",
-            `${fileLabel}.media_type`,
-          ),
-          ...readLicenseFields(file, fileLabel),
-        };
-      }),
+      ...(typeof model.provisional === "boolean" ? { provisional: model.provisional } : {}),
+      ...(defaultVoice === undefined ? {} : { defaultVoice }),
+      ...(voices === undefined ? {} : { voices }),
+      files: parsedFiles,
     };
   });
 }
@@ -234,10 +279,22 @@ function tinyAsrModel(config) {
 const onDevice = JSON.parse(
   await readFile(resolve(repoRoot, "config/on-device-models.json"), "utf8"),
 );
+const tts = JSON.parse(
+  await readFile(resolve(repoRoot, "config/tts-models.json"), "utf8"),
+);
 const tinyasr = JSON.parse(
   await readFile(resolve(repoRoot, "config/tinyasr-models.json"), "utf8"),
 );
-const models = [...onDeviceModels(onDevice), tinyAsrModel(tinyasr)];
+for (const model of onDeviceModels(tts)) {
+  if (model.voices === undefined || model.voices.length === 0) {
+    fail(`TTS model '${model.id}' must declare at least one voice`);
+  }
+  if (model.defaultVoice !== undefined) {
+    const voice = model.voices.find((entry) => entry.id === model.defaultVoice);
+    if (voice === undefined) fail(`TTS model '${model.id}' has no default voice`);
+  }
+}
+const models = [...onDeviceModels(onDevice), ...onDeviceModels(tts), tinyAsrModel(tinyasr)];
 const ids = new Set();
 for (const model of models) {
   if (ids.has(model.id)) fail(`duplicate catalog model id '${model.id}'`);

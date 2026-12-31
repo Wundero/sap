@@ -289,6 +289,31 @@ it:
   `keep_rover_default` or `reconsider_rover_default` recommendation; test-split and
   other reports use `diagnostic_only` and must not be treated as a tuning decision.
 
+### Merge-ceiling study (#142)
+
+The pre-registered decision rule is in
+[`docs/merge-ceiling-preregistration.md`](../docs/merge-ceiling-preregistration.md):
+build a merge (#143) for a language only if the best-possible oracle merge has at
+least 20% fewer errors than the best single model. The oracle tool scores saved
+run hypotheses against the human-verified reference (normalization v3, so
+punctuation and number formatting differences are not errors), reports
+substitutions/deletions/insertions separately, model disagreement and which model
+is right, and applies the shared allowed-use checks. Only `dev` items whose
+corpus and saved-run uses allow `tuning` can choose a decision; `test` and legacy
+run files without recorded uses are labelled `diagnostic_only`.
+
+```bash
+target/debug/sap-asr-eval merge-ceiling \
+  --corpus eval/corpus/pilot-v3.json \
+  --run /srv/sap-eval/runs/local.json \
+  --split test --json
+```
+
+Only run the full Cohere (#141) and `corpus-v1` study on the RTX 4090 with the
+acquired corpus and model services; it is asset-blocked otherwise. The local
+pilot diagnostic is recorded in
+[`docs/discoveries/2026-12-30-issue-142-merge-ceiling.md`](../docs/discoveries/2026-12-30-issue-142-merge-ceiling.md).
+
 Aggregate baseline artifacts are built with `eval/tools/aggregate_baseline.py`, which
 requires model versions and non-synthetic hardware provenance for measured baselines.
 See [baselines/README.md](baselines/README.md). The checked-in

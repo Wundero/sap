@@ -1,6 +1,6 @@
 # Merge-ceiling study tool Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Add an automatic oracle merge-ceiling report over saved run hypotheses and run it on the compatible local pilot-3 run and manifest.
 
@@ -53,10 +53,10 @@
   - `pub fn merge_ceiling_split_strict(corpus: &Corpus, run: &RunRecord, split: Option<Split>, strict: bool) -> Result<MergeCeilingReport, ReportError>`
   - `MergeCeilingReport::render_text(&self) -> String`
 
-- [ ] **Step 1: Write failing tests** for: oracle correcting a disagreement and splitting errors (`hello world`; models `hello word` and `yellow world` => oracle 0 errors, reduction 1.0, 2 disagreement tokens, each model right on one); all models inserting => insertion remains while one model omitting it removes the insertion; punctuation/numbers normalized; test split/legacy run labelled `diagnostic_only`; dev+tuning items produce threshold decision.
-- [ ] **Step 2: Run `cargo test -p sap-asr-eval merge_ceiling`** and verify missing module/API failure.
-- [ ] **Step 3: Implement alignment, oracle merge, counts/disagreement aggregation, allowed-use filtering and tuning eligibility.**
-- [ ] **Step 4: Run tests and verify pass.**
+- [x] **Step 1: Write failing tests** for: oracle correcting a disagreement and splitting errors (`hello world`; models `hello word` and `yellow world` => oracle 0 errors, reduction 1.0, 2 disagreement tokens, each model right on one); all models inserting => insertion remains while one model omitting it removes the insertion; punctuation/numbers normalized; test split/legacy run labelled `diagnostic_only`; dev+tuning items produce threshold decision.
+- [x] **Step 2: Run `cargo test -p sap-asr-eval merge_ceiling`** and verify missing module/API failure.
+- [x] **Step 3: Implement alignment, oracle merge, counts/disagreement aggregation, allowed-use filtering and tuning eligibility.**
+- [x] **Step 4: Run tests and verify pass.**
 
 ### Task 3: CLI `merge-ceiling`
 
@@ -68,10 +68,10 @@
 - Consumes: `merge_ceiling_split_strict`, existing `Corpus::load`, `read_json`, `parse_filter`, `parse_split`, `FILTER_VALUE_OPTIONS`.
 - Produces: `sap-asr-eval merge-ceiling --corpus <manifest> --run <run> [--data-dir <dir>] [--split test|dev|all] [--json] [--strict] [filters]`.
 
-- [ ] **Step 1: Write failing CLI test** that writes a temporary corpus/run and asserts `merge-ceiling --json` reports the oracle system and diagnostic label.
-- [ ] **Step 2: Run test to verify failure.**
-- [ ] **Step 3: Implement command, usage text, JSON/text output.**
-- [ ] **Step 4: Run test to verify pass.**
+- [x] **Step 1: Write failing CLI test** that writes a temporary corpus/run and asserts `merge-ceiling --json` reports the oracle system and diagnostic label.
+- [x] **Step 2: Run test to verify failure.**
+- [x] **Step 3: Implement command, usage text, JSON/text output.**
+- [x] **Step 4: Run test to verify pass.**
 
 ### Task 4: Run local pilot study and record discovery
 
@@ -79,7 +79,7 @@
 - Create: `docs/discoveries/2026-12-30-issue-142-merge-ceiling.md`
 - Modify: `eval/README.md` (document command and diagnostic/asset-blocked limits)
 
-- [ ] **Step 1: Format, test, clippy touched package.**
-- [ ] **Step 2: Run `merge-ceiling` on `/home/sam/repos/sap/eval-data/runs/local-10.json` + `eval/corpus/pilot-v3.json` (test diagnostic) and record exact command/numbers.**
-- [ ] **Step 3: Confirm Cohere/corpus-v1 full run is asset-blocked; do not fabricate.**
-- [ ] **Step 4: Record pilot ceiling, whether it justifies further work, remaining definitive-decision items, and commit/push/open PR with `Refs #142`.**
+- [x] **Step 1: Format, test, clippy touched package.**
+- [x] **Step 2: Run `merge-ceiling` on `/home/sam/repos/sap/eval-data/runs/local-10.json` + `eval/corpus/pilot-v3.json` (test diagnostic) and record exact command/numbers.**
+- [x] **Step 3: Confirm Cohere/corpus-v1 full run is asset-blocked; do not fabricate.**
+- [x] **Step 4: Record pilot ceiling, whether it justifies further work, remaining definitive-decision items, and commit/push/open PR with `Refs #142`.**

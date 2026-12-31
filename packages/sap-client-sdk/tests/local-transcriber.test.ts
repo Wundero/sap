@@ -320,6 +320,24 @@ test("createLocalTranscriber full pass downloads tinyasr files, passes terms, re
   await expect(transcriber.transcribe(audio(20))).rejects.toThrow("closed");
 });
 
+test("createLocalTranscriber applies per-call terms such as a wake phrase", async () => {
+  const requested: string[] = [];
+  const { backend, calls } = fakeBackend({
+    fileFinish: () => [[{ text: "hey sap", start: 0, end: 0.4 }]],
+  });
+  const transcriber = await createLocalTranscriber({
+    language: "en",
+    assets: namedAssets(requested),
+    validateChecksums: false,
+    tinyAsrBackend: backend,
+  });
+  const result = await transcriber.transcribe(audio(200), { terms: ["hey sap"] });
+  expect(result.text).toBe("hey sap");
+  expect(calls.createFile).toHaveLength(1);
+  expect(calls.createFile[0]!.options).toMatchObject({ terms: ["hey sap"] });
+  await transcriber.close();
+});
+
 test("createLocalTranscriber live and live-then-full modes expose immediate text, words, and end-of-turn events", async () => {
   const liveBackend = fakeBackend({
     sessionPush: (call) =>

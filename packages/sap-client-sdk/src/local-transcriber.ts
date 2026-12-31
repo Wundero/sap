@@ -70,6 +70,8 @@ export interface LocalTranscribeOptions {
   onUpdate?: (update: LocalTranscriptUpdate) => void;
   /** Override the recognition language for this call (defaults to the transcriber language). */
   language?: string;
+  /** Additional context terms for this call (for example an always-on wake phrase). */
+  terms?: readonly string[];
 }
 
 export interface LocalTranscriptionResult {
@@ -432,6 +434,7 @@ export async function createLocalTranscriber(
         frames: wrapped,
         language,
         ...(callOptions.signal === undefined ? {} : { signal: callOptions.signal }),
+        ...(callOptions.terms === undefined ? {} : { terms: [...callOptions.terms] }),
         finalizeOnEnd: true,
       })) {
         throwIfAborted(callOptions.signal);
@@ -454,6 +457,7 @@ export async function createLocalTranscriber(
         frames,
         language,
         ...(callOptions.signal === undefined ? {} : { signal: callOptions.signal }),
+        ...(callOptions.terms === undefined ? {} : { terms: [...callOptions.terms] }),
         finalizeOnEnd: true,
       })) {
         throwIfAborted(callOptions.signal);

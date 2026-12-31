@@ -265,7 +265,15 @@ export function tinyAsrPrefetchFiles(options: TinyAsrSelectionOptions): PinnedMo
   return planTinyAsrFiles(options, true).files;
 }
 
-const DEFAULT_TINYASR_ASSET_BASE = new URL("../assets/tinyasr/", import.meta.url);
+// Resolve via a variable so bundlers that statically parse `new URL` (for
+// example Next/Turbopack consuming workspace source) leave these runtime asset
+// URLs alone; browser builds resolve them relative to the bundle at runtime.
+function bundledAssetUrl(path: string): URL {
+  const Url = globalThis.URL;
+  return new Url(path, import.meta.url);
+}
+
+const DEFAULT_TINYASR_ASSET_BASE = bundledAssetUrl("../assets/tinyasr/");
 
 function defaultRuntimeAssetLoader(baseUrl: string | URL = DEFAULT_TINYASR_ASSET_BASE) {
   return async (name: string): Promise<ArrayBuffer> => {
@@ -369,6 +377,7 @@ interface ActiveTinyAsr {
   lastDetectSamples: number;
   offsetMs: number;
   started: boolean;
+  terms?: string[];
   frame?: LocalPcmFrame;
 }
 
@@ -431,7 +440,9 @@ export async function loadTinyAsrModel(
         initThreads > 1
           ? (await loadValidatedWasm(loadRuntimeAsset, "tinyasr")).bytes
           : undefined;
-      const workerUrl = new URL(options.workerUrl ?? new URL("./tinyasr-worker.js", import.meta.url));
+      const workerUrl = new URL(
+        options.workerUrl ?? bundledAssetUrl("./tinyasr-worker.js"),
+      );
       const worker = new Worker(workerUrl, { type: "module" }) as unknown as TinyAsrWorkerLike;
       const backend = new TinyAsrWorkerBackend(worker);
       try {
@@ -510,12 +521,15 @@ export async function loadTinyAsrModel(
     return loadedModel;
   };
 
+  const termsFor = (state: ActiveTinyAsr): readonly string[] | undefined =>
+    state.terms ?? options.terms;
+
   const ensureSession = async (state: ActiveTinyAsr) => {
     if (state.session !== undefined) return state.session;
     state.session = await backend.createSession(state.model!, state.language!, {
       beam: options.beam ?? 1,
       lowCpu: options.lowCpu === true,
-      ...(options.terms === undefined ? {} : { terms: options.terms }),
+      ...(termsFor(state) === undefined ? {} : { terms: [...termsFor(state)!] }),
     });
     return state.session;
   };
@@ -644,7 +658,7 @@ export async function loadTinyAsrModel(
     }
     const file = await backend.createFile(state.model!, state.language!, {
       beam: options.beam ?? 1,
-      ...(options.terms === undefined ? {} : { terms: options.terms }),
+      ...(termsFor(state) === undefined ? {} : { terms: [...termsFor(state)!] }),
     });
     let replaced = false;
     try {
@@ -816,7 +830,7 @@ export async function loadTinyAsrModel(
     await backend.freeSession(session).catch(() => undefined);
   };
 
-  const startActive = (language: string): ActiveTinyAsr => {
+  const startActive = (language: string, terms?: readonly string[]): ActiveTinyAsr => {
     const auto = language === "auto";
     let modelLanguage: string | undefined;
     let model: number | undefined;
@@ -834,6 +848,7 @@ export async function loadTinyAsrModel(
       requestedLanguage: language,
       ...(modelLanguage === undefined ? {} : { language: modelLanguage }),
       ...(model === undefined ? {} : { model }),
+      ...(terms === undefined ? {} : { terms: [...terms] }),
       liveSegment: 0,
       liveRevision: 0,
       replaceCount: 0,
@@ -849,10 +864,11 @@ export async function loadTinyAsrModel(
 
   async function prepareActive(
     language: string,
+    terms: readonly string[] | undefined,
     frame: LocalPcmFrame | undefined,
     signal?: AbortSignal,
   ): Promise<ActiveTinyAsr> {
-    const state = startActive(language);
+    const state = startActive(language, terms);
     if (!state.auto && state.model === undefined) {
       const pack = resolveTinyAsrPack(language);
       const loaded = await ensurePack(pack.modelLanguage, signal);
@@ -874,7 +890,12 @@ export async function loadTinyAsrModel(
             ? inputLanguage
             : requestedLanguage;
         if (active === null) {
-          active = await prepareActive(effectiveLanguage, undefined, input.signal);
+          active = await prepareActive(
+            effectiveLanguage,
+            input.terms,
+            undefined,
+            input.signal,
+          );
         }
         try {
           for await (const frame of input.frames) {

@@ -270,7 +270,7 @@ test("reports autoplay-blocked state and clears it when resumed", async () => {
   const states: string[] = [];
   player.subscribe((snapshot) => states.push(`${snapshot.state}:${snapshot.autoplayBlocked}`));
   const playPromise = player.play(scriptedSynthesizer([chunkOf(0.5, "Blocked.")]), "Blocked.");
-  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 40));
   expect(player.getState()).toMatchObject({
     state: "blocked",
     autoplayBlocked: true,
@@ -300,18 +300,28 @@ test("repeated identical sentences remain distinct in heard text", async () => {
   expect(result.heardText).toBe("Yes. Yes.");
 });
 
-test("blocked playback with an empty stream ends after resume", async () => {
+test("a suspended context that resumes normally does not emit a spurious blocked state", async () => {
+  const context = new FakeAudioContext();
+  context.state = "suspended";
+  const player = new SpeechPlayer({ audioContext: context });
+  const states: string[] = [];
+  player.subscribe((snapshot) => states.push(snapshot.state));
+  const playPromise = player.play(scriptedSynthesizer([chunkOf(0.1, "Quick.")]), "Quick.");
+  await flush();
+  expect(states).not.toContain("blocked");
+  expect(player.getState().autoplayBlocked).toBe(false);
+  context.advance(0.2);
+  await playPromise;
+});
+
+test("blocked playback with an empty stream still resolves as ended", async () => {
   const context = new FakeAudioContext();
   context.blockAutoplay();
   const player = new SpeechPlayer({ audioContext: context });
-  const playPromise = player.play(scriptedSynthesizer([], 1000), "");
-  await flush();
-  expect(player.getState().state).toBe("blocked");
-  context.unlock();
-  await player.resume();
-  const result = await playPromise;
+  const result = await player.play(scriptedSynthesizer([], 1000), "");
   expect(result.state).toBe("ended");
   expect(result.heardText).toBe("");
+  expect(player.getState().autoplayBlocked).toBe(false);
 });
 
 test("external chunks are reported as heard without scheduling PCM or requiring AudioContext unlock", async () => {

@@ -685,6 +685,7 @@ export class SpeechPlayer {
   private heardText = "";
   private finishPlayback: ((snapshot: SpeechPlayerSnapshot) => void) | null = null;
   private rejectPlayback: ((reason: unknown) => void) | null = null;
+  private blockedTimer: ReturnType<typeof setTimeout> | null = null;
   private streamDone = false;
 
   public constructor(options: SpeechPlayerOptions = {}) {
@@ -804,6 +805,7 @@ export class SpeechPlayer {
     const fadeMs = Math.max(0, options.fadeMs ?? 0);
     const wasActive = this.state !== "idle" && this.state !== "ended" && this.state !== "stopped";
     this.generation += 1;
+    this.clearBlockedTimer();
     this.controller?.abort();
     this.controller = null;
     this.removeExternalAbort?.();
@@ -861,25 +863,51 @@ export class SpeechPlayer {
       this.clearBlocked();
       return;
     }
+    this.clearBlockedTimer();
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (this.blockedTimer === timer) this.blockedTimer = null;
+      if (!settled) this.markAutoplayBlocked();
+    }, 25);
+    this.blockedTimer = timer;
     try {
-      const resumed = this.context.resume();
-      if (this.autoplayBlocked || this.state === "loading") {
-        if (this.context.state !== "running") {
-          this.autoplayBlocked = true;
-          if (this.state === "loading") this.state = "blocked";
-          this.emit();
-        }
-      }
-      await resumed;
+      await this.context.resume();
+      settled = true;
+      if (this.blockedTimer === timer) this.blockedTimer = null;
+      clearTimeout(timer);
       if (this.context.state === "running") this.clearBlocked();
+      else this.markAutoplayBlocked();
     } catch {
-      this.autoplayBlocked = true;
-      if (this.state === "loading") this.state = "blocked";
-      this.emit();
+      settled = true;
+      if (this.blockedTimer === timer) this.blockedTimer = null;
+      clearTimeout(timer);
+      this.markAutoplayBlocked();
+    }
+  }
+
+  private markAutoplayBlocked(): void {
+    if (
+      this.state === "idle" ||
+      this.state === "ended" ||
+      this.state === "stopped" ||
+      this.state === "paused"
+    ) {
+      return;
+    }
+    this.autoplayBlocked = true;
+    this.state = "blocked";
+    this.emit();
+  }
+
+  private clearBlockedTimer(): void {
+    if (this.blockedTimer !== null) {
+      clearTimeout(this.blockedTimer);
+      this.blockedTimer = null;
     }
   }
 
   private clearBlocked(): void {
+    this.clearBlockedTimer();
     if (!this.autoplayBlocked && this.state !== "blocked") return;
     this.autoplayBlocked = false;
     if (this.state === "blocked") this.state = "playing";
@@ -1036,6 +1064,7 @@ export class SpeechPlayer {
     if (generation !== this.generation) return;
     if (!this.streamDone || this.sources.length > 0) return;
     if (this.state === "paused" || this.state === "blocked") return;
+    this.clearBlockedTimer();
     this.state = "ended";
     this.removeExternalAbort?.();
     this.removeExternalAbort = null;

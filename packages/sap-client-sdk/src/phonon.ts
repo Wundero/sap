@@ -143,13 +143,48 @@ function resolveAssets(options: PhononLoaderOptions): LocalModelAssetResolver {
   return createDirectAssetResolver(PHONON_MODEL_ID, resolverOptionsFor(options));
 }
 
+function phononFilesFor(
+  entry: ModelCatalogEntry,
+  quant: "q8" | "f32",
+): { weightName: string; files: ModelCatalogAsset[] } {
+  if (quant !== "q8" && quant !== "f32") {
+    throw new SpeechSynthesisError(`unsupported speech quant '${String(quant)}'`, {
+      code: "synthesis_failed",
+      model: entry.id,
+    });
+  }
+  const weightName =
+    quant === "q8"
+      ? entry.files.find((file) => file.name === "model.q8.gguf")?.name
+      : entry.files.find((file) => file.name === "model.safetensors")?.name;
+  if (weightName === undefined) {
+    throw new SpeechSynthesisError(
+      `speech model '${entry.id}' has no pinned ${quant} weights`,
+      { code: "synthesis_failed", model: entry.id },
+    );
+  }
+  const voiceFiles = new Set(
+    (entry.voices ?? [])
+      .map((voice) => voice.file)
+      .filter((file): file is string => file !== undefined),
+  );
+  const files = entry.files.filter(
+    (file) =>
+      file.name === "config.json" ||
+      file.name === "tokenizer.json" ||
+      file.name === weightName ||
+      voiceFiles.has(file.name),
+  );
+  return { weightName, files };
+}
+
 async function fetchPhononFiles(
   entry: ModelCatalogEntry,
   options: PhononLoaderOptions,
+  files: readonly ModelCatalogAsset[] = entry.files,
 ): Promise<Map<string, Uint8Array>> {
   const assets = resolveAssets(options);
   const validate = options.validateChecksums ?? true;
-  const files = entry.files;
   const bytesTotal = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   let completedBytes = 0;
   const result = new Map<string, Uint8Array>();
@@ -284,7 +319,8 @@ export async function prefetchPhonon(options: PhononLoaderOptions = {}): Promise
       }
     }
   }
-  await fetchPhononFiles(entry, options);
+  const { files } = phononFilesFor(entry, options.quant ?? "q8");
+  await fetchPhononFiles(entry, options, files);
 }
 
 async function importPhononRuntime(): Promise<PhononRuntime> {
@@ -341,23 +377,8 @@ export async function loadPhononSynthesizer(
     );
   }
   const quant = options.quant ?? "q8";
-  if (quant !== "q8" && quant !== "f32") {
-    throw new SpeechSynthesisError(`unsupported speech quant '${String(quant)}'`, {
-      code: "synthesis_failed",
-      model: entry.id,
-    });
-  }
-  const weightName =
-    quant === "q8"
-      ? entry.files.find((file) => file.name === "model.q8.gguf")?.name
-      : entry.files.find((file) => file.name === "model.safetensors")?.name;
-  if (weightName === undefined) {
-    throw new SpeechSynthesisError(
-      `speech model '${entry.id}' has no pinned ${quant} weights`,
-      { code: "synthesis_failed", model: entry.id },
-    );
-  }
-  const files = await fetchPhononFiles(entry, options);
+  const { weightName, files: neededFiles } = phononFilesFor(entry, quant);
+  const files = await fetchPhononFiles(entry, options, neededFiles);
   throwIfSpeechAborted(options.signal);
   const urls = new Map<string, string>();
   let handle: PhononTtsHandle | undefined;
@@ -366,15 +387,8 @@ export async function loadPhononSynthesizer(
     urls.clear();
   };
   try {
-    for (const asset of entry.files) {
-      const bytes = files.get(asset.name);
-      if (bytes === undefined) {
-        throw new SpeechSynthesisError(`speech model '${entry.id}' is missing ${asset.name}`, {
-          code: "synthesis_failed",
-          model: entry.id,
-        });
-      }
-      urls.set(asset.name, blobUrlFor(bytes));
+    for (const [name, bytes] of files) {
+      urls.set(name, blobUrlFor(bytes));
     }
     const configFile = entry.files.find((file) => file.name === "config.json");
     const tokenizerFile = entry.files.find((file) => file.name === "tokenizer.json");
@@ -420,7 +434,8 @@ export async function loadPhononSynthesizer(
     handle = loadedHandle;
     throwIfSpeechAborted(options.signal);
     const synthesisVoices = (entry.voices ?? []).map((voice) => voiceInfo(entry, voice));
-    const defaultVoice = defaultVoiceFor(entry);
+    // Respect an explicit loader/default voice, not only the catalog's first default.
+    const defaultVoice = selectedVoice;
     let closed = false;
     const synthesizer: SpeechSynthesizer & {
       readonly modelId: string;

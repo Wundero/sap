@@ -9,6 +9,7 @@ pub mod fetch;
 pub mod gate;
 pub mod live;
 pub mod manifest;
+pub mod merge_ceiling;
 pub mod metrics;
 pub mod normalize;
 pub mod report;

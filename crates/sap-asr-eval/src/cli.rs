@@ -7,6 +7,7 @@ use crate::e2e::{E2eConfig, E2eMargins, run_e2e};
 use crate::fetch::fetch_corpus;
 use crate::live::{LiveBenchmark, run_live_benchmark, validate_audio_path};
 use crate::manifest::{AllowedUse, Corpus, ExcludedItems, ItemFilter, Split};
+use crate::merge_ceiling::merge_ceiling_split_strict;
 use crate::report::{compare_runs_strict, report_split_strict};
 use crate::runner::{
     EvaluationMode, HttpModelProvider, LanguageMode, ModelStage, RunHooks, RunRecord, RunnerConfig,
@@ -36,6 +37,8 @@ Usage:
 [--split test|dev|all] [--tolerance <fraction>] [--json] [--strict] [filters]
   sap-asr-eval compare  --corpus <manifest.json> --run <run.json> --run <run.json> ... \
 [--data-dir <directory>] [--system <name>] [--split test|dev|all] [--json] [--strict] [filters]
+  sap-asr-eval merge-ceiling --corpus <manifest.json> --run <run.json> \
+[--data-dir <directory>] [--split test|dev|all] [--json] [--strict] [filters]
   sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json> [--strict]
   sap-asr-eval live-bench --audio <file.wav> --url <ws://model/stream> \
 [--language <code>] [--chunk-ms <ms>] [--token <token>] [--realtime] \
@@ -62,6 +65,7 @@ pub async fn execute(args: &[String]) -> Result<String, String> {
         "e2e" => e2e_command(rest).await,
         "report" => report_command(rest),
         "compare" => compare_command(rest),
+        "merge-ceiling" => merge_ceiling_command(rest),
         "rescore" => rescore_command(rest),
         "live-bench" => live_bench_command(rest).await,
         "help" | "--help" | "-h" => Ok(USAGE.into()),
@@ -764,6 +768,46 @@ fn compare_command(args: &[String]) -> Result<String, String> {
         parsed.has_flag("--strict"),
     )
     .map_err(|error| error.to_string())?;
+    if parsed.has_flag("--json") {
+        serde_json::to_string_pretty(&report)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|error| error.to_string())
+    } else {
+        Ok(report.render_text())
+    }
+}
+
+fn merge_ceiling_command(args: &[String]) -> Result<String, String> {
+    let mut value_options = vec!["--corpus", "--data-dir", "--run", "--split"];
+    value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
+    let parsed = parse(args, &value_options, &["--json", "--quick", "--strict"])?;
+    let mut corpus =
+        Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    if let Some(data_dir) = parsed.optional("--data-dir") {
+        corpus = corpus
+            .resolve_references(data_dir)
+            .map_err(|error| error.to_string())?;
+    }
+    if let Some(item) = corpus
+        .items
+        .iter()
+        .find(|item| item.reference.file.is_some() && !item.reference.has_inline_text())
+    {
+        return Err(format!(
+            "item {:?} has an external reference file; pass --data-dir to load it",
+            item.id
+        ));
+    }
+    corpus = corpus
+        .filtered(&parse_filter(&parsed)?)
+        .map_err(|error| error.to_string())?;
+    let run: RunRecord = read_json(parsed.required("--run")?)?;
+    let split = parse_split(parsed.optional("--split").unwrap_or("test"))?;
+    let report = merge_ceiling_split_strict(&corpus, &run, split, parsed.has_flag("--strict"))
+        .map_err(|error| error.to_string())?;
     if parsed.has_flag("--json") {
         serde_json::to_string_pretty(&report)
             .map(|mut text| {
@@ -1778,5 +1822,73 @@ mod tests {
             .await
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn merge_ceiling_command_serializes_oracle_and_labels_test_diagnostic() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        let corpus = corpus();
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+        let mut run = run_record();
+        run.models.push(ModelSpec {
+            name: "two".into(),
+            kind: ModelKind::Secondary,
+            version: "1".into(),
+            url: "http://example.test".into(),
+            weight: 1.0,
+            languages: None,
+            manifest: None,
+        });
+        run.systems.clear();
+        let item_results = |text: &str| {
+            BTreeMap::from([(
+                "one".into(),
+                SystemResult {
+                    transcript: Some(text.into()),
+                    error: None,
+                    chunks: Vec::new(),
+                    latency_ms: None,
+                    audio_ms: None,
+                },
+            )])
+        };
+        run.systems.insert("one".into(), item_results("hello word"));
+        run.systems
+            .insert("two".into(), item_results("yellow world"));
+        std::fs::write(&run_path, serde_json::to_vec(&run).unwrap()).unwrap();
+
+        let json = execute(&[
+            "merge-ceiling".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--json".into(),
+        ])
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["tuning_eligible"], false);
+        assert_eq!(value["languages"][0]["decision"], "diagnostic_only");
+        assert_eq!(
+            value["languages"][0]["systems"][2]["name"],
+            "oracle:one+two"
+        );
+        assert_eq!(value["languages"][0]["systems"][2]["wer"], 0.0);
+
+        let rendered = execute(&[
+            "merge-ceiling".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("oracle:one+two"));
+        assert!(rendered.contains("diagnostic_only"));
+        assert!(rendered.contains("error reduction 100.00%"));
     }
 }

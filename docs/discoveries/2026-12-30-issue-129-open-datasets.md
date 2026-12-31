@@ -22,7 +22,7 @@
   (`index/part-NNNNN.jsonl`) with a schema version and SHA-256 manifest so the offline
   exporter stays stdlib-only; Parquet can replace the shard writer later without changing
   row fields or safeguards.
-- **Dry-run numbers:** 21 enabled rows; approved rows plan 2,801.25 h / 95.14 GB,
+- **Dry-run numbers:** 19 enabled rows; approved rows plan 2,801.25 h / 95.14 GB,
   `needs_review` rows 701.8 h / 44.43 GB; total 139.57 GB, 153.53 GB with 1.1x headroom,
   below the 200 GB cap. This sandbox's root filesystem is nearly full, so the checked-in
   report omits the optional live free-space check; run with `--data-dir` on the target

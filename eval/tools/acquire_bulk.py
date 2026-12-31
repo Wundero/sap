@@ -11,6 +11,8 @@ from pathlib import Path
 import acquire_pilot
 
 TRANSCRIPT_TYPES = ("human", "automatic", "machine_made")
+DEFAULT_GOLDEN_PATH = "eval/golden/golden-v1.json"
+DEFAULT_BLOCKLIST_PATH = "eval/acquisition/training-blocklist.json"
 HF_ADAPTERS = {"hf_shards", "hf_files", "hf_manifest", "hf_parquet"}
 BULK_ADAPTERS = {
     "hf_shards",
@@ -68,7 +70,7 @@ def validate_spec(spec):
     """Validate a bulk training acquisition spec and return sources by id."""
     if not isinstance(spec, dict):
         raise RuntimeError("acquisition spec must be an object")
-    for field in ("spec_version", "data_dir", "index_path"):
+    for field in ("spec_version", "data_dir", "output_dir"):
         value = spec.get(field)
         if not isinstance(value, str) or not value.strip():
             raise RuntimeError(f"spec needs a non-empty {field}")
@@ -321,13 +323,16 @@ def dry_run(spec, data_dir=None):
                 )
 
     data_dir_spec = spec["data_dir"].rstrip("/")
+    output_dir = spec["output_dir"].rstrip("/")
     paths = {
         "data_dir": data_dir_spec,
         "raw_dir": f"{data_dir_spec}/raw",
         "audio_dir": f"{data_dir_spec}/audio",
-        "index_dir": spec.get("index_path", f"{data_dir_spec}/index"),
-        "attribution_path": f"{data_dir_spec}/ATTRIBUTION.md",
-        "export_report_path": f"{data_dir_spec}/export-report.json",
+        "output_dir": output_dir,
+        "index_dir": f"{output_dir}/index",
+        "index_manifest_path": f"{output_dir}/index-manifest.json",
+        "attribution_path": f"{output_dir}/ATTRIBUTION.md",
+        "export_report_path": f"{output_dir}/export-report.json",
         "blocklist_path": spec.get(
             "blocklist_path", "eval/acquisition/training-blocklist.json"
         ),
@@ -498,6 +503,34 @@ def render_dry_run_markdown(report):
     return "\n".join(lines)
 
 
+def _normalize_components(license_info):
+    components = []
+    for component in (license_info or {}).get("components") or []:
+        if not isinstance(component, dict):
+            continue
+        normalized = {
+            "spdx": acquire_pilot.normalize_spdx(component.get("spdx", "")),
+            "url": component.get("url", ""),
+        }
+        if component.get("name"):
+            normalized["name"] = component["name"]
+        if component.get("attribution"):
+            normalized["attribution"] = component["attribution"]
+        components.append(normalized)
+    return components
+
+
+def _license_record_with_components(license_info, license_status):
+    license_info = license_info or {}
+    return {
+        "spdx": acquire_pilot.normalize_spdx(license_info.get("spdx", "")),
+        "url": license_info.get("url", ""),
+        "attribution": license_info.get("attribution", ""),
+        "status": license_status,
+        "components": _normalize_components(license_info),
+    }
+
+
 def _manifest_entries(manifest, spec, embedded_sources):
     entries = []
     sources = (manifest or {}).get("sources", {}) if manifest else {}
@@ -589,6 +622,7 @@ def _manifest_entries(manifest, spec, embedded_sources):
                     "name", source_id
                 ),
                 "session_id": item.get("session"),
+                "split": item.get("split"),
                 "video_id": item.get("video_id"),
                 "language": language,
                 "domain": item.get("domain"),
@@ -598,12 +632,9 @@ def _manifest_entries(manifest, spec, embedded_sources):
                 "transcript_type": transcript_type,
                 "text": text,
                 "duration_ms": duration_ms,
-                "license": {
-                    "spdx": spdx,
-                    "url": license_info.get("url", ""),
-                    "attribution": license_info.get("attribution", ""),
-                    "status": license_status,
-                },
+                "license": _license_record_with_components(
+                    license_info, license_status
+                ),
                 "attribution": license_info.get("attribution", ""),
                 "allowed_uses": effective_uses,
                 "audio": item.get("audio", {}),
@@ -634,6 +665,7 @@ def _index_entries(index_rows, sources_by_id):
                     "source_id": source_id,
                     "source_name": source_id,
                     "session_id": row.get("session_id"),
+                    "split": row.get("split"),
                     "video_id": row.get("video_id"),
                     "language": row.get("language"),
                     "domain": row.get("domain"),
@@ -648,6 +680,7 @@ def _index_entries(index_rows, sources_by_id):
                         "url": "",
                         "attribution": "",
                         "status": "needs_review",
+                        "components": [],
                     },
                     "attribution": "",
                     "allowed_uses": row.get("allowed_uses"),
@@ -686,6 +719,7 @@ def _index_entries(index_rows, sources_by_id):
                 "source_id": source_id,
                 "source_name": source.get("name", source_id),
                 "session_id": row.get("session_id"),
+                "split": row.get("split"),
                 "video_id": row.get("video_id"),
                 "language": row.get("language"),
                 "domain": row.get("domain"),
@@ -696,12 +730,9 @@ def _index_entries(index_rows, sources_by_id):
                 "transcript_type": row.get("transcript_type"),
                 "text": row.get("text", ""),
                 "duration_ms": row.get("duration_ms"),
-                "license": {
-                    "spdx": acquire_pilot.normalize_spdx(license_info["spdx"]),
-                    "url": license_info.get("url", ""),
-                    "attribution": license_info.get("attribution", ""),
-                    "status": license_status,
-                },
+                "license": _license_record_with_components(
+                    license_info, license_status
+                ),
                 "attribution": license_info.get("attribution", ""),
                 "allowed_uses": effective_uses,
                 "audio": row.get("audio", {}),
@@ -777,6 +808,7 @@ def _public_row(entry):
         "id": entry.get("id"),
         "source_id": entry.get("source_id"),
         "session_id": entry.get("session_id"),
+        "split": entry.get("split"),
         "video_id": entry.get("video_id"),
         "language": entry.get("language"),
         "domain": entry.get("domain"),
@@ -840,7 +872,18 @@ def select_training_entries(
     blocked_sessions = set((blocklist or {}).get("session_ids", []))
     blocked_items = set((blocklist or {}).get("item_ids", []))
     allowed_transcripts = set(transcript_types) if transcript_types else None
-    allowed_languages = set(languages or spec["enabled_languages"])
+    enabled_languages = set(spec["enabled_languages"])
+    if languages is not None:
+        requested_languages = set(languages)
+        disabled = sorted(requested_languages - enabled_languages)
+        if disabled:
+            raise RuntimeError(
+                f"requested languages {disabled} are not enabled in spec "
+                f"enabled_languages {sorted(enabled_languages)}"
+            )
+        allowed_languages = requested_languages
+    else:
+        allowed_languages = enabled_languages
     selected = []
     dropped = []
     seen_keys = set()
@@ -848,7 +891,8 @@ def select_training_entries(
     for entry in entries:
         reason = entry.pop("_drop_reason", None)
         if (
-            entry.get("session_id") in forbidden_sessions
+            entry.get("split") == "test"
+            or entry.get("session_id") in forbidden_sessions
             or entry.get("id") in golden_ids
             or entry.get("video_id") in golden_video_ids
         ):
@@ -918,19 +962,20 @@ def select_training_entries(
             if clinical and entry.get("recording_source") not in ALLOWED_THERAPY_SOURCES:
                 dropped.append(_dropped_entry(entry, "therapy_or_medical"))
                 continue
-        key = entry.get("dedupe_key")
-        if not key:
-            if entry.get("video_id"):
-                key = f"video:{entry['video_id']}"
-            elif entry.get("librivox_id"):
-                key = f"librivox:{entry['librivox_id']}"
-            elif (entry.get("audio") or {}).get("sha256"):
-                key = f"audio:{entry['audio']['sha256']}"
-        if key:
-            if key in seen_keys:
-                dropped.append(_dropped_entry(entry, "duplicate"))
-                continue
-            seen_keys.add(key)
+        keys = []
+        if entry.get("dedupe_key"):
+            keys.append(str(entry["dedupe_key"]))
+        if entry.get("video_id"):
+            keys.append(f"video:{entry['video_id']}")
+        if entry.get("librivox_id"):
+            keys.append(f"librivox:{entry['librivox_id']}")
+        audio_sha = (entry.get("audio") or {}).get("sha256")
+        if audio_sha:
+            keys.append(f"audio:{audio_sha}")
+        if any(key in seen_keys for key in keys):
+            dropped.append(_dropped_entry(entry, "duplicate"))
+            continue
+        seen_keys.update(keys)
         entry["schema_version"] = 1
         selected.append(entry)
     return selected, dropped
@@ -951,8 +996,23 @@ def _dropped_report(dropped):
     return report
 
 
+def _license_has_share_alike(license_info):
+    spdx_values = [license_info.get("spdx", "")]
+    spdx_values.extend(
+        component.get("spdx", "")
+        for component in license_info.get("components", [])
+        if isinstance(component, dict)
+    )
+    return any(
+        acquire_pilot.normalize_spdx(spdx) == "CC-BY-SA-4.0"
+        for spdx in spdx_values
+    )
+
+
 def write_training_export(output_dir, selected, spec, dropped):
     """Write sharded JSONL index, attribution file, report, and shard manifest."""
+    if not selected:
+        raise RuntimeError("training export has no selected rows; refusing to write")
     output = Path(output_dir)
     index_dir = output / "index"
     index_dir.mkdir(parents=True, exist_ok=True)
@@ -999,14 +1059,19 @@ def write_training_export(output_dir, selected, spec, dropped):
                 f"- Licence: {license_info.get('spdx', '')} ({license_info.get('url', '')})",
             ]
         )
-        if license_info.get("spdx") == "CC-BY-SA-4.0":
+        for component in license_info.get("components", []):
+            if not isinstance(component, dict):
+                continue
+            name = component.get("name") or "component"
+            attribution_lines.append(
+                f"- Component {name}: {component.get('spdx', '')} "
+                f"({component.get('url', '')})"
+            )
+        if _license_has_share_alike(license_info):
             attribution_lines.append(
                 "- Share-alike: adapted data and derivative distributions must "
                 "retain CC BY-SA 4.0 and this attribution."
             )
-        attribution_lines.append("")
-    if not selected:
-        attribution_lines.append("No rows were exported.")
         attribution_lines.append("")
     attribution_path = output / "ATTRIBUTION.md"
     attribution_path.write_text("\n".join(attribution_lines))
@@ -1086,10 +1151,15 @@ def main(argv=None):
             raise SystemExit(1)
         return report
 
-    if not args.output_dir:
-        parser.error("--export needs --output-dir")
+    validate_spec(spec)
     repo = Path(__file__).resolve().parents[2]
-    output = Path(args.output_dir).resolve()
+    if args.output_dir:
+        output = Path(args.output_dir).resolve()
+    else:
+        default_output = spec.get("output_dir")
+        if not default_output:
+            parser.error("--export needs --output-dir")
+        output = Path(default_output).resolve()
     try:
         output.relative_to(repo)
     except ValueError:
@@ -1099,17 +1169,27 @@ def main(argv=None):
             f"export directory {output} is inside the repository; keep audio, "
             "transcripts, and training indexes outside git"
         )
-    validate_spec(spec)
     manifest = _load_json(args.manifest) if args.manifest else None
-    golden = _load_json(args.golden) if args.golden else None
+    golden_path = (
+        Path(args.golden) if args.golden else repo / DEFAULT_GOLDEN_PATH
+    )
+    if not golden_path.is_file():
+        raise RuntimeError(
+            f"golden manifest {golden_path} does not exist; pass --golden"
+        )
+    golden = _load_json(golden_path)
     index_rows = _load_index_rows(args.input_index) if args.input_index else None
     if args.blocklist:
-        blocklist = _load_json(args.blocklist)
+        blocklist_path = Path(args.blocklist)
     elif spec.get("blocklist_path"):
-        default = repo / spec["blocklist_path"]
-        blocklist = _load_json(default) if default.is_file() else {}
+        blocklist_path = repo / spec["blocklist_path"]
     else:
-        blocklist = {}
+        blocklist_path = repo / DEFAULT_BLOCKLIST_PATH
+    if not blocklist_path.is_file():
+        raise RuntimeError(
+            f"blocklist {blocklist_path} does not exist; pass --blocklist"
+        )
+    blocklist = _load_json(blocklist_path)
     selected, dropped = select_training_entries(
         spec,
         manifest=manifest,
@@ -1119,7 +1199,11 @@ def main(argv=None):
         transcript_types=args.transcript_type,
         languages=args.language,
     )
-    result = write_training_export(args.output_dir, selected, spec, dropped)
+    if not selected:
+        raise RuntimeError(
+            f"training export selected no rows; dropped {len(dropped)} item(s)"
+        )
+    result = write_training_export(output, selected, spec, dropped)
     print(
         f"exported {result['entries']} item(s) in {result['shards']} shard(s); "
         f"dropped {result['dropped']} item(s); wrote {result['index_manifest']}"

@@ -11,9 +11,11 @@ Licence policy auto-approves: CC-BY-3.0, CC-BY-4.0, CC-BY-SA-4.0, MIT, Apache-2.
 - `data_dir`: `/srv/sap-eval/training-v1`
 - `raw_dir`: `/srv/sap-eval/training-v1/raw`
 - `audio_dir`: `/srv/sap-eval/training-v1/audio`
-- `index_dir`: `/srv/sap-eval/training-v1/index`
-- `attribution_path`: `/srv/sap-eval/training-v1/ATTRIBUTION.md`
-- `export_report_path`: `/srv/sap-eval/training-v1/export-report.json`
+- `output_dir`: `/srv/sap-eval/training-v1/export`
+- `index_dir`: `/srv/sap-eval/training-v1/export/index`
+- `index_manifest_path`: `/srv/sap-eval/training-v1/export/index-manifest.json`
+- `attribution_path`: `/srv/sap-eval/training-v1/export/ATTRIBUTION.md`
+- `export_report_path`: `/srv/sap-eval/training-v1/export/export-report.json`
 - `blocklist_path`: `eval/acquisition/training-blocklist.json`
 
 ## Sources by language

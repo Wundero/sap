@@ -183,7 +183,7 @@ dropped sources and the CC-BY-SA 4.0 policy update are in
 | Fareez simulated medical interviews | en | 51.8 h / 1.034 GB (Data.zip) | full | CC0 (figshare) / CC-BY-4.0 (article), `needs_review` | human | 272 acted OSCE interviews, no real patients; review before export. |
 | People's Speech CC-BY-SA subset | en | 3,100 h / ~41 GB | 500 h / 6.6 GB | CC-BY-SA-4.0, approved (policy change) | automatic | Reinstated after #129 share-alike policy update. |
 
-Dry-run totals from the checked-in report: 21 enabled source/language rows;
+Dry-run totals from the checked-in report: 19 enabled source/language rows;
 approved rows 2,801.25 h / 95.14 GB planned, `needs_review` rows 701.8 h / 44.43 GB
 planned, all enabled 3,503.05 h / 139.57 GB (153.53 GB required with 1.1x disk headroom,
 below the 200 GB `max_disk_bytes` cap). Actual free-space checking is a manual target-host

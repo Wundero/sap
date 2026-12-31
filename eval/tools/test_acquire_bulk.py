@@ -74,7 +74,7 @@ def spec_fixture(**overrides):
     spec = {
         "spec_version": "test-1",
         "data_dir": "/srv/sap-eval/test-training",
-        "index_path": "/srv/sap-eval/test-training/index",
+        "output_dir": "/srv/sap-eval/test-training/export",
         "enabled_languages": ["en", "fr", "es"],
         "license_policy": {
             "auto_approved": list(acquire_pilot.APPROVED_LICENSES),
@@ -328,7 +328,16 @@ class DryRunTest(unittest.TestCase):
         self.assertEqual(report["totals"]["approved"]["planned_hours"], 15)
         self.assertEqual(report["totals"]["approved"]["planned_bytes"], 1500)
         self.assertIn("/srv/sap-eval/test-training", report["paths"]["data_dir"])
-        self.assertIn("/srv/sap-eval/test-training/index", report["paths"]["index_dir"])
+        output_dir = "/srv/sap-eval/test-training/export"
+        self.assertEqual(report["paths"]["output_dir"], output_dir)
+        self.assertEqual(report["paths"]["index_dir"], f"{output_dir}/index")
+        self.assertEqual(
+            report["paths"]["attribution_path"], f"{output_dir}/ATTRIBUTION.md"
+        )
+        self.assertEqual(
+            report["paths"]["export_report_path"],
+            f"{output_dir}/export-report.json",
+        )
 
     def test_needs_review_is_reported_separately_and_capped_total_checked(self):
         source = source_spec(
@@ -750,6 +759,291 @@ class ExportSafeguardTest(unittest.TestCase):
             self.assertEqual(report["selected"], 2)
             self.assertEqual(report["dropped"]["license_needs_review"]["count"], 1)
             self.assertEqual(result["shards"], 2)
+
+    def test_dedupe_checks_every_key_not_only_priority(self):
+        rows = [
+            index_row(
+                "first",
+                video_id="v1",
+                librivox_id="l1",
+                dedupe_key="key-1",
+                audio_sha="1" * 64,
+            ),
+            index_row(
+                "same-video",
+                video_id="v1",
+                dedupe_key="key-2",
+                audio_sha="2" * 64,
+            ),
+            index_row(
+                "same-librivox",
+                video_id="v3",
+                librivox_id="l1",
+                dedupe_key="key-3",
+                audio_sha="3" * 64,
+            ),
+            index_row(
+                "same-audio",
+                video_id="v4",
+                dedupe_key="key-4",
+                audio_sha="1" * 64,
+            ),
+        ]
+        selected, dropped = acquire_bulk.select_training_entries(
+            self.export_sources(), index_rows=rows
+        )
+        self.assertEqual([row["id"] for row in selected], ["first"])
+        self.assertEqual({row["reason"] for row in dropped}, {"duplicate"})
+        self.assertEqual(
+            {row["id"] for row in dropped},
+            {"same-video", "same-librivox", "same-audio"},
+        )
+
+    def test_test_split_without_session_id_is_dropped(self):
+        manifest = {
+            "sources": {"example": {"allowed_uses": ["training"]}},
+            "items": [manifest_item("manifest-test-null", None, "test")],
+        }
+        rows = [
+            index_row(
+                "index-test-null",
+                session_id=None,
+                split="test",
+                audio_sha="1" * 64,
+            ),
+            index_row(
+                "dev-null-session",
+                session_id=None,
+                split="dev",
+                audio_sha="2" * 64,
+            ),
+        ]
+        selected, dropped = acquire_bulk.select_training_entries(
+            self.export_sources(), manifest=manifest, index_rows=rows
+        )
+        self.assertEqual([row["id"] for row in selected], ["dev-null-session"])
+        self.assertEqual(
+            {row["id"]: row["reason"] for row in dropped},
+            {
+                "manifest-test-null": "test_or_golden_session",
+                "index-test-null": "test_or_golden_session",
+            },
+        )
+
+    def test_language_option_cannot_widen_beyond_spec_enabled_languages(self):
+        spec = self.export_sources()
+        with self.assertRaisesRegex(RuntimeError, "not enabled|enabled_languages"):
+            acquire_bulk.select_training_entries(
+                spec,
+                index_rows=[index_row("row", audio_sha="1" * 64)],
+                languages=["de"],
+            )
+        selected, dropped = acquire_bulk.select_training_entries(
+            spec,
+            index_rows=[index_row("row", audio_sha="1" * 64)],
+            languages=["en"],
+        )
+        self.assertEqual([row["id"] for row in selected], ["row"])
+        self.assertEqual(dropped, [])
+
+    def test_cli_export_requires_golden_and_blocklist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            spec = self.export_sources()
+            spec_path = temp / "spec.json"
+            spec_path.write_text(json.dumps(spec))
+            manifest = {
+                "schema": 2,
+                "version": "test",
+                "sources": {"example": {"allowed_uses": ["training"]}},
+                "items": [manifest_item("keep", "s1", "dev")],
+            }
+            manifest_path = temp / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            golden_path = temp / "golden.json"
+            golden_path.write_text(json.dumps({"items": []}))
+            blocklist_path = temp / "blocklist.json"
+            blocklist_path.write_text(json.dumps({"video_ids": []}))
+            out = temp / "export"
+            with self.assertRaisesRegex(RuntimeError, "golden"):
+                acquire_bulk.main(
+                    [
+                        "--spec",
+                        str(spec_path),
+                        "--export",
+                        "--manifest",
+                        str(manifest_path),
+                        "--golden",
+                        str(temp / "missing-golden.json"),
+                        "--blocklist",
+                        str(blocklist_path),
+                        "--output-dir",
+                        str(out),
+                    ]
+                )
+            with self.assertRaisesRegex(RuntimeError, "blocklist"):
+                acquire_bulk.main(
+                    [
+                        "--spec",
+                        str(spec_path),
+                        "--export",
+                        "--manifest",
+                        str(manifest_path),
+                        "--golden",
+                        str(golden_path),
+                        "--blocklist",
+                        str(temp / "missing-blocklist.json"),
+                        "--output-dir",
+                        str(out),
+                    ]
+                )
+            missing_spec = self.export_sources()
+            missing_spec["blocklist_path"] = str(temp / "missing-config-blocklist.json")
+            missing_spec_path = temp / "missing-spec.json"
+            missing_spec_path.write_text(json.dumps(missing_spec))
+            with self.assertRaisesRegex(RuntimeError, "blocklist"):
+                acquire_bulk.main(
+                    [
+                        "--spec",
+                        str(missing_spec_path),
+                        "--export",
+                        "--manifest",
+                        str(manifest_path),
+                        "--golden",
+                        str(golden_path),
+                        "--output-dir",
+                        str(out),
+                    ]
+                )
+
+    def test_cli_export_default_golden_missing_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            spec = self.export_sources()
+            spec_path = temp / "spec.json"
+            spec_path.write_text(json.dumps(spec))
+            manifest = {
+                "schema": 2,
+                "version": "test",
+                "sources": {"example": {"allowed_uses": ["training"]}},
+                "items": [manifest_item("keep", "s1", "dev")],
+            }
+            manifest_path = temp / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            blocklist_path = temp / "blocklist.json"
+            blocklist_path.write_text(json.dumps({"video_ids": []}))
+            out = temp / "export"
+            with mock.patch.object(
+                acquire_bulk,
+                "DEFAULT_GOLDEN_PATH",
+                "missing-default-golden.json",
+            ):
+                with self.assertRaisesRegex(RuntimeError, "golden"):
+                    acquire_bulk.main(
+                        [
+                            "--spec",
+                            str(spec_path),
+                            "--export",
+                            "--manifest",
+                            str(manifest_path),
+                            "--blocklist",
+                            str(blocklist_path),
+                            "--output-dir",
+                            str(out),
+                        ]
+                    )
+            self.assertFalse(out.exists())
+
+    def test_cli_export_defaults_golden_and_blocklist_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            spec = self.export_sources()
+            spec_path = temp / "spec.json"
+            spec_path.write_text(json.dumps(spec))
+            manifest = {
+                "schema": 2,
+                "version": "test",
+                "sources": {"example": {"allowed_uses": ["training"]}},
+                "items": [manifest_item("keep", "s1", "dev")],
+            }
+            manifest_path = temp / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            out = temp / "export"
+            with contextlib.redirect_stdout(io.StringIO()):
+                acquire_bulk.main(
+                    [
+                        "--spec",
+                        str(spec_path),
+                        "--export",
+                        "--manifest",
+                        str(manifest_path),
+                        "--output-dir",
+                        str(out),
+                    ]
+                )
+            self.assertTrue((out / "index-manifest.json").is_file())
+            report = json.loads((out / "export-report.json").read_text())
+            self.assertEqual(report["selected"], 1)
+
+    def test_empty_export_fails_before_writing(self):
+        spec = self.export_sources()
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "export"
+            with self.assertRaisesRegex(RuntimeError, "no selected rows"):
+                acquire_bulk.write_training_export(out, [], spec, [])
+            self.assertFalse(out.exists())
+
+    def test_license_components_preserve_share_alike_attribution(self):
+        spec = self.export_sources()
+        spec["sources"].append(
+            source_spec(
+                id="component-sa",
+                name="Component SA source",
+                adapter="archive",
+                revision="v1",
+                license={
+                    "spdx": "CC-BY-4.0",
+                    "url": "https://creativecommons.org/licenses/by/4.0/",
+                    "attribution": "Component corpus, CC BY 4.0 + CC BY-SA 4.0 component",
+                    "components": [
+                        {
+                            "name": "labels",
+                            "spdx": "CC-BY-4.0",
+                            "url": "https://creativecommons.org/licenses/by/4.0/",
+                        },
+                        {
+                            "name": "adapted-audio",
+                            "spdx": "CC-BY-SA-4.0",
+                            "url": "https://creativecommons.org/licenses/by-sa/4.0/",
+                        },
+                    ],
+                },
+            )
+        )
+        rows = [
+            index_row(
+                "component-row",
+                source_id="component-sa",
+                audio_sha="9" * 64,
+            )
+        ]
+        selected, dropped = acquire_bulk.select_training_entries(
+            spec, index_rows=rows
+        )
+        self.assertEqual(len(selected), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            acquire_bulk.write_training_export(directory, selected, spec, dropped)
+            out = Path(directory)
+            attribution = (out / "ATTRIBUTION.md").read_text()
+            self.assertIn("Share-alike", attribution)
+            self.assertIn("CC-BY-SA-4.0", attribution)
+            row = json.loads(
+                (out / "index" / "part-00000.jsonl").read_text().splitlines()[0]
+            )
+            component_spdx = {
+                component["spdx"] for component in row["license"]["components"]
+            }
+            self.assertIn("CC-BY-SA-4.0", component_spdx)
 
     def test_reexport_removes_stale_shards_after_blocklist(self):
         spec = self.export_sources()

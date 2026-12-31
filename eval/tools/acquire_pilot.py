@@ -41,6 +41,60 @@ UNVERIFIED_LICENSES = {
     "Proprietary",
 }
 
+# Issue #129 policy: these licences are approved without further review. Anything
+# else, including CC0 and share-alike versions other than 4.0, needs review.
+APPROVED_LICENSES = (
+    "CC-BY-3.0",
+    "CC-BY-4.0",
+    "CC-BY-SA-4.0",
+    "MIT",
+    "Apache-2.0",
+)
+
+_SPDX_ALIASES = {
+    "CC-BY-3.0": "CC-BY-3.0",
+    "CC-BY-4.0": "CC-BY-4.0",
+    "CC-BY-SA-4.0": "CC-BY-SA-4.0",
+    "MIT": "MIT",
+    "APACHE-2.0": "Apache-2.0",
+}
+
+
+def normalize_spdx(value):
+    """Normalize the SPDX identifiers accepted by the #129 licence policy."""
+    if not isinstance(value, str):
+        return ""
+    return _SPDX_ALIASES.get(value.strip().upper(), value.strip())
+
+
+def license_review_status(source):
+    """Return ``approved`` or ``needs_review`` from a source's licence record."""
+    review = source.get("license_review")
+    if not isinstance(review, dict):
+        return "needs_review"
+    for field in ("checked", "evidence", "notes"):
+        value = review.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return "needs_review"
+    license_info = source.get("license")
+    if not isinstance(license_info, dict):
+        return "needs_review"
+    components = [license_info]
+    extra = license_info.get("components")
+    if extra is not None:
+        if not isinstance(extra, list):
+            return "needs_review"
+        components.extend(extra)
+    for component in components:
+        if not isinstance(component, dict):
+            return "needs_review"
+        spdx = component.get("spdx")
+        if not isinstance(spdx, str):
+            return "needs_review"
+        if normalize_spdx(spdx) not in APPROVED_LICENSES:
+            return "needs_review"
+    return "approved"
+
 TARGET_CATEGORIES = (
     "read_speech",
     "conversation_2",

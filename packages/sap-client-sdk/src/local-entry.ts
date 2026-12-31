@@ -1,6 +1,7 @@
 /**
- * Client-only transcription entry point (`@sam-audio/client-sdk/local`).
- * Contains no sap server client, recording/upload code, service worker, or credentials.
+ * Client-only transcription and speech synthesis entry point
+ * (`@sam-audio/client-sdk/local`). Contains no sap server client,
+ * recording/upload code, service worker, or credentials.
  */
 
 export {
@@ -75,6 +76,10 @@ export type {
   PrefetchResult,
   PrefetchSelection,
 } from "./local-transcriber";
+export * from "./speech";
+export * from "./phonon";
+export * from "./moonshine";
+export * from "./local-speech";
 export {
   MODEL_CATALOG,
   catalogAsset,

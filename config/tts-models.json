@@ -1,0 +1,378 @@
+{
+  "models": [
+    {
+      "id": "phonon-31m",
+      "name": "Phonon 31M (English, provisional default)",
+      "version": "gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f",
+      "languages": [
+        "en"
+      ],
+      "license": "Apache-2.0",
+      "attribution": "Phonon 31M by Gradium (Apache-2.0); browser runtime phonon-tts 0.10.2 (MIT OR Apache-2.0).",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "provisional": true,
+      "default_voice": "default",
+      "voices": [
+        {
+          "id": "default",
+          "name": "Default voice (provisional)",
+          "language": "en",
+          "file": "default-voice.safetensors",
+          "license": "Apache-2.0",
+          "attribution": "Phonon 31M default voice by Gradium (Apache-2.0).",
+          "provisional": true
+        }
+      ],
+      "files": [
+        {
+          "name": "config.json",
+          "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f/config.json",
+          "sha256": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+          "media_type": "application/json",
+          "size_bytes": 4634
+        },
+        {
+          "name": "tokenizer.json",
+          "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f/tokenizer.json",
+          "sha256": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+          "media_type": "application/json",
+          "size_bytes": 277967
+        },
+        {
+          "name": "default-voice.safetensors",
+          "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f/default-voice.safetensors",
+          "sha256": "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a",
+          "media_type": "application/octet-stream",
+          "size_bytes": 256136
+        },
+        {
+          "name": "model.q8.gguf",
+          "url": "https://huggingface.co/gradium/phonon-31m-en/resolve/92741c5b07d085ff840e26fea8ce43110b87852f/model.q8.gguf",
+          "sha256": "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+          "media_type": "application/octet-stream",
+          "size_bytes": 64512352
+        }
+      ],
+      "source": "https://huggingface.co/gradium/phonon-31m-en/tree/92741c5b07d085ff840e26fea8ce43110b87852f"
+    },
+    {
+      "id": "moonshine",
+      "name": "Moonshine/Kokoro multilingual (provisional defaults)",
+      "version": "moonshine-wasm@0.1.6; moonshine-voice-assets@e318117203f245fda2ca0142db6b8c057d86671c",
+      "languages": [
+        "fr",
+        "es",
+        "it",
+        "pt"
+      ],
+      "license": "Apache-2.0",
+      "attribution": "Moonshine TTS runtime @moonshine-ai/moonshine-wasm 0.1.6 (MIT). Kokoro-82M model and voices (Apache-2.0) by hexgrad. French pronunciation data: ipa-dict (MIT) and French-Dictionary by hbenbel (MIT). Italian pronunciation data: WikiPron by CUNY-CL (Apache-2.0). Brazilian Portuguese pronunciation data: ipa-dict (MIT). Spanish uses Moonshine's MIT rule-based G2P. Kokoro voice ff_siwis was trained on <11 h of the SIWIS corpus, University of Edinburgh (CC BY 4.0).",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "provisional": true,
+      "source": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/tree/e318117203f245fda2ca0142db6b8c057d86671c/tts",
+      "voices": [
+        {
+          "id": "kokoro_ff_siwis",
+          "name": "Kokoro ff_siwis (French, provisional)",
+          "language": "fr",
+          "file": "kokoro/voices/ff_siwis.kokorovoice",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "attribution": "Kokoro-82M voice ff_siwis (Apache-2.0), trained with <11 h of the SIWIS corpus, University of Edinburgh (CC BY 4.0, https://datashare.ed.ac.uk/handle/10283/2353).",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#french",
+          "provisional": true
+        },
+        {
+          "id": "kokoro_ef_dora",
+          "name": "Kokoro ef_dora (Spanish, provisional)",
+          "language": "es",
+          "file": "kokoro/voices/ef_dora.kokorovoice",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "attribution": "Kokoro-82M voice ef_dora (Apache-2.0) by hexgrad.",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#spanish",
+          "provisional": true
+        },
+        {
+          "id": "kokoro_if_sara",
+          "name": "Kokoro if_sara (Italian, provisional)",
+          "language": "it",
+          "file": "kokoro/voices/if_sara.kokorovoice",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "attribution": "Kokoro-82M voice if_sara (Apache-2.0) by hexgrad.",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#italian",
+          "provisional": true
+        },
+        {
+          "id": "kokoro_pf_dora",
+          "name": "Kokoro pf_dora (Brazilian Portuguese, provisional)",
+          "language": "pt",
+          "file": "kokoro/voices/pf_dora.kokorovoice",
+          "license": "Apache-2.0",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+          "attribution": "Kokoro-82M voice pf_dora (Apache-2.0) by hexgrad.",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#brazilian-portuguese",
+          "provisional": true
+        }
+      ],
+      "files": [
+        {
+          "name": "kokoro/config.json",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/kokoro/config.json",
+          "sha256": "5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f",
+          "size_bytes": 2351,
+          "media_type": "application/json",
+          "role": "model",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M model config (Apache-2.0) by hexgrad, packaged for Moonshine.",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "kokoro/prosody.model.ort",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/kokoro/prosody.model.ort",
+          "sha256": "e4f83bf18d786ab8c9cd2ad21e326021b9d7d5fe776458755e075c8574ff876a",
+          "size_bytes": 12376656,
+          "media_type": "application/octet-stream",
+          "role": "model",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M ONNX/ORT stages (Apache-2.0) by hexgrad, split and packaged for Moonshine.",
+          "source": "https://github.com/moonshine-ai/moonshine/tree/main/core/moonshine-tts/data/kokoro",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "kokoro/prosody.weights.ort",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/kokoro/prosody.weights.ort",
+          "sha256": "7ead0eed0498a6b8f7abebb7c9bc2867293c5d7cbb71d2bdf442b7ba48ae77e7",
+          "size_bytes": 16480288,
+          "media_type": "application/octet-stream",
+          "role": "model",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M ONNX/ORT stages (Apache-2.0) by hexgrad, split and packaged for Moonshine.",
+          "source": "https://github.com/moonshine-ai/moonshine/tree/main/core/moonshine-tts/data/kokoro",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "kokoro/decoder.model.ort",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/kokoro/decoder.model.ort",
+          "sha256": "1deaf4c42124a9034e325cf6057ebe58f80f429af68401c573c519a3dd7e56bd",
+          "size_bytes": 39257640,
+          "media_type": "application/octet-stream",
+          "role": "model",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M ONNX/ORT stages (Apache-2.0) by hexgrad, split and packaged for Moonshine.",
+          "source": "https://github.com/moonshine-ai/moonshine/tree/main/core/moonshine-tts/data/kokoro",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "kokoro/decoder.weights.ort",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/kokoro/decoder.weights.ort",
+          "sha256": "80272c16d48026641ee0971252be2a3e24ae0bea75a35ad1a822c124cb3a266e",
+          "size_bytes": 15299512,
+          "media_type": "application/octet-stream",
+          "role": "model",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M ONNX/ORT stages (Apache-2.0) by hexgrad, split and packaged for Moonshine.",
+          "source": "https://github.com/moonshine-ai/moonshine/tree/main/core/moonshine-tts/data/kokoro",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "fr/dict.tsv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/dict.tsv",
+          "sha256": "f073dc8ff7d8e23e61695e729b525e2912367c3535cf7cdc310f079e3cca8fb3",
+          "size_bytes": 5665177,
+          "media_type": "text/tab-separated-values",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French IPA lexicon from open-dict-data/ipa-dict (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/open-dict-data/ipa-dict/blob/master/data/fr_FR.txt",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/adj.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/adj.csv",
+          "sha256": "482f870d6da61f0426248961ba3a2660f2a536275040a8a930fb4b38c13c71a5",
+          "size_bytes": 1331447,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/adv.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/adv.csv",
+          "sha256": "b6521cfcae6ed78156987b7dabba8bf0a0900ff383257c3986b4cc0cc642b655",
+          "size_bytes": 66068,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/conj.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/conj.csv",
+          "sha256": "2324407b0b2a355386977d1a53ef0a306527cb3d23a5ad59aedcb2f0c2ecac78",
+          "size_bytes": 1615,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/det.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/det.csv",
+          "sha256": "4c9e11744d44fa516a1ba75f10db0cd5ac31b786c1f0ea0830ab8a878fff569f",
+          "size_bytes": 1133,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/noun.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/noun.csv",
+          "sha256": "ef9b89416885d5a957fae887a2094f51efba8f9ff7ae878aa700bd13729fa4db",
+          "size_bytes": 1637824,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/prep.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/prep.csv",
+          "sha256": "2f9af6c379be0d468dee87caae606cb4aa088a8af7c23495775c32b5399c212c",
+          "size_bytes": 3564,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/pron.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/pron.csv",
+          "sha256": "1cc55ab41b5d1cf226ba8586e37ca02fd89751f4c6b12b3d9d61954f55cbdbc7",
+          "size_bytes": 3993,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "fr/verb.csv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/fr/verb.csv",
+          "sha256": "a480f803adafa99b77be469f7262e3d76a3a226058b4d25fa3bc1c8542d518e8",
+          "size_bytes": 22726815,
+          "media_type": "text/csv",
+          "role": "pronunciation",
+          "language": "fr",
+          "license": "MIT",
+          "attribution": "French part-of-speech word list from hbenbel/French-Dictionary (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/hbenbel/French-Dictionary/tree/master/dictionary",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "it/dict.tsv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/it/dict.tsv",
+          "sha256": "cedbc99d85e05ec1ddba995bb72b6003a7e903a357cc647cedd904087470ef37",
+          "size_bytes": 1719067,
+          "media_type": "text/tab-separated-values",
+          "role": "pronunciation",
+          "language": "it",
+          "license": "Apache-2.0",
+          "attribution": "Italian IPA lexicon from CUNY-CL/wikipron ita_latn_broad (Apache-2.0), redistributed by Moonshine Voice.",
+          "source": "https://github.com/CUNY-CL/wikipron",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "pt_br/dict.tsv",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/pt_br/dict.tsv",
+          "sha256": "7cca2f46ae5d6434baf6a6ee6169120e247fb06e5b66b42bf393bb3a7715c4f0",
+          "size_bytes": 2636818,
+          "media_type": "text/tab-separated-values",
+          "role": "pronunciation",
+          "language": "pt",
+          "license": "MIT",
+          "attribution": "Brazilian Portuguese IPA lexicon from open-dict-data/ipa-dict (MIT), redistributed by Moonshine Voice.",
+          "source": "https://github.com/open-dict-data/ipa-dict",
+          "license_url": "https://opensource.org/licenses/mit"
+        },
+        {
+          "name": "kokoro/voices/ff_siwis.kokorovoice",
+          "url": "https://download.moonshine.ai/tts/kokoro/voices/ff_siwis.kokorovoice",
+          "sha256": "4f41b36f02dff8d08368cece329f125c23749af0cf4ea9bac1d9b05bc09d13e1",
+          "size_bytes": 522252,
+          "media_type": "application/octet-stream",
+          "role": "voice",
+          "language": "fr",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M voice ff_siwis (Apache-2.0), trained with <11 h of the SIWIS corpus, University of Edinburgh (CC BY 4.0, https://datashare.ed.ac.uk/handle/10283/2353).",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#french",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "kokoro/voices/ef_dora.kokorovoice",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/kokoro/voices/ef_dora.kokorovoice",
+          "sha256": "33daea7410c493bb4b782a7453887912f43a0ce212473f91344d47c4f558bdb7",
+          "size_bytes": 522252,
+          "media_type": "application/octet-stream",
+          "role": "voice",
+          "language": "es",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M voice ef_dora (Apache-2.0) by hexgrad.",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#spanish",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "kokoro/voices/if_sara.kokorovoice",
+          "url": "https://download.moonshine.ai/tts/kokoro/voices/if_sara.kokorovoice",
+          "sha256": "726a8cef25b713d114f373f2bf275128728326e4b679d3ce3f5df39c37cd0171",
+          "size_bytes": 522252,
+          "media_type": "application/octet-stream",
+          "role": "voice",
+          "language": "it",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M voice if_sara (Apache-2.0) by hexgrad.",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#italian",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        },
+        {
+          "name": "kokoro/voices/pf_dora.kokorovoice",
+          "url": "https://huggingface.co/moonshine-ai/moonshine-voice-assets/resolve/e318117203f245fda2ca0142db6b8c057d86671c/tts/kokoro/voices/pf_dora.kokorovoice",
+          "sha256": "85ae8e13dce045fc20be2e1c5dedd1558998f54be204c6e1e478e674f4cd0c3c",
+          "size_bytes": 522252,
+          "media_type": "application/octet-stream",
+          "role": "voice",
+          "language": "pt",
+          "license": "Apache-2.0",
+          "attribution": "Kokoro-82M voice pf_dora (Apache-2.0) by hexgrad.",
+          "source": "https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md#brazilian-portuguese",
+          "license_url": "https://www.apache.org/licenses/LICENSE-2.0"
+        }
+      ]
+    }
+  ]
+}

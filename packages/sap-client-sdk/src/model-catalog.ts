@@ -22,10 +22,37 @@ export interface ModelCatalogAsset {
   runtimeSha256?: string;
   /** Byte length of the runtime bytes after compression is removed. */
   runtimeSizeBytes?: number;
+  /** Asset role for multi-language speech models (model, voice, pronunciation). */
+  role?: string;
+  /** Language served by a language-specific pronunciation asset. */
+  language?: string;
   /** Per-asset licence override (for example MIT Silero VAD). */
   license?: string;
   /** Per-asset attribution override. */
   attribution?: string;
+  /** Upstream licence text URL override. */
+  licenseUrl?: string;
+  /** Upstream provenance/source for the asset. */
+  source?: string;
+}
+
+/** One pinned voice in a speech synthesis model group. */
+export interface ModelCatalogVoice {
+  id: string;
+  name: string;
+  language: string;
+  /** Runtime voice filename when it is stored as a model asset. */
+  file?: string;
+  /** SPDX licence identifier for the voice. */
+  license: string;
+  /** Required attribution text for the voice. */
+  attribution: string;
+  /** Upstream licence text URL, when available. */
+  licenseUrl?: string;
+  /** Upstream provenance/source for the voice. */
+  source?: string;
+  /** True when the voice or its default status is not yet approved. */
+  provisional?: boolean;
 }
 
 /** One tinyasr language pack within the shared model catalog entry. */
@@ -52,14 +79,24 @@ export interface ModelCatalogEntry {
   attribution: string;
   /** Upstream licence text URL, when available. */
   licenseUrl?: string;
+  /** Upstream provenance/source for the model assets. */
+  source?: string;
+  /** True when the model or its default selection is not yet approved. */
+  provisional?: boolean;
+  /** Default voice id for speech synthesis models. */
+  defaultVoice?: string;
+  /** Pinned voice metadata for speech synthesis models. */
+  voices?: readonly ModelCatalogVoice[];
   files: readonly ModelCatalogAsset[];
 }
+
 
 /** Licence metadata for a catalog asset, honoring per-asset overrides. */
 export interface ModelCatalogLicense {
   license: string;
   attribution: string;
   licenseUrl?: string;
+  source?: string;
 }
 
 /** All pinned model assets generated from `config/*.json`. */
@@ -94,9 +131,13 @@ export function catalogAssetLicense(
   const license = asset.license ?? model.license;
   const attribution = asset.attribution ?? model.attribution;
   const overridden = asset.license !== undefined || asset.attribution !== undefined;
+  const licenseUrl =
+    asset.licenseUrl ?? (!overridden || license === model.license ? model.licenseUrl : undefined);
+  const source = asset.source ?? model.source;
   return {
     license,
     attribution,
-    ...(!overridden && model.licenseUrl !== undefined ? { licenseUrl: model.licenseUrl } : {}),
+    ...(licenseUrl === undefined ? {} : { licenseUrl }),
+    ...(source === undefined ? {} : { source }),
   };
 }

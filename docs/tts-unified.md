@@ -33,6 +33,16 @@ falls back when the fallback tier supports the language.
 fans it into a broadcast channel, and active streams select on that channel between audio
 chunks. This avoids a database query per chunk while remaining multi-host correct.
 
+## Client SDK adapters
+
+`@sam-audio/client-sdk` exposes `createServerSynthesizer` as a client-side
+`SpeechSynthesizer` over this same `POST /v1/tts/stream` endpoint, with normal SDK bearer
+auth/header/401-refresh behavior, sentence requests, WAV-to-PCM decoding, and
+`POST /v1/tts/stream/{request_id}/cancel` on abort. It also exposes a last-resort browser
+`speechSynthesis` adapter with an explicit network/privacy caveat, plus local on-device
+engines under `/local` (Phonon 31M English and the Moonshine/Kokoro French, Spanish,
+Italian, and Brazilian Portuguese model). See [local-tts.md](local-tts.md).
+
 ## Current limits
 
 - Voice identifiers are passed through to the selected model tier; per-tier preset

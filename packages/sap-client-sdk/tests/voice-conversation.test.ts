@@ -1528,8 +1528,8 @@ describe("voice session conversation", () => {
     await until(() => session.getState().state === "listening");
     expect(signals[1]!.aborted).toBe(false);
     await emitTurn();
-    // The new turn aborts the previous turn's stale reply signal immediately.
-    expect(signals[1]!.aborted).toBe(true);
+    // Emitting the new turn aborts the previous turn's stale reply signal.
+    await until(() => signals[1]!.aborted === true);
     await until(() => signals.length === 3);
     await session.close();
   });
@@ -1553,10 +1553,10 @@ describe("voice session conversation", () => {
     for (let turn = 0; turn < 2; turn++) {
       capture.emit(frame(10, 0.2));
       capture.emit(frame(10, 0.2));
-      expect(session.getState().transcript).toBe("");
       for (let index = 0; index < 3; index++) capture.emit(frame(10, 0));
       await until(() => finals.length === turn + 1);
       await until(() => session.getState().state === "listening");
+      expect(session.getState().transcript).toBe("yes");
     }
     expect(finals).toEqual(["yes", "yes"]);
   });
@@ -1687,9 +1687,114 @@ describe("voice session conversation", () => {
     });
     expect(interrupted[0]!.spokenText).toBe("First sentence.");
     expect(genuine.counters().cancels).toBeGreaterThanOrEqual(1);
+    expect(genuine.counters().resumes).toBeGreaterThanOrEqual(1);
     await until(() => genuineResult !== null);
     expect(genuineResult).toMatchObject({ interrupted: true });
+    await genuine.session.cancel();
+    const nextSpeak = genuine.session.speak("Third sentence.");
+    await flush();
+    expect(genuine.session.getState().spokenText).toBe("Third sentence.");
+    expect(genuine.utterance?.text).toBe("Third sentence.");
+    genuine.utterance!.onend?.();
+    const nextResult = await nextSpeak;
+    expect(nextResult).toMatchObject({
+      interrupted: false,
+      heardText: "Third sentence.",
+    });
     await genuine.session.close();
+  });
+
+  test("recover during agent playback stops speech instead of leaving audio over listening", async () => {
+    const { session, player } = harness();
+    const interrupted: VoiceSessionEventMap["interrupted"][] = [];
+    session.on("interrupted", (event) => interrupted.push(event));
+    await session.start();
+    void session.speak("A long reply.");
+    await flush();
+    expect(session.getState().state).toBe("agent-speaking");
+    await session.recover();
+    expect(interrupted).toHaveLength(1);
+    expect(interrupted[0]!.reason).toBe("cancelled");
+    expect(player.stopCalls).toBe(1);
+    expect(session.getState().state).toBe("listening");
+    await session.close();
+  });
+
+  test("a discarded backchannel does not abort the previous turn reply signal or wipe transcript", async () => {
+    let call = 0;
+    const { session, captures } = harness({
+      speechStartMs: 20,
+      silenceMs: 30,
+      transcriberOptions: {
+        supportsStreaming: false,
+        supportsEndOfTurn: false,
+        result: () => {
+          call += 1;
+          return { text: call === 1 ? "first reply" : "mm-hm" };
+        },
+      },
+    });
+    const signals: AbortSignal[] = [];
+    const backchannels: VoiceSessionEventMap["backchannel"][] = [];
+    session.on("turn", ({ signal }) => signals.push(signal));
+    session.on("backchannel", (event) => backchannels.push(event));
+    await session.start();
+    const capture = captures[0]!;
+    capture.emit(frame(10, 0.2));
+    capture.emit(frame(10, 0.2));
+    for (let index = 0; index < 3; index++) capture.emit(frame(10, 0));
+    await until(() => signals.length === 1);
+    await until(() => session.getState().state === "listening");
+    expect(session.getState().transcript).toBe("first reply");
+    expect(signals[0]!.aborted).toBe(false);
+
+    capture.emit(frame(10, 0.2));
+    capture.emit(frame(10, 0.2));
+    for (let index = 0; index < 3; index++) capture.emit(frame(10, 0));
+    await until(() => backchannels.length === 1);
+    expect(backchannels[0]).toEqual({ text: "mm-hm", overAgent: false });
+    expect(signals[0]!.aborted).toBe(false);
+    expect(session.getState().transcript).toBe("first reply");
+    await session.close();
+  });
+
+  test("a rejected push-to-talk tap does not abort the previous turn reply signal", async () => {
+    const transcriber = new ScriptedTranscriber({
+      supportsStreaming: false,
+      supportsEndOfTurn: false,
+      result: () => ({ text: "ptt turn" }),
+    });
+    const devices = fakeDevices();
+    const captures: FakeCapture[] = [];
+    const session = createVoiceSession({
+      mode: "push-to-talk",
+      transcriber,
+      mediaDevices: devices.devices,
+      createCapture: (stream, onFrame) => {
+        const capture = new FakeCapture(stream, onFrame);
+        captures.push(capture);
+        return capture;
+      },
+      visibility: fakeVisibility().visibility,
+      minPressMs: 100,
+      releaseTailMs: 10,
+    });
+    const signals: AbortSignal[] = [];
+    session.on("turn", ({ signal }) => signals.push(signal));
+    await session.start();
+    const capture = captures[0]!;
+    session.pressPushToTalk();
+    await sleep(120);
+    capture.emit(frame(10, 0.2));
+    session.releasePushToTalk();
+    await until(() => signals.length === 1);
+    expect(signals[0]!.aborted).toBe(false);
+    session.pressPushToTalk();
+    session.releasePushToTalk();
+    await sleep(20);
+    expect(signals[0]!.aborted).toBe(false);
+    expect(session.getState().state).toBe("listening");
+    await session.close();
   });
 
   test("closing during conversation cancels turns, speech, timers, and adapters", async () => {

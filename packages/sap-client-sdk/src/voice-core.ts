@@ -128,6 +128,7 @@ interface Turn {
 
 interface ConversationTurn {
   phase: "recording" | "finishing";
+  contentStarted: boolean;
   bargeIn: boolean;
   bargeInConfirmed: boolean;
   abort: AbortController;
@@ -265,6 +266,7 @@ export class VoiceCore {
 
   public beginListening(): void {
     if (this.closed) return;
+    this.stopActiveSpeech("cancelled", true);
     this.lastTurnAbort?.abort();
     this.lastTurnAbort = null;
     this.cancelActiveTurn();
@@ -280,6 +282,7 @@ export class VoiceCore {
 
   public resumeListening(): void {
     if (this.closed) return;
+    this.stopActiveSpeech("cancelled", true);
     this.lastTurnAbort?.abort();
     this.lastTurnAbort = null;
     this.cancelActiveTurn();
@@ -713,15 +716,9 @@ export class VoiceCore {
     voicedMs: number,
     bargeIn: boolean,
   ): void {
-    if (!bargeIn) {
-      this.lastTurnAbort?.abort();
-      this.lastTurnAbort = null;
-    }
-    this.transcript = "";
-    this.lastTranscriptText = null;
-    this.lastTranscriptFinal = false;
     const turn: ConversationTurn = {
       phase: "recording",
+      contentStarted: false,
       bargeIn,
       bargeInConfirmed: !bargeIn,
       abort: new AbortController(),
@@ -911,8 +908,12 @@ export class VoiceCore {
           this.emitTranscript(update);
         }
       } else if (turn.bargeIn && turn.bargeInConfirmed) {
-        if (!this.isBackchannelCandidate(text)) this.emitTranscript(update);
+        if (!this.isBackchannelCandidate(text)) {
+          this.beginConversationTurnContent(turn);
+          this.emitTranscript(update);
+        }
       } else if (!this.isBackchannelCandidate(text)) {
+        this.beginConversationTurnContent(turn);
         this.emitTranscript(update);
       }
     }
@@ -1006,6 +1007,7 @@ export class VoiceCore {
             return;
           }
           if (this.isBackchannelCandidate(update.text)) return;
+          this.beginConversationTurnContent(turn);
           this.emitTranscript(update);
         },
       });
@@ -1044,6 +1046,7 @@ export class VoiceCore {
         }
       }
       this.conversationTurn = null;
+      this.beginConversationTurnContent(turn);
       this.lastTurnAbort = turn.turnAbort;
       this.emitTranscript({ ...normalized, text: normalized.text, final: true });
       this.deps.emit("turn", {
@@ -1067,10 +1070,23 @@ export class VoiceCore {
     }
   }
 
+  private beginConversationTurnContent(turn: ConversationTurn): void {
+    if (turn.contentStarted) return;
+    turn.contentStarted = true;
+    if (!turn.bargeIn) {
+      this.lastTurnAbort?.abort();
+      this.lastTurnAbort = null;
+    }
+    this.transcript = "";
+    this.lastTranscriptText = null;
+    this.lastTranscriptFinal = false;
+  }
+
   private confirmBargeIn(turn: ConversationTurn): void {
     if (turn.bargeInConfirmed) return;
     turn.bargeInConfirmed = true;
     this.stopActiveSpeech("barge-in", true);
+    this.beginConversationTurnContent(turn);
   }
 
   private resumeAfterFalseAlarm(): void {
@@ -1206,11 +1222,6 @@ export class VoiceCore {
 
   private startTurn(): boolean {
     if (this.state !== "listening" || this.activeTurn !== null) return false;
-    this.lastTurnAbort?.abort();
-    this.lastTurnAbort = null;
-    this.transcript = "";
-    this.lastTranscriptText = null;
-    this.lastTranscriptFinal = false;
     const turn: Turn = {
       phase: "pressing",
       abort: new AbortController(),
@@ -1281,6 +1292,9 @@ export class VoiceCore {
   private beginLive(turn: Turn): void {
     if (!this.isActive(turn) || turn.phase !== "pressing") return;
     turn.phase = "recording";
+    this.transcript = "";
+    this.lastTranscriptText = null;
+    this.lastTranscriptFinal = false;
     const streamFn = this.deps.transcriber.transcribeStream;
     if (typeof streamFn !== "function") return;
     const queue = new AsyncFrameQueue();
@@ -1356,6 +1370,7 @@ export class VoiceCore {
       if (!this.isActive(turn) || turn.abort.signal.aborted) return;
       const normalized = normalizeResult(result);
       this.activeTurn = null;
+      this.lastTurnAbort?.abort();
       this.lastTurnAbort = turn.turnAbort;
       this.emitTranscript({ ...normalized, text: normalized.text, final: true });
       this.deps.emit("turn", {

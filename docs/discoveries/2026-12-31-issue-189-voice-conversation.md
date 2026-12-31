@@ -60,7 +60,13 @@
   sentence currently being spoken instead of over-reporting the whole input;
   echo-matching live partials are held rather than cancelling the utterance so
   a diverging genuine reply still interrupts; `stopActiveSpeech` clears stale
-  pending barge candidates and pre-roll.
+  pending barge candidates and pre-roll. A second review pass fixed browser
+  speech after cancel (cancel+resume so engines do not stay paused), cleared
+  browser spoken text synchronously when a new stream begins, stopped active
+  speech in `beginListening`/`resumeListening` (recover/device reacquire), and
+  deferred aborting the previous turn signal / resetting transcript until a
+  turn is confirmed genuine (so backchannels, echo, and rejected PTT taps do
+  not cancel or wipe a prior reply).
 - **Adapters/cleanup**: `createLocalVoiceTranscriber` advertises
   `supportsEndOfTurn: true`; `createServerVoiceTranscriber` advertises `false`.
   `voice.speak()` works with injected/custom, local `SpeechRegistry`,

@@ -338,6 +338,14 @@ class DryRunTest(unittest.TestCase):
             report["paths"]["export_report_path"],
             f"{output_dir}/export-report.json",
         )
+        self.assertEqual(
+            report["paths"]["input_index_dir"],
+            "/srv/sap-eval/test-training/index",
+        )
+        self.assertEqual(
+            report["paths"]["input_index_example"],
+            "/srv/sap-eval/test-training/index/part-00000.jsonl",
+        )
 
     def test_needs_review_is_reported_separately_and_capped_total_checked(self):
         source = source_spec(
@@ -954,6 +962,50 @@ class ExportSafeguardTest(unittest.TestCase):
                     )
             self.assertFalse(out.exists())
 
+    def test_cli_export_rejects_input_index_inside_output_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            spec = self.export_sources()
+            spec_path = temp / "spec.json"
+            spec_path.write_text(json.dumps(spec))
+            manifest = {
+                "schema": 2,
+                "version": "test",
+                "sources": {"example": {"allowed_uses": ["training"]}},
+                "items": [manifest_item("keep", "s1", "dev")],
+            }
+            manifest_path = temp / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            golden_path = temp / "golden.json"
+            golden_path.write_text(json.dumps({"items": []}))
+            blocklist_path = temp / "blocklist.json"
+            blocklist_path.write_text(json.dumps({"video_ids": []}))
+            out = temp / "export"
+            input_index = out / "index" / "part-00000.jsonl"
+            input_index.parent.mkdir(parents=True)
+            input_index.write_text(
+                json.dumps(index_row("keep", audio_sha="1" * 64)) + "\n"
+            )
+            with self.assertRaisesRegex(RuntimeError, "input index|inside export"):
+                acquire_bulk.main(
+                    [
+                        "--spec",
+                        str(spec_path),
+                        "--export",
+                        "--manifest",
+                        str(manifest_path),
+                        "--golden",
+                        str(golden_path),
+                        "--input-index",
+                        str(input_index),
+                        "--blocklist",
+                        str(blocklist_path),
+                        "--output-dir",
+                        str(out),
+                    ]
+                )
+            self.assertTrue(input_index.is_file())
+
     def test_cli_export_defaults_golden_and_blocklist_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
@@ -1044,6 +1096,12 @@ class ExportSafeguardTest(unittest.TestCase):
                 component["spdx"] for component in row["license"]["components"]
             }
             self.assertIn("CC-BY-SA-4.0", component_spdx)
+            component_status = {
+                component["spdx"]: component["status"]
+                for component in row["license"]["components"]
+            }
+            self.assertEqual(component_status["CC-BY-4.0"], "approved")
+            self.assertEqual(component_status["CC-BY-SA-4.0"], "approved")
 
     def test_reexport_removes_stale_shards_after_blocklist(self):
         spec = self.export_sources()

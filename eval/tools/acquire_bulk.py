@@ -324,10 +324,13 @@ def dry_run(spec, data_dir=None):
 
     data_dir_spec = spec["data_dir"].rstrip("/")
     output_dir = spec["output_dir"].rstrip("/")
+    input_index_dir = spec.get("input_index_dir", f"{data_dir_spec}/index").rstrip("/")
     paths = {
         "data_dir": data_dir_spec,
         "raw_dir": f"{data_dir_spec}/raw",
         "audio_dir": f"{data_dir_spec}/audio",
+        "input_index_dir": input_index_dir,
+        "input_index_example": f"{input_index_dir}/part-00000.jsonl",
         "output_dir": output_dir,
         "index_dir": f"{output_dir}/index",
         "index_manifest_path": f"{output_dir}/index-manifest.json",
@@ -508,9 +511,15 @@ def _normalize_components(license_info):
     for component in (license_info or {}).get("components") or []:
         if not isinstance(component, dict):
             continue
+        spdx = acquire_pilot.normalize_spdx(component.get("spdx", ""))
         normalized = {
-            "spdx": acquire_pilot.normalize_spdx(component.get("spdx", "")),
+            "spdx": spdx,
             "url": component.get("url", ""),
+            "status": (
+                "approved"
+                if spdx in acquire_pilot.APPROVED_LICENSES
+                else "needs_review"
+            ),
         }
         if component.get("name"):
             normalized["name"] = component["name"]
@@ -1178,6 +1187,17 @@ def main(argv=None):
             f"golden manifest {golden_path} does not exist; pass --golden"
         )
     golden = _load_json(golden_path)
+    if args.input_index:
+        input_index_path = Path(args.input_index).resolve()
+        try:
+            input_index_path.relative_to(output)
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError(
+                f"input index {input_index_path} is inside export output directory "
+                f"{output}; keep the acquisition index in a separate directory"
+            )
     index_rows = _load_index_rows(args.input_index) if args.input_index else None
     if args.blocklist:
         blocklist_path = Path(args.blocklist)

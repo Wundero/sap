@@ -684,7 +684,7 @@ python3 eval/tools/acquire_bulk.py \
   --spec eval/acquisition/training-v1.json --export \
   --manifest eval/corpus/corpus-v1.json \
   --golden eval/golden/golden-v1.json \
-  --input-index /srv/sap-eval/training-v1/export/index/part-00000.jsonl \
+  --input-index /srv/sap-eval/training-v1/index/part-00000.jsonl \
   --blocklist eval/acquisition/training-blocklist.json \
   --output-dir /srv/sap-eval/training-v1/export \
   --language en --language fr --language es \
@@ -692,11 +692,14 @@ python3 eval/tools/acquire_bulk.py \
 ```
 
 All export artifacts (`index/`, `index-manifest.json`, `ATTRIBUTION.md`,
-`export-report.json`) are written under the output directory, which defaults to
-`output_dir` in the spec (under the external data directory). Exports fail when selected
-rows are empty, and require a golden manifest (default `eval/golden/golden-v1.json`) and
-the configured blocklist; both are errors if missing. `--language` is limited to
-`enabled_languages` in the spec.
+`export-report.json`) are written under the output directory; `--output-dir` defaults to
+the spec's explicit `output_dir` under the external data directory. The acquisition input
+index stays under the distinct `input_index_dir` (`/srv/sap-eval/training-v1/index`), and
+the exporter rejects `--input-index` paths inside `--output-dir` so an export cannot
+delete or overwrite its own input shards. Exports fail when selected rows are empty, and
+require a golden manifest (default `eval/golden/golden-v1.json`) and the configured
+blocklist; both are errors if missing. `--language` is limited to `enabled_languages` in
+the spec.
 
 Exports apply the shared allowed-use rule (`training` required, no override flag; items
 may narrow source uses and never widen them), require approved licence review status, and

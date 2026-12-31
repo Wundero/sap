@@ -2,6 +2,7 @@
   "spec_version": "training-1",
   "description": "Bulk openly licensed speech training sources for issue #129. Sizes and caps are inspected offline; no bulk download is run by default or in CI.",
   "data_dir": "/srv/sap-eval/training-v1",
+  "input_index_dir": "/srv/sap-eval/training-v1/index",
   "output_dir": "/srv/sap-eval/training-v1/export",
   "blocklist_path": "eval/acquisition/training-blocklist.json",
   "enabled_languages": ["en", "fr", "es"],

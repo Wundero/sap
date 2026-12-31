@@ -13,13 +13,15 @@
   before creating output.
 - **No language widening:** `--language` must be a subset of the spec's
   `enabled_languages`; requesting a disabled language errors.
-- **Output paths:** dry-run/README paths now derive `index/`, `ATTRIBUTION.md`, and
-  `export-report.json` from the spec `output_dir` (default under `data_dir`), matching
-  what `--export` writes.
-- **Component licences preserved:** public rows keep `license.components`, and the
-  attribution generator emits the CC-BY-SA 4.0 share-alike notice when any component
-  (not only the top-level licence) is share-alike.
+- **Output paths:** dry-run/README paths derive `index/`, `ATTRIBUTION.md`, and
+  `export-report.json` from the spec's explicit `output_dir`; `--output-dir` defaults to
+  that spec value. The acquisition input index stays under the distinct
+  `input_index_dir` (`/srv/sap-eval/training-v1/index`), and `--export` rejects an
+  `--input-index` inside `--output-dir` so it cannot delete its own input shards.
+- **Component licences preserved:** public rows keep `license.components` with computed
+  `approved`/`needs_review` status, and the attribution generator emits the CC-BY-SA 4.0
+  share-alike notice when any component (not only the top-level licence) is share-alike.
 - **Count correction:** the dry-run enabled-row count is 19 (14 approved + 5
   needs_review), fixed in COVERAGE and the discovery note.
-- **Validation:** Python test suite passes all 37 `test_acquire_bulk.py` cases and the
-  full eval-tools suite (93 tests) after the fixes; no bulk downloads and no CI changes.
+- **Validation:** Python test suite passes all 38 `test_acquire_bulk.py` cases and the
+  full eval-tools suite (94 tests) after the fixes; no bulk downloads and no CI changes.

@@ -11,6 +11,8 @@ Licence policy auto-approves: CC-BY-3.0, CC-BY-4.0, CC-BY-SA-4.0, MIT, Apache-2.
 - `data_dir`: `/srv/sap-eval/training-v1`
 - `raw_dir`: `/srv/sap-eval/training-v1/raw`
 - `audio_dir`: `/srv/sap-eval/training-v1/audio`
+- `input_index_dir`: `/srv/sap-eval/training-v1/index`
+- `input_index_example`: `/srv/sap-eval/training-v1/index/part-00000.jsonl`
 - `output_dir`: `/srv/sap-eval/training-v1/export`
 - `index_dir`: `/srv/sap-eval/training-v1/export/index`
 - `index_manifest_path`: `/srv/sap-eval/training-v1/export/index-manifest.json`

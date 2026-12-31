@@ -140,7 +140,8 @@ export function tinyAsrSupportedLanguages(): string[] {
 
 /** True when tinyasr has a pinned pack for the language or alias. */
 export function tinyAsrSupportsLanguage(language: string): boolean {
-  if (language === "auto") return true;
+  const normalized = normalizeLanguage(language);
+  if (normalized === "auto" || normalized.length === 0) return true;
   try {
     resolveTinyAsrPack(language);
     return true;
@@ -305,11 +306,14 @@ function wordsText(words: readonly TinyAsrWord[] | readonly LocalTranscriptWord[
   return text;
 }
 
-function toLocalWords(words: readonly TinyAsrWord[]): LocalTranscriptWord[] {
+function toLocalWords(
+  words: readonly TinyAsrWord[],
+  offsetMs = 0,
+): LocalTranscriptWord[] {
   return words.map((word) => ({
     text: word.text,
-    startMs: Math.max(0, Math.round(word.start * 1000)),
-    endMs: Math.max(0, Math.round(word.end * 1000)),
+    startMs: offsetMs + Math.max(0, Math.round(word.start * 1000)),
+    endMs: offsetMs + Math.max(0, Math.round(word.end * 1000)),
     ...(word.join === true ? { join: true } : {}),
   }));
 }
@@ -363,6 +367,8 @@ interface ActiveTinyAsr {
   audioChunks: Float32Array[];
   pendingAutoChunks: Float32Array[];
   lastDetectSamples: number;
+  offsetMs: number;
+  started: boolean;
   frame?: LocalPcmFrame;
 }
 
@@ -420,12 +426,28 @@ export async function loadTinyAsrModel(
         loadRuntimeAsset,
         threads > 1 ? "tinyasr-mt" : "tinyasr",
       );
+      const initThreads = threads > 1 && wasm.threaded ? threads : 1;
+      const fallbackWasm =
+        initThreads > 1
+          ? (await loadValidatedWasm(loadRuntimeAsset, "tinyasr")).bytes
+          : undefined;
       const workerUrl = new URL(options.workerUrl ?? new URL("./tinyasr-worker.js", import.meta.url));
       const worker = new Worker(workerUrl, { type: "module" }) as unknown as TinyAsrWorkerLike;
       const backend = new TinyAsrWorkerBackend(worker);
-      const initThreads = threads > 1 && wasm.threaded ? threads : 1;
-      await backend.init(wasm.bytes, initThreads);
-      return backend;
+      try {
+        await backend.init(wasm.bytes, initThreads, fallbackWasm);
+        return backend;
+      } catch (error) {
+        await backend.close().catch(() => undefined);
+        console.warn("tinyasr: Worker runtime unavailable, using direct engine", error);
+        const singleWasm =
+          wasm.threaded
+            ? fallbackWasm ?? (await loadValidatedWasm(loadRuntimeAsset, "tinyasr")).bytes
+            : wasm.bytes;
+        const direct = new TinyAsrDirectBackend();
+        await direct.init(singleWasm);
+        return direct;
+      }
     }
     const wasm = await loadValidatedWasm(loadRuntimeAsset, "tinyasr");
     const backend = new TinyAsrDirectBackend();
@@ -516,7 +538,7 @@ export async function loadTinyAsrModel(
     switch (event.type) {
       case "partial": {
         const words = [...event.open, ...event.tail];
-        const localWords = toLocalWords(words);
+        const localWords = toLocalWords(words, state.offsetMs);
         const range = wordsRange(localWords);
         state.liveRevision += 1;
         return {
@@ -532,7 +554,7 @@ export async function loadTinyAsrModel(
         };
       }
       case "commit": {
-        const localWords = toLocalWords(event.words);
+        const localWords = toLocalWords(event.words, state.offsetMs);
         const range = wordsRange(localWords);
         state.liveRevision += 1;
         const update: LocalTranscriptUpdate = {
@@ -551,7 +573,7 @@ export async function loadTinyAsrModel(
         return update;
       }
       case "replace": {
-        const localWords = toLocalWords(event.words);
+        const localWords = toLocalWords(event.words, state.offsetMs);
         const range = wordsRange(localWords);
         return {
           draftId: `tinyasr-replace-${state.replaceCount++}`,
@@ -571,8 +593,8 @@ export async function loadTinyAsrModel(
           draftId: `tinyasr-eou-${state.eouCount++}`,
           revision: 1,
           text: "",
-          startMs: Math.max(0, Math.round(event.at * 1000)),
-          endMs: Math.max(0, Math.round(event.at * 1000)),
+          startMs: state.offsetMs + Math.max(0, Math.round(event.at * 1000)),
+          endMs: state.offsetMs + Math.max(0, Math.round(event.at * 1000)),
           final: false,
           kind: "end_of_turn",
           endOfTurn: true,
@@ -590,7 +612,7 @@ export async function loadTinyAsrModel(
     frame: LocalPcmFrame | undefined,
     replace: boolean,
   ): LocalTranscriptUpdate => {
-    const localWords = toLocalWords(words);
+    const localWords = toLocalWords(words, state.offsetMs);
     const range = wordsRange(localWords);
     return {
       draftId: `tinyasr-file-${state.filePieceIndex++}`,
@@ -613,7 +635,13 @@ export async function loadTinyAsrModel(
     signal?: AbortSignal,
   ): AsyncGenerator<LocalTranscriptUpdate> {
     const chunks = state.audioChunks;
-    if (chunks.length === 0) return;
+    if (chunks.length === 0) {
+      if (replaceAll) {
+        const update = mapFilePiece(state, [], frame, true);
+        yield update;
+      }
+      return;
+    }
     const file = await backend.createFile(state.model!, state.language!, {
       beam: options.beam ?? 1,
       ...(options.terms === undefined ? {} : { terms: options.terms }),
@@ -637,6 +665,9 @@ export async function loadTinyAsrModel(
         replaced = true;
         const update = mapFilePiece(state, words, frame, replace);
         if (update.text.length > 0) yield update;
+      }
+      if (replaceAll && !replaced) {
+        yield mapFilePiece(state, [], frame, true);
       }
     } finally {
       await backend.freeFile(file).catch(() => undefined);
@@ -743,6 +774,10 @@ export async function loadTinyAsrModel(
   ): AsyncGenerator<LocalTranscriptUpdate> {
     const samples = frame.samples;
     if (samples.length === 0) return;
+    if (!state.started) {
+      state.offsetMs = frame.startMs;
+      state.started = true;
+    }
     state.frame = frame;
     if (!state.detected) {
       state.pendingAutoChunks.push(samples.slice());
@@ -807,6 +842,8 @@ export async function loadTinyAsrModel(
       audioChunks: [],
       pendingAutoChunks: [],
       lastDetectSamples: 0,
+      offsetMs: 0,
+      started: false,
     };
   };
 

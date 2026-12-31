@@ -112,12 +112,35 @@ export class TinyAsrWorkerBackend implements TinyAsrBackend {
     worker.onerror = () => this.failAll(new Error("tinyasr worker failed"));
   }
 
-  public async init(wasm: ArrayBuffer | Uint8Array, threads?: number): Promise<void> {
+  public async init(
+    wasm: ArrayBuffer | Uint8Array,
+    threads?: number,
+    fallbackWasm?: ArrayBuffer | Uint8Array,
+  ): Promise<void> {
     const buffer =
       wasm instanceof ArrayBuffer
         ? wasm
         : wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength);
-    await this.request({ type: "init", wasm: buffer as ArrayBuffer, threads }, [buffer as ArrayBuffer]);
+    const fallback =
+      fallbackWasm === undefined
+        ? undefined
+        : fallbackWasm instanceof ArrayBuffer
+          ? fallbackWasm
+          : fallbackWasm.buffer.slice(
+              fallbackWasm.byteOffset,
+              fallbackWasm.byteOffset + fallbackWasm.byteLength,
+            );
+    const transfer: Transferable[] = [buffer as ArrayBuffer];
+    if (fallback !== undefined) transfer.push(fallback as ArrayBuffer);
+    await this.request(
+      {
+        type: "init",
+        wasm: buffer as ArrayBuffer,
+        ...(threads === undefined ? {} : { threads }),
+        ...(fallback === undefined ? {} : { fallbackWasm: fallback as ArrayBuffer }),
+      },
+      transfer,
+    );
   }
 
   public async loadModels(asr: Uint8Array, vad: Uint8Array) {

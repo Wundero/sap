@@ -44,7 +44,7 @@ async function createThreadedEngine(
   const module = new WebAssembly.Module(bytes);
   const exportsList = WebAssembly.Module.exports(module).map((entry) => entry.name);
   if (!exportsList.includes("tinyasr_web_task")) {
-    return TinyAsrEngine.instantiate(bytes);
+    throw new Error("threaded tinyasr build has no task export");
   }
   const memory = new WebAssembly.Memory({ initial: 1024, maximum: 16384, shared: true });
   const ctl = new Int32Array(new SharedArrayBuffer(64));
@@ -85,8 +85,6 @@ async function createThreadedEngine(
     runTask = exports.tinyasr_web_task;
     helperUrl = URL.createObjectURL(new Blob([HELPER_SOURCE], { type: "text/javascript" }));
     const stack = 1 << 20;
-    const top = exports.tinyasr_alloc(stack) + stack;
-    const tls = exports.tinyasr_alloc(exports.__tls_size.value);
     const helperCount = Math.max(0, threads - 1);
     await new Promise<void>((resolve, reject) => {
       let ready = 0;
@@ -103,6 +101,9 @@ async function createThreadedEngine(
       for (let index = 0; index < helperCount; index++) {
         const helper = new Worker(helperUrl!);
         helpers.push(helper);
+        // Each helper needs its own stack and thread-local storage block.
+        const top = exports.tinyasr_alloc(stack) + stack;
+        const tls = exports.tinyasr_alloc(exports.__tls_size.value);
         helper.onerror = (event) => fail(event);
         helper.onmessageerror = (event) => fail(event);
         helper.onmessage = () => {
@@ -128,9 +129,7 @@ async function createThreadedEngine(
     return TinyAsrEngine.wrap(instance.exports, memory, { threads: helperCount + 1 });
   } catch (error) {
     for (const helper of helpers) helper.terminate();
-    if (helperUrl !== undefined) URL.revokeObjectURL(helperUrl);
-    console.warn("tinyasr: threaded runtime unavailable, using one thread", error);
-    return TinyAsrEngine.instantiate(bytes);
+    throw error;
   } finally {
     if (helperUrl !== undefined) {
       // Helpers have already loaded the script; revoke asynchronously for WebKit.
@@ -138,7 +137,6 @@ async function createThreadedEngine(
     }
   }
 }
-
 let engine: TinyAsrEngine | null = null;
 let helperWorkers: Worker[] = [];
 
@@ -161,7 +159,13 @@ async function handle(request: TinyAsrBackendRequest): Promise<unknown> {
           ? Math.min(4, Math.floor(request.threads))
           : 1;
       if (threads > 1) {
-        engine = await createThreadedEngine(request.wasm, threads);
+        try {
+          engine = await createThreadedEngine(request.wasm, threads);
+        } catch (error) {
+          if (request.fallbackWasm === undefined) throw error;
+          console.warn("tinyasr: threaded runtime unavailable, using one thread", error);
+          engine = TinyAsrEngine.instantiate(request.fallbackWasm);
+        }
       } else {
         engine = TinyAsrEngine.instantiate(request.wasm);
       }

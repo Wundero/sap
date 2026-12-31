@@ -195,7 +195,7 @@ test.describe("client-only local transcription (browser)", () => {
     await gotoHarness(page);
     const requests: string[] = [];
     page.on("request", (request) => requests.push(request.url()));
-    const error = await page.evaluate(async () => {
+    const result = await page.evaluate(async () => {
       const sdk = window.localSdk as unknown as AnyLocalSdk;
       const assets = {
         async url(path: string) {
@@ -205,24 +205,37 @@ test.describe("client-only local transcription (browser)", () => {
           return new TextEncoder().encode(`fake:${path}`).buffer;
         },
       };
-      try {
-        await sdk.createLocalTranscriber({
-          language: "en",
-          assets,
-          validateChecksums: false,
-        });
-        return "";
-      } catch (cause) {
-        return cause instanceof Error ? cause.message : String(cause);
+      const errors: string[] = [];
+      for (const threads of [1, 2]) {
+        try {
+          await sdk.createLocalTranscriber({
+            language: "en",
+            assets,
+            validateChecksums: false,
+            threads,
+          });
+          errors.push("");
+        } catch (cause) {
+          errors.push(cause instanceof Error ? cause.message : String(cause));
+        }
       }
+      return { errors, isolated: window.crossOriginIsolated };
     });
-    expect(error.length).toBeGreaterThan(0);
+    expect(result.errors.every((error: string) => error.length > 0)).toBe(true);
+    expect(result.isolated).toBe(true);
     expect(requests.some((url) => url.endsWith("/dist/tinyasr-worker.js"))).toBe(true);
     expect(
       requests.some(
         (url) =>
           url.endsWith("/assets/tinyasr/tinyasr-relaxed.wasm") ||
           url.endsWith("/assets/tinyasr/tinyasr.wasm"),
+      ),
+    ).toBe(true);
+    expect(
+      requests.some(
+        (url) =>
+          url.endsWith("/assets/tinyasr/tinyasr-mt-relaxed.wasm") ||
+          url.endsWith("/assets/tinyasr/tinyasr-mt.wasm"),
       ),
     ).toBe(true);
     expect(requests.filter((url) => url.includes("/v1/") || url.includes("/recordings"))).toEqual(

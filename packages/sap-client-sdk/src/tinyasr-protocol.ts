@@ -8,7 +8,13 @@ import type {
 } from "./tinyasr-engine";
 
 export type TinyAsrBackendRequest =
-  | { id: number; type: "init"; wasm: ArrayBuffer; threads?: number }
+  | {
+      id: number;
+      type: "init";
+      wasm: ArrayBuffer;
+      threads?: number;
+      fallbackWasm?: ArrayBuffer;
+    }
   | { id: number; type: "load-models"; asr: Uint8Array; vad: Uint8Array }
   | { id: number; type: "free-model"; model: number }
   | { id: number; type: "load-lid"; model: Uint8Array; vad?: Uint8Array }

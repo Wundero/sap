@@ -407,7 +407,7 @@ export class LocalModelRegistry {
       if (model === undefined) {
         throw new Error(`unknown local transcription model '${options.modelId}'`);
       }
-      if (isAuto && language !== undefined && !supportsLanguage(model, "auto")) {
+      if (isAuto && !supportsLanguage(model, "auto")) {
         throw new Error(
           `local model '${model.id}' cannot detect language; choose a language or a model that detects language`,
         );
@@ -452,7 +452,8 @@ export class LocalModelRegistry {
 }
 
 function supportsLanguage(model: LocalModelDescriptor, language: string): boolean {
-  if (language === "auto" || language.trim().length === 0) {
+  const normalizedAuto = language.trim().toLowerCase();
+  if (normalizedAuto === "auto" || normalizedAuto.length === 0) {
     return model.detectsLanguage || model.id === "tinyasr";
   }
   if (model.id === "tinyasr") return tinyAsrSupportsLanguage(language);

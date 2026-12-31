@@ -367,9 +367,12 @@ export function useLocalTranscriber(
     [],
   );
   const close = useCallback(async () => {
+    generation.current += 1;
     const active = transcriberRef.current;
     transcriberRef.current = null;
     setTranscriber(null);
+    setLoading(false);
+    setError(null);
     await active?.close();
   }, []);
   return { transcriber, loading, progress, error, transcribe, close };

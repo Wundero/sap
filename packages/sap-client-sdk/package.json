@@ -12,6 +12,10 @@
       "import": "./dist/index.js"
     },
     "./sw": "./dist/sw.js",
+    "./local": {
+      "types": "./src/local-entry.ts",
+      "import": "./dist/local-entry.js"
+    },
     "./zod": {
       "types": "./src/zod.ts",
       "import": "./dist/zod.js"
@@ -19,7 +23,7 @@
     "./api-types": "./src/api-types.ts"
   },
   "scripts": {
-    "build": "bun build ./src/index.ts ./src/sw.ts ./src/zod.ts --outdir ./dist --target browser",
+    "build": "bun build ./src/index.ts ./src/sw.ts ./src/zod.ts ./src/local-entry.ts --outdir ./dist --target browser",
     "test": "bun test ./tests/*.test.ts",
     "test:browser": "playwright test",
     "typecheck": "tsc --noEmit",
@@ -40,12 +44,14 @@
     "openapi-typescript": "^7.13.0",
     "oxlint": "^1.99.0",
     "parakeet.js": "1.4.4",
+    "phonon-tts": "0.10.2",
     "typescript": "catalog:"
   },
   "peerDependencies": {
     "@moonshine-ai/moonshine-wasm": "0.1.6",
     "cactus-needle": "0.3.0",
-    "parakeet.js": "1.4.4"
+    "parakeet.js": "1.4.4",
+    "phonon-tts": "0.10.2"
   },
   "peerDependenciesMeta": {
     "@moonshine-ai/moonshine-wasm": {
@@ -55,6 +61,9 @@
       "optional": true
     },
     "parakeet.js": {
+      "optional": true
+    },
+    "phonon-tts": {
       "optional": true
     }
   }

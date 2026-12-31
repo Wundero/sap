@@ -28,6 +28,23 @@ export interface ModelCatalogAsset {
   attribution?: string;
 }
 
+/** One pinned voice in a speech synthesis model group. */
+export interface ModelCatalogVoice {
+  id: string;
+  name: string;
+  language: string;
+  /** Runtime voice filename when it is stored as a model asset. */
+  file?: string;
+  /** SPDX licence identifier for the voice. */
+  license: string;
+  /** Required attribution text for the voice. */
+  attribution: string;
+  /** Upstream licence text URL, when available. */
+  licenseUrl?: string;
+  /** True when the voice or its default status is not yet approved. */
+  provisional?: boolean;
+}
+
 /** One model group in the generated catalog. */
 export interface ModelCatalogEntry {
   id: string;
@@ -41,8 +58,15 @@ export interface ModelCatalogEntry {
   attribution: string;
   /** Upstream licence text URL, when available. */
   licenseUrl?: string;
+  /** True when the model or its default selection is not yet approved. */
+  provisional?: boolean;
+  /** Default voice id for speech synthesis models. */
+  defaultVoice?: string;
+  /** Pinned voice metadata for speech synthesis models. */
+  voices?: readonly ModelCatalogVoice[];
   files: readonly ModelCatalogAsset[];
 }
+
 
 /** Licence metadata for a catalog asset, honoring per-asset overrides. */
 export interface ModelCatalogLicense {

@@ -137,6 +137,28 @@ function serveDirectMirror(path: string): Response {
   return new Response("not found", { status: 404, headers });
 }
 
+function serveTtsMirror(path: string): Response {
+  const name = decodeURIComponent(path.slice("/tts-mirror/".length));
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": "no-store",
+  };
+  if (name.length === 0 || name.includes("/") || name.includes("..")) {
+    return new Response("not found", { status: 404, headers });
+  }
+  const file = resolve(here, "fixtures", "tts-model", name);
+  if (!existsSync(file)) return new Response("not found", { status: 404, headers });
+  const body = readFileSync(file);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...headers,
+      "Content-Type": name.endsWith(".json") ? "application/json" : "application/octet-stream",
+      "Content-Length": String(body.length),
+    },
+  });
+}
+
 function serveOnDeviceModel(modelId: string, file: string): Response | null {
   const dir = onDeviceModelDir(modelId);
   if (dir === null || file.length === 0 || file.includes("/") || file.includes("..")) return null;
@@ -916,6 +938,7 @@ async function routeRequest(request: Request, server: any): Promise<Response | u
   const path = url.pathname;
   if (path === "/__health") return new Response("ok");
   if (path.startsWith("/direct-mirror/")) return serveDirectMirror(path);
+  if (path.startsWith("/tts-mirror/")) return serveTtsMirror(path);
   if (path === "/__model-available") {
     const modelPath = whistleModelPath();
     return Response.json({

@@ -179,4 +179,159 @@ test.describe("voice push-to-talk (browser)", () => {
     expect(result.turns[0]).toMatch(/^local \d+$/);
     expect(Number(result.turns[0]?.split(" ")[1])).toBeGreaterThan(0);
   });
+
+  test("runs conversation turns, real Web Audio playback, and barge-in interruption", async ({
+    page,
+  }) => {
+    await gotoHarness(page);
+    const result = await page.evaluate(async () => {
+      const sdk = window.sdk as unknown as AnySdk;
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true,
+        writable: true,
+        value: async () => window.__harness.createFakeAudioStream(),
+      });
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const until = async (predicate: () => boolean, timeoutMs = 5000, label = "") => {
+        const deadline = Date.now() + timeoutMs;
+        while (!predicate()) {
+          if (Date.now() > deadline) throw new Error(`condition timed out: ${label}`);
+          await wait(10);
+        }
+      };
+      let onFrame: ((frame: any) => void) | null = null;
+      const capture = {
+        async start() {},
+        async stop() {},
+        emit(samples: Float32Array) {
+          onFrame?.({
+            samples,
+            sampleRate: 16_000,
+            startMs: 0,
+            endMs: Math.round((samples.length / 16_000) * 1000),
+            streamId: 0,
+            channelIndex: 0,
+          });
+        },
+      };
+      const frame = (ms: number, value: number) =>
+        new Float32Array(Math.round(ms * 16)).fill(value);
+      let fullCall = 0;
+      const transcriber = {
+        supportsStreaming: true,
+        supportsEndOfTurn: false,
+        async *transcribeStream(frames: AsyncIterable<any>) {
+          for await (const _frame of frames) {
+            yield { text: "stop please", final: false };
+          }
+        },
+        async transcribe() {
+          fullCall += 1;
+          return { text: fullCall === 1 ? "first question" : "stop please" };
+        },
+        async close() {},
+      };
+      const localSdk = (window as unknown as { localSdk: AnySdk }).localSdk;
+      const speaker = {
+        languages: ["en"],
+        voices: [{ id: "default", name: "Default", language: "en", license: "MIT" }],
+        sampleRate: 8_000,
+        async *stream(text: string | AsyncIterable<string>, options: any) {
+          let index = 0;
+          for await (const sentence of localSdk.streamSpeechSentences(text, {
+            signal: options?.signal,
+          })) {
+            if (options?.signal?.aborted) throw new Error("aborted");
+            yield {
+              audio: new Float32Array(8_000 * 0.3).fill(0.2),
+              sampleRate: 8_000,
+              text: sentence,
+              textId: String(index++),
+            };
+          }
+        },
+        async close() {},
+      };
+      const originalPause = sdk.SpeechPlayer.prototype.pause;
+      let pauseAt = 0;
+      sdk.SpeechPlayer.prototype.pause = function (this: any) {
+        pauseAt = performance.now();
+        return originalPause.call(this);
+      };
+      const session = sdk.createVoiceSession({
+        mode: "conversation",
+        transcriber,
+        speaker,
+        mediaDevices: navigator.mediaDevices,
+        createCapture: (_stream: MediaStream, frameHandler: (frame: any) => void) => {
+          onFrame = frameHandler;
+          return capture;
+        },
+      });
+      const states: string[] = [];
+      const turns: string[] = [];
+      const interrupted: any[] = [];
+      let replySignalAborted = false;
+      let firstTurn = true;
+      session.on("state-change", (event: any) => states.push(`${event.previous}->${event.state}`));
+      session.on("interrupted", (event: any) => interrupted.push(event));
+      session.on("turn", ({ text, signal }: any) => {
+        turns.push(text);
+        if (!firstTurn) return;
+        firstTurn = false;
+        void (async () => {
+          await session.speak((async function* () {
+            yield "First sentence. Second sentence.";
+            await new Promise<void>((resolve) => {
+              const abort = () => {
+                replySignalAborted = true;
+                resolve();
+              };
+              if (signal.aborted) abort();
+              else signal.addEventListener("abort", abort, { once: true });
+            });
+          })());
+        })();
+      });
+      await session.start();
+      capture.emit(frame(100, 0.2));
+      capture.emit(frame(100, 0.2));
+      for (let index = 0; index < 8; index++) capture.emit(frame(100, 0));
+      await until(() => turns.length === 1, 5000, "first turn");
+      await until(() => session.getState().state === "agent-speaking", 5000, "agent-speaking");
+      await until(() => session.getState().heardText.includes("First sentence."), 5000, "heard first");
+      const emitAt = performance.now();
+      capture.emit(frame(100, 0.3));
+      const pauseLatencyMs = (pauseAt || performance.now()) - emitAt;
+      await wait(10);
+      capture.emit(frame(100, 0.3));
+      await wait(10);
+      capture.emit(frame(100, 0.3));
+      await until(() => interrupted.length === 1, 5000, "interrupted");
+      for (let index = 0; index < 8; index++) capture.emit(frame(100, 0));
+      await until(() => turns.length === 2, 5000, "second turn");
+      await until(() => session.getState().state === "listening", 5000, "listening");
+      const stateBeforeClose = session.getState().state;
+      await session.close();
+      sdk.SpeechPlayer.prototype.pause = originalPause;
+      return {
+        pauseLatencyMs,
+        states,
+        turns,
+        interrupted,
+        replySignalAborted,
+        stateBeforeClose,
+      };
+    });
+    expect(result.pauseLatencyMs).toBeGreaterThanOrEqual(0);
+    expect(result.pauseLatencyMs).toBeLessThan(50);
+    expect(result.turns).toEqual(["first question", "stop please"]);
+    expect(result.interrupted).toHaveLength(1);
+    expect(result.interrupted[0]).toMatchObject({ reason: "barge-in" });
+    expect(result.interrupted[0]?.heardText).toContain("First sentence.");
+    expect(result.interrupted[0]?.spokenText).toContain("Second sentence.");
+    expect(result.replySignalAborted).toBe(true);
+    expect(result.states).toContain("agent-speaking->user-speaking");
+    expect(result.stateBeforeClose).toBe("listening");
+  });
 });

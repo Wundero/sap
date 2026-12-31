@@ -351,3 +351,46 @@ test("synthesizer failures reject the play promise and stop scheduled audio", as
   expect(context.sources[0]?.stops).toEqual([0]);
   expect(player.getState()).toMatchObject({ state: "idle", queuedSources: 0 });
 });
+
+test("stop reports completed sentences as heard and partial text as spoken", async () => {
+  const context = new FakeAudioContext();
+  const player = new SpeechPlayer({ audioContext: context });
+  const synth = scriptedSynthesizer(async function* () {
+    yield { ...chunkOf(0.1, "First sentence."), textId: "sentence-1" };
+    yield { ...chunkOf(1, "Second sentence."), textId: "sentence-2" };
+    await new Promise<void>(() => {});
+  });
+  const playPromise = player.play(synth, "First sentence. Second sentence.");
+  await flush();
+  context.advance(0.5);
+  expect(player.getState()).toMatchObject({
+    heardText: "First sentence.",
+    spokenText: "First sentence. Second sentence.",
+  });
+  const snapshot = player.stop();
+  expect(snapshot).toMatchObject({
+    state: "stopped",
+    heardText: "First sentence.",
+    spokenText: "First sentence. Second sentence.",
+  });
+  expect((await playPromise).heardText).toBe("First sentence.");
+});
+
+test("stop counts a fully played sentence even when the stream has not finalized it", async () => {
+  const context = new FakeAudioContext();
+  const player = new SpeechPlayer({ audioContext: context });
+  const synth = scriptedSynthesizer(async function* () {
+    yield { ...chunkOf(0.1, "Only sentence."), textId: "sentence-1" };
+    await new Promise<void>(() => {});
+  });
+  const playPromise = player.play(synth, "Only sentence.");
+  await flush();
+  context.advance(0.2);
+  expect(player.getState().heardText).toBe("");
+  const snapshot = player.stop();
+  expect(snapshot).toMatchObject({
+    heardText: "Only sentence.",
+    spokenText: "Only sentence.",
+  });
+  expect((await playPromise).heardText).toBe("Only sentence.");
+});

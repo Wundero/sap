@@ -1,8 +1,14 @@
 /** Neutral speech-to-text adapter and voice-session API types. */
 
+import type {
+  SpeechCleanupConfig,
+  SpeechPlayer,
+  SpeechSynthesizer,
+} from "./speech";
+
 export type VoiceMode = "push-to-talk" | "conversation" | "always-on";
 
-/** Shared voice-session states. Later modes add conversation/always-on transitions. */
+/** Shared voice-session states. Always-on/wake phrase remains a later unit. */
 export type VoiceState =
   | "idle"
   | "listening"
@@ -69,6 +75,8 @@ export interface VoiceTranscribeOptions {
  */
 export interface VoiceTranscriber {
   readonly supportsStreaming?: boolean;
+  /** True when streaming updates can include end-of-turn probability scores. */
+  readonly supportsEndOfTurn?: boolean;
   transcribe(
     audio: VoiceTranscriberAudio,
     options?: VoiceTranscribeOptions,
@@ -88,6 +96,7 @@ export type VoiceErrorCode =
   | "device-unplugged"
   | "page-suspended"
   | "transcription-failed"
+  | "speech-failed"
   | "closed";
 
 export class VoiceSessionError extends Error {
@@ -108,6 +117,10 @@ export interface VoiceSessionState {
   muted: boolean;
   transcript: string;
   error: VoiceSessionError | null;
+  /** Text of the latest reply that was actually heard (completed sentences). */
+  heardText: string;
+  /** Text of the latest reply handed to playback so far. */
+  spokenText: string;
 }
 
 export interface VoiceStateChangeEvent {
@@ -126,15 +139,56 @@ export interface VoiceTurnEvent {
   text: string;
   final: true;
   result: VoiceTranscriptionResult;
+  /** Aborted when the reply for this turn is interrupted or cancelled. */
+  signal: AbortSignal;
 }
+
+export type VoiceInterruptedReason =
+  | "barge-in"
+  | "cancelled"
+  | "mode-change"
+  | "muted"
+  | "closed";
+
+export interface VoiceInterruptedEvent {
+  /** Text handed to speech playback before the interruption. */
+  spokenText: string;
+  /** Completed sentences actually heard before the interruption. */
+  heardText: string;
+  reason: VoiceInterruptedReason;
+}
+
+export interface VoiceBackchannelEvent {
+  text: string;
+  /** True when the backchannel happened over an active agent reply. */
+  overAgent: boolean;
+}
+
+export interface VoiceSpeechResult {
+  spokenText: string;
+  heardText: string;
+  interrupted: boolean;
+}
+
+export type VoiceSpeakOptions = {
+  /** Speech stream options, plus an optional external cancellation signal. */
+  voice?: string;
+  language?: string;
+  cleanup?: SpeechCleanupConfig;
+  signal?: AbortSignal;
+};
 
 export interface VoiceSessionEventMap {
   /** Emitted on every state transition. */
   "state-change": VoiceStateChangeEvent;
   /** Live and final transcript text as soon as it is available. */
   transcript: VoiceTranscriptEvent;
-  /** Completed push-to-talk turn from the full-pass transcription. */
+  /** Completed user turn from the full-pass transcription. */
   turn: VoiceTurnEvent;
+  /** Emitted when a reply is stopped before it finishes (for example barge-in). */
+  interrupted: VoiceInterruptedEvent;
+  /** Emitted for short replies such as "mm-hm" that are not sent as turns. */
+  backchannel: VoiceBackchannelEvent;
   error: VoiceSessionError;
 }
 
@@ -163,11 +217,15 @@ export interface VoiceVisibility {
 }
 
 export interface VoiceSessionOptions {
-  /** Voice mode. Only push-to-talk interactions are implemented in this unit. */
+  /** Voice mode. Push-to-talk and conversation are implemented; always-on is reserved. */
   mode?: VoiceMode;
   transcriber: VoiceTranscriber;
   /** Push-to-talk activation style. Default "hold". */
   activation?: PushToTalkActivation;
+  /** Speech synthesizer used by `voice.speak()` in conversation mode. */
+  speaker?: SpeechSynthesizer;
+  /** Optional shared SpeechPlayer; one is created lazily when speaking. */
+  player?: SpeechPlayer;
   /** Local audio kept before a press so the first word is not lost. Default 300 ms. */
   preRollMs?: number;
   /** Audio kept after release so the last word is not lost. Default 250 ms. */
@@ -176,6 +234,32 @@ export interface VoiceSessionOptions {
   minPressMs?: number;
   /** PCM capture frame duration when using the default browser capture. Default 100 ms. */
   frameMs?: number;
+  /** RMS level treated as speech in conversation mode. Default 0.02. */
+  speechThreshold?: number;
+  /** Sustained speech needed before a conversation turn starts. Default 120 ms. */
+  speechStartMs?: number;
+  /** Sustained speech needed to confirm a barge-in over agent playback. Default 250 ms. */
+  bargeInConfirmMs?: number;
+  /** Trailing silence that can end a conversation turn. Default 700 ms. */
+  silenceMs?: number;
+  /** End-of-turn probability that ends a turn after silence. Default 0.5. */
+  endOfTurnThreshold?: number;
+  /** Extra wait after silence for an end-of-turn score before falling back. Default 800 ms. */
+  endOfTurnWaitMs?: number;
+  /** Hard longest wait for a conversation turn. Default 30 s. */
+  maxTurnMs?: number;
+  /** Short reply phrases ignored as turns/backchannels; false disables the case. */
+  backchannels?: readonly string[] | false;
+  /** Maximum speech duration for a short reply/backchannel. Default 1200 ms. */
+  backchannelMaxMs?: number;
+  /** Ignore transcribed input matching recent agent speech. Default true. */
+  echoSuppression?: boolean;
+  /** How long recently spoken agent text remains eligible for echo matching. Default 5000 ms. */
+  echoSuppressionWindowMs?: number;
+  /** Similarity in [0,1] required to treat input as agent echo. Default 0.8. */
+  echoSimilarityThreshold?: number;
+  /** Minimum input words before echo similarity is applied. Default 2. */
+  echoMinWords?: number;
   /** Test seam: override microphone acquisition. */
   mediaDevices?: VoiceMediaDevices | (() => VoiceMediaDevices | undefined);
   /** Test seam: override PCM capture. */

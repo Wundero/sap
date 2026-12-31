@@ -50,12 +50,17 @@ export type { VoiceSession } from "./voice";
 export type { ServerVoiceTranscriberOptions } from "./voice-server";
 export type {
   PushToTalkActivation,
+  VoiceBackchannelEvent,
   VoiceErrorCode,
+  VoiceInterruptedEvent,
+  VoiceInterruptedReason,
   VoiceMediaDevices,
   VoiceMode,
   VoicePcmCapture,
   VoicePcmFrame,
   VoiceScheduler,
+  VoiceSpeakOptions,
+  VoiceSpeechResult,
   VoiceSessionEventMap,
   VoiceSessionOptions,
   VoiceSessionState,

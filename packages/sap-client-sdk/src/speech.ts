@@ -614,7 +614,10 @@ export interface SpeechPlayerSnapshot {
   state: PlaybackState;
   autoplayBlocked: boolean;
   paused: boolean;
+  /** Completed sentences actually heard. */
   heardText: string;
+  /** Text handed to playback so far, including a sentence still playing. */
+  spokenText: string;
   queuedSources: number;
 }
 
@@ -683,6 +686,7 @@ export class SpeechPlayer {
   private nextStartTime = 0;
   private groups: ScheduledGroup[] = [];
   private heardText = "";
+  private spokenText = "";
   private finishPlayback: ((snapshot: SpeechPlayerSnapshot) => void) | null = null;
   private rejectPlayback: ((reason: unknown) => void) | null = null;
   private blockedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -707,6 +711,7 @@ export class SpeechPlayer {
       autoplayBlocked: this.autoplayBlocked,
       paused: this.paused,
       heardText: this.heardText,
+      spokenText: this.spokenText,
       queuedSources: this.sources.length,
     };
   }
@@ -728,6 +733,7 @@ export class SpeechPlayer {
     this.paused = false;
     this.autoplayBlocked = false;
     this.heardText = "";
+    this.spokenText = "";
     this.groups = [];
     this.sources = [];
     this.streamDone = false;
@@ -841,7 +847,7 @@ export class SpeechPlayer {
     this.paused = false;
     this.autoplayBlocked = false;
     this.gain = null;
-    this.refreshHeard();
+    this.refreshHeard(true);
     this.state = wasActive || this.state === "blocked" || this.state === "loading" ? "stopped" : "idle";
     const resolve = this.finishPlayback;
     this.finishPlayback = null;
@@ -938,6 +944,7 @@ export class SpeechPlayer {
             this.emit();
           }
           if (chunk.text !== undefined && chunk.text.trim().length > 0) {
+            this.appendSpoken(chunk.text);
             this.appendHeard(chunk.text);
           }
           continue;
@@ -1011,6 +1018,7 @@ export class SpeechPlayer {
           endTime,
           finalized: false,
         });
+        this.appendSpoken(chunk.text);
       }
     }
     const active: ActiveSource = { source, endTime };
@@ -1034,22 +1042,30 @@ export class SpeechPlayer {
     if (last !== undefined) last.finalized = true;
   }
 
-  private refreshHeard(): void {
+  private refreshHeard(includeUnfinalized = false): void {
     const now = this.context.currentTime;
-    let changed = false;
+    const remaining: ScheduledGroup[] = [];
     for (const group of this.groups) {
-      if (!group.finalized || group.endTime > now + 1e-6) continue;
-      this.heardText =
-        this.heardText.length === 0 ? group.text : `${this.heardText} ${group.text}`;
-      group.finalized = false;
-      group.endTime = -Infinity;
-      group.text = "";
-      changed = true;
+      const heard =
+        group.endTime <= now + 1e-6 && (group.finalized || includeUnfinalized);
+      if (!heard) {
+        remaining.push(group);
+        continue;
+      }
+      const trimmed = group.text.trim();
+      if (trimmed.length > 0) {
+        this.heardText =
+          this.heardText.length === 0 ? trimmed : `${this.heardText} ${trimmed}`;
+      }
     }
-    if (changed) {
-      // Remove consumed groups so repeated refresh calls stay O(active groups).
-      this.groups = this.groups.filter((group) => group.endTime !== -Infinity);
-    }
+    this.groups = remaining;
+  }
+
+  private appendSpoken(text: string): void {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) return;
+    this.spokenText =
+      this.spokenText.length === 0 ? trimmed : `${this.spokenText} ${trimmed}`;
   }
 
   private appendHeard(text: string): void {

@@ -1,7 +1,11 @@
 /** Browser voice-session wrapper: microphone lifecycle, capture, and public API. */
 
 import { PcmAudioCapture } from "./pcm-capture";
-import { VoiceCore } from "./voice-core";
+import {
+  DEFAULT_VOICE_CONVERSATION_CONFIG,
+  VoiceCore,
+  type VoiceConversationConfig,
+} from "./voice-core";
 import {
   VoiceSessionError,
   type PushToTalkActivation,
@@ -13,6 +17,8 @@ import {
   type VoiceSessionEventMap,
   type VoiceSessionOptions,
   type VoiceSessionState,
+  type VoiceSpeakOptions,
+  type VoiceSpeechResult,
   type VoiceVisibility,
 } from "./voice-types";
 
@@ -166,6 +172,35 @@ class VoiceSessionImpl {
     this.scheduler = options.scheduler ?? defaultScheduler;
     this.visibility = options.visibility ?? defaultVisibility();
     this.frameMs = options.frameMs ?? 100;
+    const conversation: VoiceConversationConfig = {
+      speechThreshold:
+        options.speechThreshold ?? DEFAULT_VOICE_CONVERSATION_CONFIG.speechThreshold,
+      speechStartMs:
+        options.speechStartMs ?? DEFAULT_VOICE_CONVERSATION_CONFIG.speechStartMs,
+      bargeInConfirmMs:
+        options.bargeInConfirmMs ?? DEFAULT_VOICE_CONVERSATION_CONFIG.bargeInConfirmMs,
+      silenceMs: options.silenceMs ?? DEFAULT_VOICE_CONVERSATION_CONFIG.silenceMs,
+      endOfTurnThreshold:
+        options.endOfTurnThreshold ??
+        DEFAULT_VOICE_CONVERSATION_CONFIG.endOfTurnThreshold,
+      endOfTurnWaitMs:
+        options.endOfTurnWaitMs ?? DEFAULT_VOICE_CONVERSATION_CONFIG.endOfTurnWaitMs,
+      maxTurnMs: options.maxTurnMs ?? DEFAULT_VOICE_CONVERSATION_CONFIG.maxTurnMs,
+      backchannels:
+        options.backchannels ?? DEFAULT_VOICE_CONVERSATION_CONFIG.backchannels,
+      backchannelMaxMs:
+        options.backchannelMaxMs ?? DEFAULT_VOICE_CONVERSATION_CONFIG.backchannelMaxMs,
+      echoSuppression:
+        options.echoSuppression ?? DEFAULT_VOICE_CONVERSATION_CONFIG.echoSuppression,
+      echoSuppressionWindowMs:
+        options.echoSuppressionWindowMs ??
+        DEFAULT_VOICE_CONVERSATION_CONFIG.echoSuppressionWindowMs,
+      echoSimilarityThreshold:
+        options.echoSimilarityThreshold ??
+        DEFAULT_VOICE_CONVERSATION_CONFIG.echoSimilarityThreshold,
+      echoMinWords:
+        options.echoMinWords ?? DEFAULT_VOICE_CONVERSATION_CONFIG.echoMinWords,
+    };
     this.core = new VoiceCore({
       transcriber: options.transcriber,
       mode: options.mode ?? "push-to-talk",
@@ -174,6 +209,9 @@ class VoiceSessionImpl {
       releaseTailMs: options.releaseTailMs ?? DEFAULT_RELEASE_TAIL_MS,
       minPressMs: options.minPressMs ?? DEFAULT_MIN_PRESS_MS,
       scheduler: this.scheduler,
+      conversation,
+      ...(options.speaker === undefined ? {} : { speaker: options.speaker }),
+      ...(options.player === undefined ? {} : { player: options.player }),
       emit: (event, payload) => this.emitEvent(event, payload),
     });
     this.visibilityUnsubscribe = this.visibility.subscribe((hidden) => {
@@ -376,6 +414,13 @@ class VoiceSessionImpl {
     this.core.cancel();
   }
 
+  public speak(
+    text: string | AsyncIterable<string>,
+    options: VoiceSpeakOptions = {},
+  ): Promise<VoiceSpeechResult> {
+    return this.core.speak(text, options);
+  }
+
   public async close(): Promise<void> {
     if (this.closed) return;
     this.operationEpoch += 1;
@@ -389,12 +434,13 @@ class VoiceSessionImpl {
     this.attachedDevices = null;
     const capture = this.capture;
     this.capture = null;
-    this.core.close();
+    const coreClosing = this.core.close();
     this.closed = true;
     this.releaseCurrentTracks();
     if (capture !== null) {
       await callCapture(capture, "stop");
     }
+    await coreClosing;
     try {
       await this.options.transcriber.close?.();
     } catch {

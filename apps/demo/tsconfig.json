@@ -21,7 +21,9 @@
     ],
     "paths": {
       "@/*": ["./src/*"],
-      "@sam-audio/client-sdk": ["../../packages/sap-client-sdk/src/index.ts"]
+      "@sam-audio/client-sdk": ["../../packages/sap-client-sdk/src/index.ts"],
+      "@sam-audio/client-sdk/local": ["../../packages/sap-client-sdk/src/local-entry.ts"],
+      "@sam-audio/client-sdk-react": ["../../packages/sap-client-sdk-react/src/index.tsx"]
     }
   },
   "include": [

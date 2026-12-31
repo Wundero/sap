@@ -11,6 +11,8 @@ Use it to compare:
 - record-then-process through the reliable recordings upload path;
 - direct file upload through async jobs;
 - enrolled speaker snippets and known-speaker matching;
+- voice push-to-talk, conversation and always-on sessions with local or SAP
+  transcription, wake phrase/quiet settings, and live session counters;
 - observed timings, local draft behaviour, and coarse configurable cost estimates.
 
 Runs are independent. Once a recording or upload is submitted, you can start another run
@@ -148,6 +150,34 @@ are sent through the client SDK speaker API. Select speakers on a run to test
 known-speaker matching. This is SAP's matching/enrolment flow, not independent 1:1
 verification.
 
+### Voice lab
+
+`/voice` exercises the client SDK voice session and React hooks end to end:
+
+- Choose **On-device** (local tinyasr; works without a SAP server) or **SAP
+  server** transcription. The demo serves the tinyasr wasm runtime from its
+  local `/api/voice-assets/[name]` route and runs the local engine directly
+  (no worker) so local-only operation works without a prior SDK build or SAP
+  server. A server session with a wake phrase automatically loads a local wake
+  detector so pre-wake audio never reaches SAP; if a local detector is
+  unavailable, configuration fails explicitly.
+- Prepare a session with optional wake phrase and quiet period, then Start.
+  Mode buttons switch push-to-talk, conversation and always-on on the same
+  microphone stream without asking for permission again; changing source/wake
+  settings requires releasing and preparing again.
+- The page shows microphone on/muted, wake waiting/awake/listening state,
+  transcript/turn history, interruptions, wake events, and live measurement
+  counters (wake attempts/detections/false accepts/misses, latency, timers,
+  buffers, listeners, tracks). Buttons record manual wake false accepts and
+  misses for measurement runs; optional **Reply aloud** uses browser
+  `speechSynthesis` (which carries a network/privacy caveat).
+- Mobile browser background tabs are suspended; reliable background listening
+  needs a desktop or native app. See
+  [the voice measurement runbook](../../docs/voice-measurement-runbook.md) for
+  the manual device measurement checklist. Automated checks use synthetic
+  frames and fake streams; no physical-device measurements are reported by
+  this app's unit tests.
+
 ### Settings and cost estimates
 
 Rates are optional non-negative prices per captured-audio minute:
@@ -187,10 +217,24 @@ docker compose -f apps/demo/docker-compose.yml config
 ```
 
 Unit tests cover feature validation, policy conversion, cost arithmetic, timing
-derivation, and reconciliation state mapping without infrastructure. Database tests are
-skipped unless `TEST_DATABASE_URL` is set and cover repositories, stale-run handling, and
-concurrent reconciliation. Microphone, model download, and live SAP flows require a
-running SAP stack and a real browser; use the checklist below.
+derivation, voice-lab settings/metrics helpers, and reconciliation state mapping without
+infrastructure. Database tests are skipped unless `TEST_DATABASE_URL` is set and cover
+repositories, stale-run handling, and concurrent reconciliation. Microphone, model
+download, and live SAP flows require a running SAP stack and a real browser; use the
+checklist below.
+
+Voice lab manual checklist:
+
+1. Open `/voice`, keep **On-device**, prepare and start; verify microphone
+   indicator turns on and one permission prompt covers all three modes.
+2. Switch push-to-talk/conversation/always-on and confirm no second
+   `getUserMedia` prompt; exercise hold-to-talk and cancel.
+3. Set a wake phrase, wait for non-matching speech (no transcript/turn/upload
+   in local detector + server mode), then say the phrase and a follow-up turn;
+   verify quiet period returns to waiting and stops spoken output.
+4. Mute and confirm the microphone track stops and the indicator shows muted;
+   unmute and verify listening returns.
+5. Compare measurement counters against the manual device runbook.
 
 Manual checklist:
 

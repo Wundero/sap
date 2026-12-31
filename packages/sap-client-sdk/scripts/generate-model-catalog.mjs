@@ -15,6 +15,7 @@ const outputPath = resolve(scriptRoot, "src/model-catalog.generated.ts");
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const SAFE_NAME = /^[A-Za-z0-9._+-]{1,128}$/;
+const SAFE_LICENSE = new Set(["Apache-2.0", "MIT"]);
 const FORBIDDEN_HOSTS = ["raw.githubusercontent.com", "cdn.jsdelivr.net"];
 const HUGGING_FACE_COMMIT = /^\/[^/]+\/[^/]+\/resolve\/([0-9a-f]{40})\//;
 
@@ -34,6 +35,19 @@ function safeName(value, label) {
     fail(`${label} must be a single safe file name, got ${JSON.stringify(value)}`);
   }
   return value;
+}
+
+function safeAssetName(value, label) {
+  const raw = nonEmptyString(value, label);
+  if (raw.startsWith("/") || raw.includes("\\")) {
+    fail(`${label} must be a relative asset path, got ${JSON.stringify(raw)}`);
+  }
+  for (const segment of raw.split("/")) {
+    if (!SAFE_NAME.test(segment) || segment === "." || segment === "..") {
+      fail(`${label} must use safe path segments, got ${JSON.stringify(raw)}`);
+    }
+  }
+  return raw;
 }
 
 function digest(value, label) {
@@ -74,13 +88,21 @@ function pinnedUrl(value, label) {
   return raw;
 }
 
-function readLicenseFields(source, label) {
+function readLicenseFields(source, label, fallback = {}) {
   const fields = {};
   if (source.license !== undefined) {
     fields.license = nonEmptyString(source.license, `${label}.license`);
   }
   if (source.attribution !== undefined) {
     fields.attribution = nonEmptyString(source.attribution, `${label}.attribution`);
+  }
+  if (source.license_url !== undefined) {
+    fields.licenseUrl = nonEmptyString(source.license_url, `${label}.license_url`);
+  }
+  if (source.source !== undefined) {
+    fields.source = nonEmptyString(source.source, `${label}.source`);
+  } else if (fallback.source !== undefined) {
+    fields.source = fallback.source;
   }
   return fields;
 }
@@ -93,17 +115,22 @@ function onDeviceModels(config) {
     const id = safeName(model?.id, `${label}.id`);
     if (seen.has(id)) fail(`duplicate model id '${id}'`);
     seen.add(id);
+    const license = nonEmptyString(model.license, `${label}.license`);
+    const attribution = nonEmptyString(model.attribution, `${label}.attribution`);
+    const modelSource =
+      model.source === undefined ? undefined : nonEmptyString(model.source, `${label}.source`);
+    const fallback = modelSource === undefined ? {} : { source: modelSource };
     const files = Array.isArray(model.files) ? model.files : [];
     if (files.length === 0) fail(`${label} (${id}) has no files`);
     const seenFiles = new Set();
     const parsedFiles = files.map((file, fileIndex) => {
       const fileLabel = `${label}.files[${fileIndex}]`;
-      const name = safeName(file?.name, `${fileLabel}.name`);
+      const name = safeAssetName(file?.name, `${fileLabel}.name`);
       if (seenFiles.has(name)) fail(`${id} repeats file '${name}'`);
       seenFiles.add(name);
       const url = pinnedUrl(file.url, `${fileLabel}.url`);
       const basename = new URL(url).pathname.split("/").pop();
-      if (basename !== name) {
+      if (basename !== name.split("/").pop()) {
         fail(`${fileLabel}.url must end with the pinned file name '${name}'`);
       }
       return {
@@ -115,11 +142,15 @@ function onDeviceModels(config) {
           file.media_type ?? "application/octet-stream",
           `${fileLabel}.media_type`,
         ),
-        ...readLicenseFields(file, fileLabel),
+        ...(file.role === undefined
+          ? {}
+          : { role: nonEmptyString(file.role, `${fileLabel}.role`) }),
+        ...(file.language === undefined
+          ? {}
+          : { language: nonEmptyString(file.language, `${fileLabel}.language`) }),
+        ...readLicenseFields(file, fileLabel, fallback),
       };
     });
-    const license = nonEmptyString(model.license, `${label}.license`);
-    const attribution = nonEmptyString(model.attribution, `${label}.attribution`);
     let voices;
     if (model.voices !== undefined) {
       if (!Array.isArray(model.voices) || model.voices.length === 0) {
@@ -131,7 +162,8 @@ function onDeviceModels(config) {
         const voiceId = nonEmptyString(voice?.id, `${voiceLabel}.id`);
         if (seenVoices.has(voiceId)) fail(`${id} repeats voice '${voiceId}'`);
         seenVoices.add(voiceId);
-        const file = voice.file === undefined ? undefined : safeName(voice.file, `${voiceLabel}.file`);
+        const file =
+          voice.file === undefined ? undefined : safeAssetName(voice.file, `${voiceLabel}.file`);
         if (file !== undefined && !seenFiles.has(file)) {
           fail(`${voiceLabel}.file '${file}' is not one of ${id}'s files`);
         }
@@ -145,6 +177,11 @@ function onDeviceModels(config) {
           ...(typeof voice.license_url === "string"
             ? { licenseUrl: nonEmptyString(voice.license_url, `${voiceLabel}.license_url`) }
             : {}),
+          ...(typeof voice.source === "string"
+            ? { source: nonEmptyString(voice.source, `${voiceLabel}.source`) }
+            : modelSource === undefined
+              ? {}
+              : { source: modelSource }),
           ...(typeof voice.provisional === "boolean"
             ? { provisional: voice.provisional }
             : {}),
@@ -171,6 +208,7 @@ function onDeviceModels(config) {
       ...(typeof model.license_url === "string"
         ? { licenseUrl: nonEmptyString(model.license_url, `${label}.license_url`) }
         : {}),
+      ...(modelSource === undefined ? {} : { source: modelSource }),
       ...(typeof model.provisional === "boolean" ? { provisional: model.provisional } : {}),
       ...(defaultVoice === undefined ? {} : { defaultVoice }),
       ...(voices === undefined ? {} : { voices }),
@@ -277,6 +315,29 @@ for (const model of onDeviceModels(tts)) {
   if (model.defaultVoice !== undefined) {
     const voice = model.voices.find((entry) => entry.id === model.defaultVoice);
     if (voice === undefined) fail(`TTS model '${model.id}' has no default voice`);
+  }
+  if (model.source === undefined) fail(`TTS model '${model.id}' must record a source`);
+  for (const voice of model.voices) {
+    if (!voice.license || !voice.attribution || !voice.source) {
+      fail(`TTS voice '${model.id}/${voice.id}' must record license, attribution, and source`);
+    }
+    if (model.id === "moonshine" && !SAFE_LICENSE.has(voice.license)) {
+      fail(`Moonshine voice '${voice.id}' must use an Apache-2.0 or MIT license`);
+    }
+  }
+  for (const file of model.files) {
+    const fileLicense = file.license ?? model.license;
+    const fileAttribution = file.attribution ?? model.attribution;
+    const fileSource = file.source ?? model.source;
+    if (!fileLicense || !fileAttribution || !fileSource) {
+      fail(`TTS asset '${model.id}/${file.name}' must record license, attribution, and source`);
+    }
+    if (model.id === "moonshine" && !SAFE_LICENSE.has(fileLicense)) {
+      fail(`Moonshine asset '${file.name}' must use an Apache-2.0 or MIT license`);
+    }
+    if (file.role === "pronunciation" && file.language === undefined) {
+      fail(`TTS pronunciation asset '${model.id}/${file.name}' must declare a language`);
+    }
   }
 }
 const models = [...onDeviceModels(onDevice), ...onDeviceModels(tts), tinyAsrModel(tinyasr)];

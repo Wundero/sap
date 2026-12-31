@@ -40,7 +40,8 @@ chunks. This avoids a database query per chunk while remaining multi-host correc
 auth/header/401-refresh behavior, sentence requests, WAV-to-PCM decoding, and
 `POST /v1/tts/stream/{request_id}/cancel` on abort. It also exposes a last-resort browser
 `speechSynthesis` adapter with an explicit network/privacy caveat, plus local on-device
-engines under `/local`. See [local-tts.md](local-tts.md).
+engines under `/local` (Phonon 31M English and the Moonshine/Kokoro French, Spanish,
+Italian, and Brazilian Portuguese model). See [local-tts.md](local-tts.md).
 
 ## Current limits
 

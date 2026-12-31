@@ -2,7 +2,7 @@
 
 Status: **built-in loaders pinned and implemented; direct public-host downloads are catalog-driven; real inference is tested in Chromium and measured across Chromium, Firefox, and WebKit, including a CPU-throttled older-phone proxy. Physical mobile hardware is still unmeasured.**
 
-The SDK has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, direct public-host and server-proxied model assets, and three built-in transcription runtime adapters pinned to published browser packages. On-device speech synthesis adds a fourth pinned runtime (`phonon-tts@0.10.2`). The shipped manifests are `config/on-device-models.json`, `config/tinyasr-models.json`, and `config/tts-models.json` (speech synthesis; see [local-tts.md](local-tts.md)).
+The SDK has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, direct public-host and server-proxied model assets, and three built-in transcription runtime adapters pinned to published browser packages. On-device speech synthesis adds two pinned runtimes (`phonon-tts@0.10.2` and `@moonshine-ai/moonshine-wasm@0.1.6`, the latter also used for transcription). The shipped manifests are `config/on-device-models.json`, `config/tinyasr-models.json`, and `config/tts-models.json` (speech synthesis; see [local-tts.md](local-tts.md)).
 
 ## Pinned packages and runtime APIs
 
@@ -20,6 +20,13 @@ The SDK has capture-to-draft wiring, committed-range gating, automatic server fa
   - Version `0.1.6` publishes streaming assets only for English (`tiny-streaming-en`, `small-streaming-en`), so Spanish now falls through to Cactus Whistle. Confirmed via the package's own `sttDependencies` C ABI helper.
   - The default WASM build uses SIMD + multithreading and needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` for `SharedArrayBuffer`. A single-threaded build requires rebuilding the package with `-DMOONSHINE_WASM_SINGLE_THREAD=ON`.
 
+- **Moonshine/Kokoro TTS** (`loadMoonshineSynthesizer`, `@moonshine-ai/moonshine-wasm@0.1.6`)
+  - Uses `new TextToSpeech().language(code).voice(id).assets(map)` with the canonical asset keys from the runtime's `ttsDependencies` manifest (`kokoro/prosody.model.ort`, `kokoro/prosody.weights.ort`, `kokoro/decoder.model.ort`, `kokoro/decoder.weights.ort`, `kokoro/config.json`, language pronunciation files, and `kokoro/voices/<voice>.kokorovoice`).
+  - Supplying `assets(Map)` bypasses the runtime's CDN downloader entirely; bytes come from the #187 verified resolver cache and are filtered to the selected language/voice.
+  - `load()` starts the runtime (its module worker in browsers); `synthesize()` per cleaned sentence returns PCM chunks and `close()` disposes the handle (and worker).
+  - The runtime's `load()` creates a browser worker host; when present the SDK calls that pinned host's `synthesize()` off the main thread, falling back to main-thread `synthesize()` where no worker host exists (Node). `close()` terminates the worker. Synthetic sentences still stream before the full reply arrives, with cancellation between files/sentences.
+  - Only audited Apache-2.0/MIT languages and pronunciation assets for French, Spanish, Italian, and Brazilian Portuguese are pinned; see [local-tts.md](local-tts.md).
+
 - **Parakeet** (`loadParakeetModel`, `parakeet.js@1.4.4`)
   - Uses `fromUrls({ encoderUrl, decoderUrl, tokenizerUrl, preprocessorBackend: "js", backend })`.
   - Pins the `efederici/parakeet-tdt-0.6b-v3-onnx-int4@9828da0021d81df726b3d5ddb2d6d04354942749` hybrid artifacts: `encoder-model.int4.onnx`, `decoder_joint-model.int8.onnx`, and `vocab.txt`.
@@ -30,7 +37,7 @@ The SDK has capture-to-draft wiring, committed-range gating, automatic server fa
 
 ## Pinned model manifests
 
-`config/on-device-models.json` is a ready-to-use `SAP_MODEL_MANIFEST` containing Cactus Whistle, Moonshine Tiny/Small Streaming, and Parakeet v3. Every file uses an immutable pinned URL, declared byte size, and SHA-256 digest; every model declares `license`, `attribution`, and a pinned `version`. `config/tts-models.json` uses the same file pinning plus per-model speech `voices`, `default_voice`, `provisional`, and voice `license`/`attribution` metadata; the SDK catalog generator merges it into `MODEL_CATALOG` (not the server ASR manifest).
+`config/on-device-models.json` is a ready-to-use `SAP_MODEL_MANIFEST` containing Cactus Whistle, Moonshine Tiny/Small Streaming, and Parakeet v3. Every file uses an immutable pinned URL, declared byte size, and SHA-256 digest; every model declares `license`, `attribution`, and a pinned `version`. `config/tts-models.json` uses the same file pinning plus per-model speech `voices`, `default_voice`, `provisional`, `source`, and per-asset `role`/`language`/`license`/`attribution`/`source` metadata; the SDK catalog generator merges it into `MODEL_CATALOG` (not the server ASR manifest) and fails if any TTS licence/attribution/source is missing or a Moonshine asset is not Apache-2.0/MIT.
 
 Manifest schema:
 

@@ -131,6 +131,7 @@ export class FallbackPath {
 
   /** Deliver one chunk; retries happen in the background after first send. */
   public sendChunk(frame: ArrayBuffer): Promise<void> {
+    if (this.closed) return Promise.resolve();
     const key = frameInFlightKey(frame);
     if (this.inFlight.has(key)) return Promise.resolve();
     this.inFlight.set(key, frame);
@@ -161,8 +162,10 @@ export class FallbackPath {
   }
 
   private async attempt(frame: ArrayBuffer, key: number): Promise<void> {
+    if (this.closed) return;
     try {
       const headers = new Headers(this.getHeaders ? await this.getHeaders() : undefined);
+      if (this.closed) return;
       if (this.accessToken.length > 0) {
         headers.set("Authorization", `Bearer ${this.accessToken}`);
       }

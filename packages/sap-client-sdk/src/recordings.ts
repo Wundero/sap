@@ -505,6 +505,9 @@ export class RecordingUploader {
   private lastSequence = -1;
   private readonly controls = new Map<string, Record<string, unknown>>();
   private controlTimer: ReturnType<typeof setTimeout> | null = null;
+  private aborted = false;
+  private storageReleased = false;
+  private readonly abortHandler: () => void;
 
   public constructor(
     private readonly client: RecordingsClient,
@@ -514,6 +517,21 @@ export class RecordingUploader {
     this.chunkSize = Math.max(1024, options.chunkSizeBytes ?? 256 * 1024);
     this.storage = options.storage ?? createStorage();
     this.bytes = options.bytes ?? null;
+    this.abortHandler = () => {
+      this.aborted = true;
+      this.clearControlTimer();
+      this.controls.clear();
+      if (this.manager !== null) {
+        this.manager.abort();
+        this.manager = null;
+      }
+      void this.releaseStorage();
+    };
+    if (options.signal?.aborted === true) {
+      this.aborted = true;
+    } else {
+      options.signal?.addEventListener("abort", this.abortHandler, { once: true });
+    }
   }
 
   public getState(): RecordingUploadState {
@@ -526,24 +544,32 @@ export class RecordingUploader {
   }
 
   public async start(): Promise<void> {
+    this.throwIfAborted();
     const bytes = this.bytes ?? (await readSource(this.options.source));
     this.bytes = bytes;
+    this.throwIfAborted();
     const checksum = this.options.checksumSha256 ?? hex(await sha256(bytes));
+    this.throwIfAborted();
     this.update({ status: "uploading", totalBytes: bytes.byteLength, checksumSha256: checksum });
     await this.storage.init(this.recordingId);
+    this.throwIfAborted();
     const persisted = await this.storage.getState();
+    this.throwIfAborted();
     const totalChunks = Math.ceil(bytes.byteLength / this.chunkSize);
     const present = new Set<number>(persisted.pendingChunks.map((chunk) => chunk.seq));
     for (let seq = 0; seq <= persisted.highestAckedSequence; seq++) present.add(seq);
     for (let sequence = 0; sequence < totalChunks; sequence++) {
+      this.throwIfAborted();
       if (present.has(sequence)) continue;
       const offset = sequence * this.chunkSize;
       const payload = bytes.slice(offset, Math.min(offset + this.chunkSize, bytes.byteLength));
       const frame = encodeFrame(sequence, payload.buffer.slice(0), FRAME_AUDIO, 0);
       await this.storage.appendChunk(frame, frameKey(0, sequence));
+      this.throwIfAborted();
     }
     this.lastSequence = Math.max(persisted.highestAckedSequence, totalChunks - 1);
     const token = (await this.client.sdkTransport.config.credentials?.getAccessToken?.()) ?? "";
+    this.throwIfAborted();
     const config: DeliveryConfig = {
       sessionId: this.recordingId,
       accessToken: token,
@@ -562,28 +588,37 @@ export class RecordingUploader {
             return (await credentials.getAccessToken?.()) ?? "";
           }
         : undefined,
-      onAck: () => void this.refreshProgress(),
+      onAck: () => {
+        if (!this.aborted && !this.storageReleased) {
+          void this.refreshProgress().catch(() => undefined);
+        }
+      },
       onPathChanged: (path) => this.update({ path }),
       onError: (error) => this.update({ error: error.message }),
     };
-    this.manager = new DeliveryManager(config);
-    await this.manager.start();
+    const manager = new DeliveryManager(config);
+    this.manager = manager;
+    this.throwIfAborted();
+    await manager.start();
+    this.throwIfAborted();
     this.flushControls();
     await this.waitUntilAcknowledged();
   }
 
   public async finalize(): Promise<void> {
+    this.throwIfAborted();
     this.update({ status: "finalizing" });
     try {
       await this.client.finalize(this.recordingId, {
         checksumSha256: this.state.checksumSha256 ?? this.options.checksumSha256,
       });
+      this.throwIfAborted();
       await this.manager?.stop();
       this.manager = null;
       this.clearControlTimer();
       this.controls.clear();
-      await this.storage.deleteSession();
-      this.storage.dispose?.();
+      this.removeAbortListener();
+      await this.releaseStorage();
       this.update({ status: "done", pendingChunks: 0 });
     } catch (error) {
       this.update({
@@ -637,22 +672,61 @@ export class RecordingUploader {
   }
 
   public dispose(): void {
+    this.aborted = true;
+    this.removeAbortListener();
     this.clearControlTimer();
     this.controls.clear();
     if (this.manager !== null) {
-      void this.manager.stop();
+      this.manager.abort();
       this.manager = null;
     }
+    void this.releaseStorage();
+  }
+
+  private throwIfAborted(): void {
+    if (this.aborted || this.options.signal?.aborted === true) {
+      this.aborted = true;
+      this.removeAbortListener();
+      this.clearControlTimer();
+      this.controls.clear();
+      if (this.manager !== null) {
+        this.manager.abort();
+        this.manager = null;
+      }
+      void this.releaseStorage();
+      throw new DOMException("upload aborted", "AbortError");
+    }
+  }
+
+  private removeAbortListener(): void {
+    this.options.signal?.removeEventListener("abort", this.abortHandler);
+  }
+
+  private async releaseStorage(): Promise<void> {
+    if (this.storageReleased) return;
+    this.storageReleased = true;
+    try {
+      await this.storage.deleteSession();
+    } catch {
+      // Best-effort local cleanup after abort/dispose.
+    }
+    this.storage.dispose?.();
   }
 
   private async waitUntilAcknowledged(): Promise<void> {
     for (;;) {
-      if (this.options.signal?.aborted) {
-        throw new DOMException("upload aborted", "AbortError");
+      this.throwIfAborted();
+      let state;
+      try {
+        state = await this.storage.getState();
+      } catch (error) {
+        this.throwIfAborted();
+        throw error;
       }
-      const state = await this.storage.getState();
+      this.throwIfAborted();
       const highest = highestAckedForChannel(state, 0);
       await this.refreshProgress();
+      this.throwIfAborted();
       if (state.pendingChunks.length === 0 && highest >= this.lastSequence) return;
       await new Promise((resolve) => setTimeout(resolve, 30));
     }

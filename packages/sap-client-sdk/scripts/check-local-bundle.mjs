@@ -34,6 +34,9 @@ const forbiddenModules = new Set([
   "primary-path.ts",
   "fallback-path.ts",
   "pcm-capture.ts",
+  "voice.ts",
+  "voice-core.ts",
+  "voice-server.ts",
 ]);
 
 function localImports(file) {
@@ -135,6 +138,7 @@ function checkBundle() {
       "LocalModelRegistry",
       "loadTinyAsrModel",
       "MODEL_CATALOG",
+      "createLocalVoiceTranscriber",
     ];
     for (const name of expectedExports) {
       if (!text.includes(name)) {

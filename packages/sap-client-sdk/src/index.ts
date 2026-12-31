@@ -42,6 +42,34 @@ export type { AsyncJob, Speaker } from "./clients";
 export type { ClientConfig, CredentialProvider } from "./transport";
 export { RecordingsClient, RecordingObserver, RecordingUploader } from "./recordings";
 export { LiveRecordingController } from "./live";
+export { createVoiceSession } from "./voice";
+export { createLocalVoiceTranscriber } from "./voice-local";
+export { createServerVoiceTranscriber } from "./voice-server";
+export { VoiceSessionError } from "./voice-types";
+export type { VoiceSession } from "./voice";
+export type { ServerVoiceTranscriberOptions } from "./voice-server";
+export type {
+  PushToTalkActivation,
+  VoiceErrorCode,
+  VoiceMediaDevices,
+  VoiceMode,
+  VoicePcmCapture,
+  VoicePcmFrame,
+  VoiceScheduler,
+  VoiceSessionEventMap,
+  VoiceSessionOptions,
+  VoiceSessionState,
+  VoiceState,
+  VoiceStateChangeEvent,
+  VoiceTranscriber,
+  VoiceTranscriberAudio,
+  VoiceTranscribeOptions,
+  VoiceTranscriptEvent,
+  VoiceTranscriptUpdate,
+  VoiceTranscriptionResult,
+  VoiceTurnEvent,
+  VoiceVisibility,
+} from "./voice-types";
 export { applyCorrection, isTranscript, isCorrectionEvent } from "./transcript";
 export type {
   CorrectionEvent,

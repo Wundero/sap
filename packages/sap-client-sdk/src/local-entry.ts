@@ -61,6 +61,8 @@ export {
   createLocalTranscriber,
   prefetchModels,
 } from "./local-transcriber";
+export { createLocalVoiceTranscriber } from "./voice-local";
+export type { VoiceTranscriber } from "./voice-types";
 export type {
   LocalModelAssetOptions,
   LocalModelSelection,

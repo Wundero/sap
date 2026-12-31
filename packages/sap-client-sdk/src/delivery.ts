@@ -107,6 +107,7 @@ export class DeliveryManager {
   private highestAckedSequence = -1;
   private started = false;
   private stopped = false;
+  private aborted = false;
   private flushInFlight = false;
   private flushRequested = false;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -121,10 +122,12 @@ export class DeliveryManager {
 
   /** Initialize the store, connect the primary path, and start the flush loop. */
   public async start(): Promise<void> {
-    if (this.started) return;
+    if (this.started || this.aborted || this.stopped) return;
     const store = this.config.opfsStore;
     await store.init(this.config.sessionId);
+    if (this.aborted) return;
     const state = await store.getState();
+    if (this.aborted) return;
     this.highestAckedSequence = state.highestAckedSequence;
     this.pendingCount = state.pendingChunks.length;
 
@@ -158,14 +161,20 @@ export class DeliveryManager {
 
     this.activePath = "primary";
     await store.updateState({ deliveryPath: "primary" });
+    if (this.aborted) return;
     this.started = true;
     await this.primary.connect();
+    if (this.aborted) {
+      this.primary?.disconnect();
+      this.fallback?.close();
+      return;
+    }
     this.requestFlush();
   }
 
   /** Flush remaining chunks (with a deadline), then disconnect the active path. */
   public async stop(): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.aborted) return;
     this.stopped = true;
     this.clearFlushTimer();
     this.clearRecoveryTimer();
@@ -174,6 +183,17 @@ export class DeliveryManager {
     await this.waitForDrain();
     if (this.primary !== null) this.primary.disconnect();
     if (this.fallback !== null) this.fallback.close();
+  }
+
+  /** Disconnect immediately without flushing pending chunks or waiting to drain. */
+  public abort(): void {
+    if (this.aborted) return;
+    this.aborted = true;
+    this.stopped = true;
+    this.clearFlushTimer();
+    this.clearRecoveryTimer();
+    this.primary?.disconnect();
+    this.fallback?.close();
   }
 
   /** Signal that a new chunk has been appended to the store (wakes the flush loop). */
@@ -208,6 +228,7 @@ export class DeliveryManager {
   }
 
   private handleAck(watermark: number, channel = 0): void {
+    if (this.aborted) return;
     this.consecutiveFailures = 0;
     void this.applyAck(watermark, channel);
   }
@@ -320,6 +341,7 @@ export class DeliveryManager {
   }
 
   private requestFlush(): void {
+    if (this.aborted) return;
     if (this.flushInFlight) {
       this.flushRequested = true;
       return;
@@ -328,7 +350,7 @@ export class DeliveryManager {
   }
 
   private async flushLoop(): Promise<void> {
-    if (!this.started) return;
+    if (!this.started || this.aborted) return;
     if (this.flushInFlight) {
       this.flushRequested = true;
       return;
@@ -336,21 +358,29 @@ export class DeliveryManager {
     this.flushInFlight = true;
     try {
       const unacked = await this.config.opfsStore.getUnackedChunks();
+      if (this.aborted) return;
       this.pendingCount = unacked.length;
       if (unacked.length > 0) {
         const primary = this.primary;
         const fallback = this.fallback;
         if (primary !== null && fallback !== null) {
           if (this.activePath === "primary") {
-            for (const frame of unacked) primary.sendChunk(frame);
+            for (const frame of unacked) {
+              if (this.aborted) break;
+              primary.sendChunk(frame);
+            }
           } else {
-            for (const frame of unacked) void fallback.sendChunk(frame);
+            for (const frame of unacked) {
+              if (this.aborted) break;
+              void fallback.sendChunk(frame);
+            }
           }
         }
       }
     } finally {
       this.flushInFlight = false;
     }
+    if (this.aborted) return;
     if (this.flushRequested) {
       this.flushRequested = false;
       void this.flushLoop();
@@ -362,9 +392,10 @@ export class DeliveryManager {
   private async waitForDrain(): Promise<void> {
     const deadline = Date.now() + this.stopFlushDeadlineMs;
     for (;;) {
+      if (this.aborted) return;
       const unacked = await this.config.opfsStore.getUnackedChunks();
       this.pendingCount = unacked.length;
-      if (unacked.length === 0 || Date.now() >= deadline) return;
+      if (this.aborted || unacked.length === 0 || Date.now() >= deadline) return;
       await realDelay(STOP_POLL_INTERVAL_MS);
     }
   }

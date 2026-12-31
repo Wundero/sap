@@ -107,6 +107,7 @@ export class PrimaryPath {
   private generation = 0;
   private retryAfterAttempt = false;
   private connectAttempt: Promise<boolean> | null = null;
+  private cancelConnect: (() => void) | null = null;
   private flushing = false;
   private flushRequested = false;
 
@@ -221,6 +222,9 @@ export class PrimaryPath {
     this.autoReconnect = false;
     this.cancelReconnect();
     this.queue.clear();
+    const cancel = this.cancelConnect;
+    this.cancelConnect = null;
+    cancel?.();
     this.closeSocket();
   }
 
@@ -283,7 +287,7 @@ export class PrimaryPath {
   private async openOnce(): Promise<boolean> {
     this.closeSocket();
     const ticket = await this.fetchTicket();
-    if (ticket === null) return false;
+    if (ticket === null || this.stopped) return false;
     let ws: WebSocket;
     try {
       const url = this.buildUrl(ticket);
@@ -299,9 +303,11 @@ export class PrimaryPath {
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
+      let cancel: (() => void) | null = null;
       const settle = (opened: boolean, timedOut = false): void => {
         if (settled) return;
         settled = true;
+        if (this.cancelConnect === cancel) this.cancelConnect = null;
         if (timer !== null) clearTimeout(timer);
         if (timedOut) {
           if (this.ws === ws) this.ws = null;
@@ -325,6 +331,8 @@ export class PrimaryPath {
         }
         resolve(opened);
       };
+      cancel = () => settle(false);
+      this.cancelConnect = cancel;
 
       timer = setTimeout(() => settle(false, true), this.connectTimeoutMs);
       ws.onopen = () => {

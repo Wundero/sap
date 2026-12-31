@@ -45,14 +45,23 @@ an in-memory recordings mock server:
 - local provider committed-audio gating and same-origin model proxy assets.
 
 Legacy capture/delivery specs (`capture.spec.ts`, `delivery.spec.ts`),
-`opfs.spec.ts`, and the live controller suite (`live.spec.ts`, which needs
-`MediaRecorder` plus host audio) run on Chromium only. The live controller
+`opfs.spec.ts`, the live controller suite (`live.spec.ts`, which needs
+`MediaRecorder` plus host audio), and the voice push-to-talk suite
+(`voice.spec.ts`, which exercises real browser PCM capture with a fake
+`AudioContext` oscillator stream) run on Chromium only. The live controller
 tests cover PCM capture, committed local draft submission, lag/error fallback,
-finalization, and successful local cleanup. Chromium headless has no real microphone,
-so the harness captures audio through a fake `AudioContext` oscillator stream.
-WebKit headless lacks `MediaRecorder`, and Safari's `navigator.storage.persist`
-is not exposed in the same way in headless CI, so those legacy specs are not
-meaningful there.
+finalization, and successful local cleanup. The voice suite covers microphone
+constraints, local-adapter partials/full pass, and the sap-server adapter
+upload/finalize/transcript/delete flow against the mock server. Chromium
+headless has no real microphone, so the harness captures audio through a fake
+`AudioContext` oscillator stream. WebKit headless lacks `MediaRecorder`, and
+Safari's `navigator.storage.persist` is not exposed in the same way in headless
+CI, so those legacy specs are not meaningful there.
+
+Background tabs are suspended by browsers (especially on phones); see
+`docs/voice-session.md` for the client voice-session microphone and
+page-suspension behavior. Reliable background listening needs a desktop or
+native app rather than a browser tab.
 
 ```bash
 cd packages/sap-client-sdk

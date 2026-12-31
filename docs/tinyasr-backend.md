@@ -12,9 +12,17 @@ The server's native factory dispatches on the manifest's `architecture`
 - That commit and its models are **Apache-2.0**. The crates.io `tinyasr` 0.1.0 release is
   GPL-3.0-or-later and must never be used.
 - Model catalog: `config/tinyasr-models.json` pins the 38 upstream packs, shared
-  `silero_vad.onnx` / `tinypar.tpar`, download URLs, gzip and runtime SHA-256 checksums,
-  sizes, language/script codes, and attribution. It records YODAS v3 (CC BY 3.0),
-  Silero VAD (MIT), and the Uzbek model collaboration with kotib.ai.
+  `silero_vad.onnx` / `tinypar.tpar` / `tinylid.bin`, download URLs on Hugging Face
+  `TelegramMessenger/TinyASR` at commit `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`,
+  gzip and runtime SHA-256 checksums, sizes, language/script codes, and attribution.
+  It records YODAS v3 (CC BY 3.0), Silero VAD (MIT), and the Uzbek model collaboration
+  with kotib.ai. The Hugging Face gzip bytes differ from GitHub's for 16 of the older
+  archives (identical uncompressed runtime bytes/hashes); the catalog stores the verified
+  HF compressed SHA-256/sizes and both runtime SHA-256/sizes. No model URL uses
+  `main`, `raw.githubusercontent.com`, or jsDelivr.
+- The client SDK generates its browser catalog from this JSON file (and
+  `config/on-device-models.json`) and unpacks gzip assets with `DecompressionStream`,
+  verifying the compressed download first and the unpacked runtime second.
 - The runtime images copy `config/tinyasr-models.json` to `/usr/share/doc/sap/` with
   the project licence texts and `THIRD_PARTY_NOTICES.md`; the catalog is included in the
   generated Rust crate notices and `cargo deny check licenses`.

@@ -16,6 +16,12 @@ pub struct ModelSource {
     pub repository: String,
     /// Pinned upstream commit containing the Apache-2.0 source and model files.
     pub commit: String,
+    /// Pinned Hugging Face repository hosting the model files.
+    #[serde(default)]
+    pub model_repository: String,
+    /// Pinned Hugging Face commit containing the Apache-2.0 model files.
+    #[serde(default)]
+    pub model_commit: String,
     /// SPDX licence identifier for the source and model packs.
     pub license: String,
     /// URL of the upstream licence text.
@@ -42,6 +48,12 @@ pub struct SharedArtifact {
     pub runtime_sha256: String,
     /// Byte size of the uncompressed runtime file.
     pub runtime_size_bytes: u64,
+    /// SPDX licence override for a shared component (for example MIT Silero VAD).
+    #[serde(default)]
+    pub license: Option<String>,
+    /// Attribution override for a shared component.
+    #[serde(default)]
+    pub attribution: Option<String>,
 }
 
 /// One language pack with its pinned files, checksums, and language/script codes.
@@ -66,6 +78,12 @@ pub struct PackArtifact {
     pub runtime_sha256: String,
     /// Byte size of the uncompressed runtime model file.
     pub runtime_size_bytes: u64,
+    /// SPDX licence override for this asset when it differs from the source.
+    #[serde(default)]
+    pub license: Option<String>,
+    /// Attribution override for this asset.
+    #[serde(default)]
+    pub attribution: Option<String>,
 }
 
 /// Pinned catalog of available tinyasr packs.
@@ -136,6 +154,12 @@ impl PackCatalog {
             || self.source.attribution.trim().is_empty()
         {
             return Err("tinyasr catalog source metadata is incomplete".into());
+        }
+        if self.source.model_repository.trim().is_empty() || !is_commit(&self.source.model_commit) {
+            return Err(
+                "tinyasr catalog model_repository/model_commit must pin a full upstream commit"
+                    .into(),
+            );
         }
         if !self
             .shared
@@ -312,6 +336,11 @@ mod tests {
         assert_eq!(catalog.packs.len(), 38);
         assert_eq!(catalog.source.license, "Apache-2.0");
         assert!(catalog.source.commit.starts_with("ded454f"));
+        assert_eq!(
+            catalog.source.model_repository,
+            "https://huggingface.co/TelegramMessenger/TinyASR"
+        );
+        assert!(catalog.source.model_commit.starts_with("0b8ad96"));
         assert!(catalog.source.attribution.contains("YODAS v3"));
         assert!(catalog.source.attribution.contains("CC BY 3.0"));
         assert!(catalog.source.attribution.contains("kotib.ai"));
@@ -321,6 +350,11 @@ mod tests {
                 .iter()
                 .any(|file| file.name == "silero_vad.onnx")
         );
+        assert!(catalog.shared.iter().any(|file| file.name == "tinylid.bin"));
+        assert!(catalog.packs.iter().all(|pack| {
+            pack.url
+                .starts_with("https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96")
+        }));
         let serbian = catalog.pack("bg-sr-hr-bs-sl-mk").unwrap();
         assert!(serbian.languages.iter().any(|code| code == "sr"));
         assert!(serbian.languages.iter().any(|code| code == "sr-Latn"));

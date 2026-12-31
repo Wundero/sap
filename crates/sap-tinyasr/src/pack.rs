@@ -348,6 +348,8 @@ pub(crate) fn fixture_catalog(vad: &[u8], packs: &[(&str, &str, &[u8])]) -> Pack
         source: ModelSource {
             repository: "https://example.test/tinyasr".into(),
             commit: "a".repeat(40),
+            model_repository: "https://example.test/models".into(),
+            model_commit: "a".repeat(40),
             license: "Apache-2.0".into(),
             license_url: "https://example.test/LICENSE".into(),
             attribution: "Apache-2.0 test".into(),
@@ -361,6 +363,8 @@ pub(crate) fn fixture_catalog(vad: &[u8], packs: &[(&str, &str, &[u8])]) -> Pack
             size_bytes: 1,
             runtime_sha256: sha(vad),
             runtime_size_bytes: vad.len() as u64,
+            license: None,
+            attribution: None,
         }],
         packs: packs
             .iter()
@@ -374,6 +378,8 @@ pub(crate) fn fixture_catalog(vad: &[u8], packs: &[(&str, &str, &[u8])]) -> Pack
                 size_bytes: 1,
                 runtime_sha256: sha(bytes),
                 runtime_size_bytes: bytes.len() as u64,
+                license: None,
+                attribution: None,
             })
             .collect(),
     }

@@ -18,6 +18,7 @@ import {
   type PhononRuntime,
   type PhononTtsHandle,
 } from "../src/phonon";
+import { MOONSHINE_MODEL_ID } from "../src/moonshine";
 import {
   SpeechRegistry,
   builtInSpeechEngines,
@@ -256,7 +257,10 @@ test("TTS catalog is generated from config with pinned files and per-voice licen
 
 test("registry selects by language, lets explicit models win, and fails fast", () => {
   const registry = new SpeechRegistry();
-  expect(builtInSpeechEngines().map((engine) => engine.id)).toEqual([PHONON_MODEL_ID]);
+  expect(builtInSpeechEngines().map((engine) => engine.id)).toEqual([
+    PHONON_MODEL_ID,
+    MOONSHINE_MODEL_ID,
+  ]);
   expect(registry.select({ language: "en" })).toMatchObject({
     model: { id: PHONON_MODEL_ID, license: "Apache-2.0", provisional: true },
     language: "en",
@@ -264,9 +268,25 @@ test("registry selects by language, lets explicit models win, and fails fast", (
     nonCommercial: false,
   });
   expect(registry.select({ language: "en-US" }).model.id).toBe(PHONON_MODEL_ID);
-  expect(() => registry.select({ language: "fr" })).toThrow(SpeechSynthesisError);
-  expect(() => registry.select({ language: "fr" })).toThrow("no commercial speech engine supports");
+  for (const [language, voice] of [
+    ["fr", "kokoro_ff_siwis"],
+    ["es", "kokoro_ef_dora"],
+    ["it", "kokoro_if_sara"],
+    ["pt", "kokoro_pf_dora"],
+  ] as const) {
+    expect(registry.select({ language })).toMatchObject({
+      model: { id: MOONSHINE_MODEL_ID, provisional: true },
+      language,
+      voice: { id: voice, provisional: true },
+      nonCommercial: false,
+    });
+  }
+  expect(() => registry.select({ language: "ja" })).toThrow(SpeechSynthesisError);
+  expect(() => registry.select({ language: "ja" })).toThrow("no commercial speech engine supports");
   expect(() => registry.select({ model: PHONON_MODEL_ID, language: "fr" })).toThrow(
+    "does not support language",
+  );
+  expect(() => registry.select({ model: MOONSHINE_MODEL_ID, language: "en" })).toThrow(
     "does not support language",
   );
   expect(() => registry.select({ model: "missing" })).toThrow("unknown speech model");
@@ -730,6 +750,7 @@ test("/local export stays free of server code and adapters", async () => {
   const bundle = await result.outputs[0]!.text();
   expect(bundle).toContain("SpeechRegistry");
   expect(bundle).toContain("loadPhononSynthesizer");
+  expect(bundle).toContain("loadMoonshineSynthesizer");
   for (const forbidden of [
     "createServerSynthesizer",
     "SdkTransport",

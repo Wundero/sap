@@ -10,7 +10,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
@@ -162,10 +162,17 @@ function serveTtsMirror(path: string): Response {
     "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-store",
   };
-  if (name.length === 0 || name.includes("/") || name.includes("..")) {
+  const root = resolve(here, "fixtures", "tts-model");
+  const file = resolve(root, name);
+  if (
+    name.length === 0 ||
+    name.includes("..") ||
+    name.startsWith("/") ||
+    name.includes("\\") ||
+    !file.startsWith(`${root}${sep}`)
+  ) {
     return new Response("not found", { status: 404, headers });
   }
-  const file = resolve(here, "fixtures", "tts-model", name);
   if (!existsSync(file)) return new Response("not found", { status: 404, headers });
   const body = readFileSync(file);
   return new Response(body, {

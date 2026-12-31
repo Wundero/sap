@@ -12,8 +12,12 @@
   each model is right/solely right when models disagree. Declared per-model
   language support excludes unsupported groups from scoring/oracles without
   counting them as missing; tuning eligibility is computed per language from its
-  contributing items, and blocked items/languages are reported. Text output
-  renders session-bootstrap system intervals and paired WER-difference intervals.
+  contributing items, and blocked items/languages are reported. Mixed-language
+  items with partial coverage (a declared-supporting model lacks an alignment) are
+  dropped consistently from all systems in that language slice so per-system item
+  sets stay equal; the decision oracle is chosen only from oracle systems actually
+  produced. Text output renders session-bootstrap system intervals and paired
+  WER-difference intervals.
 - The study was pre-registered in `docs/merge-ceiling-preregistration.md` at
   commit `1ff428e` before running the tool: build #143 only if the oracle merge
   has at least 20% fewer errors than the best single model, per language; only
@@ -119,13 +123,14 @@ estimates; clear read speech and short meetings dominate the pilot.
 ## Validation
 
 - `cargo fmt -p sap-asr-eval -- --check`
-- `cargo test -p sap-asr-eval --lib` — 150 passed (includes 17 new
+- `cargo test -p sap-asr-eval --lib` — 151 passed (includes 18 new
   merge-ceiling/CLI tests covering oracle disagreement fixes, insertion
   shortest-count, normalization, mixed-language attribution, unsupported
   language groups, per-language tuning eligibility/blocked items, single-model
   diagnostic labeling, three-model pairs/all/disagreement, error breakdowns
-  against `score_item`, rendered intervals/deltas, shared allowed-use/tuning
-  labels, threshold decisions, paired-interval sign, and missing-model handling).
+  against `score_item`, rendered intervals/deltas, partial mixed-language
+  coverage consistency, shared allowed-use/tuning labels, threshold decisions,
+  paired-interval sign, and missing-model handling).
 - `cargo clippy -p sap-asr-eval --all-targets -- -D warnings` — passed (only
   unrelated Cargo manifest lint-inheritance warnings from existing crates).
 - `cargo test -p sap-asr-eval --test e2e_api` could not link locally because the

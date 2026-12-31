@@ -18,6 +18,7 @@
       "dependencies": {
         "@base-ui/react": "^1.10.0",
         "@sam-audio/client-sdk": "workspace:*",
+        "@sam-audio/client-sdk-react": "workspace:*",
         "@sam-audio/server-sdk": "workspace:*",
         "cactus-needle": "0.3.0",
         "class-variance-authority": "^0.7.1",

@@ -514,11 +514,21 @@ pub fn merge_ceiling_split_strict(
         };
 
         for language in &item_languages {
-            let supporting: Vec<String> = individual_names
+            let declared_supporting: Vec<String> = individual_names
                 .iter()
                 .filter(|name| supports_language(languages_of(&capabilities, name), language))
                 .cloned()
                 .collect();
+            let supporting: Vec<String> = declared_supporting
+                .iter()
+                .filter(|name| alignments.contains_key(name.as_str()))
+                .cloned()
+                .collect();
+            // Partial mixed-language coverage would skew per-system item sets; drop the
+            // item from every system in this language slice.
+            if supporting.is_empty() || supporting.len() != declared_supporting.len() {
+                continue;
+            }
             for name in &supporting {
                 if let Some(alignment) = alignments.get(name)
                     && let Some(counts) = alignment.counts_by_language.get(language)
@@ -588,7 +598,10 @@ pub fn merge_ceiling_split_strict(
     for (key, data) in &slices {
         let supporting: Vec<String> = individual_names
             .iter()
-            .filter(|name| supports_language(languages_of(&capabilities, name), &key.language))
+            .filter(|name| {
+                supports_language(languages_of(&capabilities, name), &key.language)
+                    && data.has_system(name)
+            })
             .cloned()
             .collect();
         let system_specs =
@@ -1055,8 +1068,14 @@ fn build_group(
             difference_interval,
         });
     }
-    let decision_oracle = all_oracle_name.map(str::to_owned);
-    let decision_comparison = all_oracle_name.and_then(|name| {
+    let decision_oracle = all_oracle_name
+        .filter(|name| {
+            systems
+                .iter()
+                .any(|system| system.kind == "oracle" && system.name.as_str() == *name)
+        })
+        .map(str::to_owned);
+    let decision_comparison = decision_oracle.as_deref().and_then(|name| {
         oracle_comparisons
             .iter()
             .find(|comparison| comparison.oracle == name)
@@ -1854,22 +1873,133 @@ mod tests {
         assert!(report.unsupported_groups.iter().any(|group| {
             group.system == "english_only" && group.language == "zh" && group.items == 1
         }));
-        let en = report
-            .groups
-            .iter()
-            .find(|group| group.domain.as_deref() == Some("misc") && group.language == "en")
-            .unwrap();
+        assert!(
+            !report
+                .groups
+                .iter()
+                .any(|group| group.domain.as_deref() == Some("misc") && group.language == "en")
+        );
         let zh = report
             .groups
             .iter()
             .find(|group| group.domain.as_deref() == Some("misc") && group.language == "zh")
             .unwrap();
-        assert_eq!(en.systems.len(), 1);
-        assert_eq!(en.systems[0].name, "multilingual");
         assert_eq!(zh.systems.len(), 1);
         assert_eq!(zh.systems[0].name, "multilingual");
-        assert_eq!(en.systems[0].counts.errors, 0);
         assert_eq!(zh.systems[0].counts.errors, 0);
+    }
+
+    #[test]
+    fn partial_mixed_coverage_drops_item_consistently_and_uses_real_decision_oracle() {
+        let corpus = corpus(
+            vec![
+                item("mixed", Split::Dev, &[("en", "hello"), ("zh", "你好")]),
+                item("en-extra", Split::Dev, &[("en", "alpha beta gamma")]),
+            ],
+            all_uses(),
+        );
+        let systems = BTreeMap::from([
+            (
+                "english_only".into(),
+                BTreeMap::from([
+                    ("mixed".into(), failed_unsupported()),
+                    ("en-extra".into(), result("x beta gamma")),
+                ]),
+            ),
+            (
+                "multi_a".into(),
+                BTreeMap::from([
+                    ("mixed".into(), result("hello 你好")),
+                    ("en-extra".into(), result("alpha y gamma")),
+                ]),
+            ),
+            (
+                "multi_b".into(),
+                BTreeMap::from([
+                    ("mixed".into(), result("hello 你好")),
+                    ("en-extra".into(), result("alpha beta z")),
+                ]),
+            ),
+        ]);
+        let run = run_custom(
+            &corpus,
+            vec![
+                model_spec("english_only", Some(&["en"])),
+                model_spec("multi_a", None),
+                model_spec("multi_b", None),
+            ],
+            systems,
+        );
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Dev), false).unwrap();
+        assert_eq!(report.missing_items, 0);
+
+        let en = report
+            .groups
+            .iter()
+            .find(|group| group.domain.as_deref() == Some("misc") && group.language == "en")
+            .unwrap();
+        assert!(en.tuning_eligible);
+        assert_eq!(
+            en.decision_oracle.as_deref(),
+            Some("oracle:english_only+multi_a+multi_b")
+        );
+        assert!(
+            en.systems
+                .iter()
+                .any(|system| system.name == "oracle:english_only+multi_a+multi_b")
+        );
+        assert_eq!(en.decision, "meets_threshold");
+        for system in &en.systems {
+            assert_eq!(
+                system.counts.ref_tokens, 3,
+                "{} should see only en-extra, not mixed/en",
+                system.name
+            );
+        }
+        assert_eq!(
+            system(
+                &report,
+                Some("misc"),
+                "en",
+                "oracle:english_only+multi_a+multi_b"
+            )
+            .counts
+            .errors,
+            0
+        );
+
+        let zh = report
+            .groups
+            .iter()
+            .find(|group| group.domain.as_deref() == Some("misc") && group.language == "zh")
+            .unwrap();
+        assert_eq!(
+            zh.decision_oracle.as_deref(),
+            Some("oracle:multi_a+multi_b")
+        );
+        assert!(
+            zh.systems
+                .iter()
+                .any(|system| system.name == "oracle:multi_a+multi_b")
+        );
+        assert!(
+            !zh.systems
+                .iter()
+                .any(|system| system.name == "english_only")
+        );
+        for system in &zh.systems {
+            assert_eq!(
+                system.counts.ref_tokens, 2,
+                "{} should see mixed/zh consistently",
+                system.name
+            );
+        }
+        assert!(report.unsupported_groups.iter().any(|group| {
+            group.system == "english_only"
+                && group.domain == "misc"
+                && group.language == "zh"
+                && group.items == 1
+        }));
     }
 
     #[test]

@@ -175,3 +175,54 @@ pub fn model_name_from_url(url: &str) -> String {
         .unwrap_or(url)
         .to_owned()
 }
+
+/// Periodically records machine metrics and durable heartbeats, reconciling the
+/// current machine/hour uptime so attributed plus idle equals uptime.
+pub async fn run_machine_heartbeat(
+    store: Store,
+    telemetry: Telemetry,
+    shutdown: Shutdown,
+    interval: Duration,
+) {
+    let mut receiver = shutdown.subscribe();
+    let interval = interval.max(Duration::from_secs(1));
+    let mut tick = tokio::time::interval(interval);
+    tick.tick().await;
+    loop {
+        let heartbeat = {
+            let telemetry = telemetry.clone();
+            tokio::task::spawn_blocking(move || sap_telemetry::record_machine_metrics(&telemetry))
+                .await
+                .unwrap_or_else(|_| {
+                    sap_telemetry::MachineHeartbeat::from_probe("sap-server", "api+worker")
+                })
+        };
+        let record = sap_store::MachineHeartbeatRecord {
+            machine_id: heartbeat.machine_id.clone(),
+            service_name: heartbeat.service_name,
+            service_role: heartbeat.service_role,
+            hostname: heartbeat.hostname,
+            instance_type: heartbeat.instance_type,
+            hardware: serde_json::to_value(&heartbeat.hardware)
+                .unwrap_or_else(|_| serde_json::json!({})),
+            uptime_seconds: heartbeat.uptime_seconds,
+            gpu_device_share: heartbeat.gpu_device_share,
+            observed_at: None,
+        };
+        if let Err(error) = store.record_machine_heartbeat(&record).await {
+            tracing::warn!(%error, "machine heartbeat failed");
+        }
+        let hour_start = chrono::Utc::now().format("%Y-%m-%dT%H:00:00Z").to_string();
+        if let Err(error) = store
+            .reconcile_machine_hour(&record.machine_id, &hour_start)
+            .await
+        {
+            tracing::warn!(%error, "machine hour reconciliation failed");
+        }
+        tokio::select! {
+            biased;
+            () = wait_for_drain(&mut receiver) => break,
+            _ = tick.tick() => {}
+        }
+    }
+}

@@ -71,6 +71,29 @@ impl WorkHandler for TranscriptionHandler {
     }
 
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let user_ref = self
+            .store
+            .job_user_ref(claim.job_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let session_id = self
+            .store
+            .get_job_session_id(claim.resource_owner, claim.job_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let attribution = crate::usage::job_attribution(
+            claim,
+            user_ref.as_deref(),
+            session_id.map(|session| session.0),
+            "transcribe",
+        );
+        sap_telemetry::with_measurement_attribution(attribution, self.handle_attributed(claim))
+            .await
+    }
+}
+
+impl TranscriptionHandler {
+    async fn handle_attributed(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
         let prepare_stage = start_stage("prepare");
         let owner = claim.resource_owner;
         let snapshot = self

@@ -43,6 +43,16 @@ async fn main() -> anyhow::Result<()> {
         "model",
     ));
     telemetry.start_exporters();
+    let _machine_metrics = sap_telemetry::spawn_machine_metrics_sampler(
+        telemetry.clone(),
+        std::time::Duration::from_secs(
+            std::env::var("SAP_MACHINE_METRICS_INTERVAL_SECONDS")
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(60),
+        ),
+    );
 
     let model_path =
         env::var("PARAKEET_MODEL_PATH").unwrap_or_else(|_| "/models/parakeet-tdt".to_string());
@@ -82,6 +92,11 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         engine: Arc::new(engine),
     };
+    let _ = sap_telemetry::usage::service_tracker(
+        "transcribe:parakeet-tdt",
+        sap_telemetry::usage::env_uses_gpu(false),
+        sap_telemetry::BatchBasis::AudioSeconds,
+    );
 
     let streaming_engine = build_streaming_engine()?;
     let internal_token = env::var("SAP_INTERNAL_TOKEN")
@@ -100,6 +115,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .merge(protected)
         .merge(streaming)
+        .layer(axum::middleware::from_fn(
+            sap_telemetry::axum_support::add_usage_contract_header,
+        ))
         .layer(axum::middleware::from_fn(
             sap_telemetry::axum_support::track_http_request,
         ));

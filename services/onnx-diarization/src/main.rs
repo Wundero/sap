@@ -78,6 +78,16 @@ async fn main() -> anyhow::Result<()> {
         "model",
     ));
     telemetry.start_exporters();
+    let _machine_metrics = sap_telemetry::spawn_machine_metrics_sampler(
+        telemetry.clone(),
+        std::time::Duration::from_secs(
+            std::env::var("SAP_MACHINE_METRICS_INTERVAL_SECONDS")
+                .ok()
+                .and_then(|value| value.trim().parse::<u64>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(60),
+        ),
+    );
 
     let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
     let load_started = std::time::Instant::now();
@@ -153,12 +163,25 @@ async fn main() -> anyhow::Result<()> {
         };
     sap_telemetry::model_call::record_load("onnx-diarization", load_started, None);
     let state = AppState { diarizer, embedder };
+    let _ = sap_telemetry::usage::service_tracker(
+        "diarize:onnx-diarization",
+        sap_telemetry::usage::env_uses_gpu(false),
+        sap_telemetry::BatchBasis::AudioSeconds,
+    );
+    let _ = sap_telemetry::usage::service_tracker(
+        "embed:3dspeaker-embedding",
+        sap_telemetry::usage::env_uses_gpu(false),
+        sap_telemetry::BatchBasis::AudioSeconds,
+    );
 
     let internal_token = env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|value| !value.is_empty());
     let app = router(state, internal_token)
         .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(
+            sap_telemetry::axum_support::add_usage_contract_header,
+        ))
         .layer(axum::middleware::from_fn(
             sap_telemetry::axum_support::track_http_request,
         ));

@@ -482,3 +482,28 @@ def test_speech_switches_checkpoint_when_language_changes(monkeypatch, tmp_path)
     ).status_code == 200
     assert serve.engine_path == str(general)
     assert loaded_paths == [str(finetune), str(general)]
+
+
+def test_speech_usage_stream_reports_audio_and_final_usage(monkeypatch):
+    import base64
+    import json
+    monkeypatch.setattr(serve, "model_loaded", True)
+    monkeypatch.setattr(serve, "engine", _FakeEngine())
+    monkeypatch.setattr(serve, "engine_path", MODEL_PATH)
+    header = serve.wav_header()
+    pcm = b"\x00\x00\x01\x00" * 64
+    monkeypatch.setattr(serve, "synthesize", lambda *a, **k: iter([header, pcm]))
+    response = client.post(
+        "/v1/audio/speech",
+        json=_speech_payload(language="en"),
+        headers={"x-sap-usage-stream": "1"},
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    assert response.headers["x-sap-usage-contract"] == "1"
+    events = [json.loads(line) for line in response.text.splitlines() if line]
+    audio = b"".join(base64.b64decode(e["data"]) for e in events if e["type"] == "audio")
+    assert audio == header + pcm
+    usage_events = [e["usage"] for e in events if e["type"] == "usage"]
+    assert usage_events and usage_events[-1]["contract_version"] == 1
+    assert usage_events[-1]["streaming"]["final_report"] is True

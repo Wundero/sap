@@ -214,77 +214,133 @@ def extract_request(payload):
     return audio_base64, language, context
 
 
+_thread_state = threading.local()
+
+
 def transcribe(audio_base64, language, context=""):
     import torch
 
-    with telemetry.model_operation("transcribe", "qwen3-asr") as operation:
-        samples, rate = decode_audio(audio_base64)
-        if rate:
-            operation.set_audio_seconds(len(samples) / float(rate))
-        if rate != 16000:
-            import librosa
+    samples, rate = decode_audio(audio_base64)
+    audio_seconds = len(samples) / float(rate) if rate else None
+    if rate != 16000:
+        import librosa
 
-            samples = librosa.resample(samples, orig_sr=rate, target_sr=16000)
-        inputs = processor.apply_transcription_request(
-            audio=samples,
-            language=language,
-            prompt=context,
-            return_tensors="pt",
-        )
-        inputs = inputs.to(model.device).to(model.dtype)
-        with inference_lock:
+        samples = librosa.resample(samples, orig_sr=rate, target_sr=16000)
+    inputs = processor.apply_transcription_request(
+        audio=samples,
+        language=language,
+        prompt=context,
+        return_tensors="pt",
+    )
+    inputs = inputs.to(model.device).to(model.dtype)
+    cuda = getattr(torch, "cuda", None)
+    uses_gpu = bool(
+        getattr(cuda, "is_available", lambda: False)()
+        and str(getattr(model, "device", "cpu")) != "cpu"
+    )
+    tracker = telemetry.service_tracker(
+        "transcribe:qwen3-asr", uses_gpu, "audio_seconds"
+    )
+    queue_started = time.perf_counter()
+    inference_lock.acquire()
+    queue_seconds = max(0.0, time.perf_counter() - queue_started)
+    try:
+        with telemetry.model_operation(
+            "transcribe",
+            "qwen3-asr",
+            tracker=tracker,
+            weight=audio_seconds or 1.0,
+            queue_seconds=queue_seconds,
+            uses_gpu=uses_gpu,
+        ) as operation:
+            operation.set_audio_seconds(audio_seconds)
             generated = model.generate(
                 **inputs,
                 max_new_tokens=MAX_NEW_TOKENS,
                 return_dict_in_generate=True,
                 output_scores=True,
             )
-        prompt_length = inputs["input_ids"].shape[1]
-        token_ids = generated.sequences[:, prompt_length:]
-        tokenizer = processor.tokenizer
-        decoded = tokenizer.batch_decode(
-            token_ids,
-            skip_special_tokens=True,
-            clean_up_tokenization_spaces=False,
-        )[0]
-        parsed = processor.parse_output(decoded)
-        text = parsed["transcription"]
-        detected_language = parsed.get("language") or language
+            prompt_length = inputs["input_ids"].shape[1]
+            token_ids = generated.sequences[:, prompt_length:]
+            tokenizer = processor.tokenizer
+            decoded = tokenizer.batch_decode(
+                token_ids,
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=False,
+            )[0]
+            parsed = processor.parse_output(decoded)
+            text = parsed["transcription"]
+            detected_language = parsed.get("language") or language
 
-        logprobs = []
-        for step, logits in enumerate(generated.scores):
-            if step >= token_ids.shape[1]:
-                break
-            token_id = int(token_ids[0, step])
-            if tokenizer.eos_token_id is not None and token_id == tokenizer.eos_token_id:
-                continue
-            log_probability = torch.log_softmax(logits[0].float(), dim=-1)[token_id]
-            logprobs.append(
-                {
-                    "token": tokenizer.decode([token_id], skip_special_tokens=False),
-                    "logprob": float(log_probability.item()),
-                    "top_logprobs": [],
-                }
-            )
-        return text, language_code(detected_language), logprobs
+            logprobs = []
+            for step, logits in enumerate(generated.scores):
+                if step >= token_ids.shape[1]:
+                    break
+                token_id = int(token_ids[0, step])
+                if tokenizer.eos_token_id is not None and token_id == tokenizer.eos_token_id:
+                    continue
+                log_probability = torch.log_softmax(logits[0].float(), dim=-1)[token_id]
+                logprobs.append(
+                    {
+                        "token": tokenizer.decode([token_id], skip_special_tokens=False),
+                        "logprob": float(log_probability.item()),
+                        "top_logprobs": [],
+                    }
+                )
+        report = operation.report
+    finally:
+        inference_lock.release()
+    _thread_state.last_report = report
+    return text, language_code(detected_language), logprobs
+
+
+def transcribe_with_usage(audio_base64, language, context=""):
+    _thread_state.last_report = None
+    started = time.perf_counter()
+    text, detected, logprobs = transcribe(audio_base64, language, context)
+    report = getattr(_thread_state, "last_report", None)
+    if report is None:
+        report = telemetry.estimate_usage_report(
+            "transcribe", "qwen3-asr", started
+        )
+    return text, detected, logprobs, report
 
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
+    started = time.perf_counter()
     if model is None:
-        raise HTTPException(status_code=503, detail="Model not loaded")
+        usage = telemetry.estimate_usage_report(
+            "transcribe", "qwen3-asr", started, error_type="model_not_loaded"
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Model not loaded", "error": "model_not_loaded", "usage": usage},
+        )
     try:
         payload = await request.json()
         audio_base64, language, context = extract_request(payload)
-        text, detected_language, logprobs = await asyncio.to_thread(
-            transcribe, audio_base64, language, context
+        text, detected_language, logprobs, usage = await asyncio.to_thread(
+            transcribe_with_usage, audio_base64, language, context
         )
     except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        usage = telemetry.estimate_usage_report(
+            "transcribe", "qwen3-asr", started, error_type="invalid_request"
+        )
+        return JSONResponse(
+            status_code=400,
+            content={"detail": str(error), "error": "invalid_request", "usage": usage},
+        )
     except Exception as error:
         # Do not log exception text: prompt/context values are patient data.
         logger.error("transcription failed (%s)", type(error).__name__)
-        raise HTTPException(status_code=500, detail=str(error)) from error
+        usage = telemetry.estimate_usage_report(
+            "transcribe", "qwen3-asr", started, error_type="model_error"
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": str(error), "error": "model_error", "usage": usage},
+        )
 
     return {
         "id": f"chatcmpl-{int(time.time())}",
@@ -300,7 +356,8 @@ async def chat_completions(request: Request):
                 "finish_reason": "stop",
             }
         ],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "usage": usage,
+        "provider_usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
 
 

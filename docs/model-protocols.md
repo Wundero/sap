@@ -1,5 +1,8 @@
 # Model audio protocols
 
+Model services return versioned resource measurements (`usage`) with every
+response; see [model-usage-contract.md](model-usage-contract.md).
+
 ## Legacy inline API (retained)
 
 - ONNX ASR services accept `POST /asr` with raw WAV bytes.

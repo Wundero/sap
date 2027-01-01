@@ -488,11 +488,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect::<Vec<_>>();
         store.configure_tenant_default_limits(&defaults).await?;
     }
+    sap_server::usage::install_ledger_sink(store.clone());
     let telemetry_persister = tokio::spawn(sap_server::telemetry::run_performance_persister(
         store.clone(),
         telemetry.clone(),
         shutdown.clone(),
     ));
+    let machine_metrics_interval = std::env::var("SAP_MACHINE_HEARTBEAT_SECONDS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(60);
+    let machine_metrics = sap_telemetry::machine::spawn_machine_metrics_sampler(
+        telemetry.clone(),
+        std::time::Duration::from_secs(machine_metrics_interval),
+    );
+    let heartbeat_store = store.clone();
+    let heartbeat_telemetry = telemetry.clone();
+    let heartbeat_shutdown = shutdown.clone();
+    let heartbeat_task = tokio::spawn(async move {
+        sap_server::telemetry::run_machine_heartbeat(
+            heartbeat_store,
+            heartbeat_telemetry,
+            heartbeat_shutdown,
+            std::time::Duration::from_secs(machine_metrics_interval),
+        )
+        .await;
+    });
     let telemetry_sampler = tokio::spawn(sap_server::telemetry::run_queue_sampler(
         store.clone(),
         telemetry.clone(),
@@ -1125,6 +1147,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     drain_and_leave(cluster_handle.as_ref(), &mut drain_tasks, hard_deadline).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), telemetry_persister).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), telemetry_sampler).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), heartbeat_task).await;
+    machine_metrics.abort();
     telemetry.flush_exporters().await;
     Ok(())
 }

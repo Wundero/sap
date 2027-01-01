@@ -223,6 +223,105 @@
         "error.type"
       ]
     },
+    "sap.model.gpu.seconds": {
+      "unit": "s",
+      "kind": "counter",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.model.cpu.seconds": {
+      "unit": "s",
+      "kind": "counter",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.model.gpu_memory.gb_seconds": {
+      "unit": "GB.s",
+      "kind": "counter",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.model.ram.gb_seconds": {
+      "unit": "GB.s",
+      "kind": "counter",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.model.queue.duration": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.machine.gpu.utilization": {
+      "unit": "1",
+      "kind": "gauge",
+      "labels": [
+        "gpu"
+      ]
+    },
+    "sap.machine.gpu.memory.used": {
+      "unit": "By",
+      "kind": "gauge",
+      "labels": [
+        "gpu"
+      ]
+    },
+    "sap.machine.gpu.memory.total": {
+      "unit": "By",
+      "kind": "gauge",
+      "labels": [
+        "gpu"
+      ]
+    },
+    "sap.machine.cpu.utilization": {
+      "unit": "1",
+      "kind": "gauge",
+      "labels": []
+    },
+    "sap.machine.memory.used": {
+      "unit": "By",
+      "kind": "gauge",
+      "labels": []
+    },
+    "sap.machine.disk.used": {
+      "unit": "By",
+      "kind": "gauge",
+      "labels": [
+        "mount"
+      ]
+    },
+    "sap.machine.disk.total": {
+      "unit": "By",
+      "kind": "gauge",
+      "labels": [
+        "mount"
+      ]
+    },
+    "sap.machine.network.received": {
+      "unit": "By",
+      "kind": "counter",
+      "labels": [
+        "interface"
+      ]
+    },
+    "sap.machine.network.transmitted": {
+      "unit": "By",
+      "kind": "counter",
+      "labels": [
+        "interface"
+      ]
+    },
     "db.client.operation.duration": {
       "unit": "s",
       "kind": "histogram",

@@ -153,3 +153,61 @@ def test_exporters_off_by_default_and_failed_export_does_not_block():
         span = service.start_span(None, "work")
         span.end("ok")
     assert time.perf_counter() - started < 0.5
+
+
+def test_model_usage_contract_fields_and_tracker_batching():
+    root = Path(__file__).resolve().parents[3]
+    contract = json.loads((root / "docs" / "model-usage-contract.json").read_text())
+    assert telemetry.MODEL_USAGE_CONTRACT_VERSION == contract["contract_version"]
+    service = _make_service()
+    report = telemetry.estimate_usage_report("transcribe", "m", time.perf_counter(), 1.0)
+    assert set(contract["fields"]).issubset(report.keys())
+    assert report["contract_version"] == 1
+    assert report["audio_seconds"] == 1.0
+
+    tracker = telemetry.UsageTracker(2.0, 1.0, 1, 0.5, True, "audio_seconds")
+    start = 100.0
+    first = tracker.begin(1.0, 5.0, now=start)
+    second = tracker.begin(3.0, 0.0, now=start)
+    first_report = tracker.finish(first, "transcribe", "m", audio_seconds=1.0, now=start + 4.0)
+    second_report = tracker.finish(second, "transcribe", "m", audio_seconds=3.0, now=start + 4.0)
+    assert first_report["batch_size"] == 2
+    assert second_report["batch_size"] == 2
+    assert abs(first_report["gpu_seconds"] - 0.5) < 0.05
+    assert abs(second_report["gpu_seconds"] - 1.5) < 0.05
+    assert first_report["queue_seconds"] == 5.0
+    assert first_report["batch_share"] <= 0.5
+    assert set(contract["fields"]).issubset(first_report.keys())
+
+
+def test_cpu_only_reports_zero_gpu_and_idle_memory_is_separate():
+    tracker = telemetry.UsageTracker(4.0, 2.0, 0, 1.0, False, "requests")
+    start = 50.0
+    tracker.idle_snapshot(now=start)
+    ticket = tracker.begin(1.0, 0.0, now=start + 2.0)
+    report = tracker.finish(ticket, "transcribe", "m", audio_seconds=1.0, now=start + 4.0)
+    idle = tracker.idle_snapshot(now=start + 4.0)
+    assert report["gpu_seconds"] == 0.0
+    assert report["gpu_memory_gb_seconds"] == 0.0
+    assert report["gpu_device_count"] == 0
+    assert report["qualities"]["gpu_seconds"] == "measured"
+    assert idle["idle_seconds"] >= 1.9
+    assert idle["idle_model_ram_gb_seconds"] >= 7.5
+
+
+def test_streaming_usage_reports_audio_and_incremental_usage():
+    service = _make_service()
+    telemetry._GLOBAL = service
+    tracker = telemetry.UsageTracker(1.0, 0.0, 0, 1.0, False, "characters")
+    header = b"RIFF" + b"0" * 40
+    pcm = b"\x00\x00" * 2400
+    chunks = list(service.wrap_usage_audio_stream(
+        iter([header, pcm]), "synthesize", "tts", 24000, tracker, weight=10.0, interval_seconds=0.0
+    ))
+    events = [json.loads(chunk) for chunk in chunks]
+    assert events[0]["type"] == "audio"
+    assert any(event["type"] == "usage" and event["usage"]["streaming"]["final_report"] for event in events)
+    usage = next(event["usage"] for event in reversed(events) if event["type"] == "usage")
+    assert usage["operation"] == "synthesize"
+    assert usage["batch_basis"] == "characters"
+    assert "gpu_seconds" in usage and "ram_gb_seconds" in usage

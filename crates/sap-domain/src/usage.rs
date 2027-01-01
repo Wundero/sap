@@ -125,6 +125,10 @@ pub mod dimensions {
     pub const CPU_SECONDS: &str = "cpu_seconds";
     /// RAM in GB-seconds.
     pub const RAM_GB_SECONDS: &str = "ram_gb_seconds";
+    /// Fractional machine occupancy seconds attributed to work.
+    pub const MACHINE_SECONDS: &str = "machine_seconds";
+    /// Machine uptime capacity seconds.
+    pub const UPTIME_SECONDS: &str = "uptime_seconds";
     /// Stored byte-hours.
     pub const BYTE_HOURS: &str = "byte_hours";
     /// Storage object requests.
@@ -147,6 +151,8 @@ pub const USAGE_DIMENSIONS: &[&str] = &[
     dimensions::GPU_MEMORY_GB_SECONDS,
     dimensions::CPU_SECONDS,
     dimensions::RAM_GB_SECONDS,
+    dimensions::MACHINE_SECONDS,
+    dimensions::UPTIME_SECONDS,
     dimensions::BYTE_HOURS,
     dimensions::OBJECT_REQUESTS,
     dimensions::NETWORK_BYTES,
@@ -169,17 +175,53 @@ pub const METERED_OPERATIONS: &[MeteredOperationSpec] = &[
     MeteredOperationSpec {
         operation: "transcribe",
         description: "Asynchronous and retried transcription work",
-        dimensions: &[dimensions::AUDIO_SECONDS, dimensions::ATTEMPTS],
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::ATTEMPTS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "transcribe_live",
         description: "Live preview transcription windows",
-        dimensions: &[dimensions::AUDIO_SECONDS],
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
+    },
+    MeteredOperationSpec {
+        operation: "diarize",
+        description: "Speaker diarization",
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::ATTEMPTS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "rolling_correction",
         description: "Rolling correction re-transcription windows",
-        dimensions: &[dimensions::AUDIO_SECONDS, dimensions::ATTEMPTS],
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::ATTEMPTS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "assemble_session",
@@ -194,22 +236,54 @@ pub const METERED_OPERATIONS: &[MeteredOperationSpec] = &[
     MeteredOperationSpec {
         operation: "speaker_match",
         description: "Speaker candidate resolution and matching",
-        dimensions: &[dimensions::AUDIO_SECONDS, dimensions::ATTEMPTS],
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::ATTEMPTS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "embed",
         description: "Speaker sample or snippet embedding",
-        dimensions: &[dimensions::AUDIO_SECONDS, dimensions::ATTEMPTS],
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::ATTEMPTS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "synthesize",
         description: "Speech synthesis from text",
-        dimensions: &[dimensions::CHARACTERS, dimensions::ATTEMPTS],
+        dimensions: &[
+            dimensions::CHARACTERS,
+            dimensions::ATTEMPTS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "chat",
         description: "Conversational LLM request",
-        dimensions: &[dimensions::TOKENS, dimensions::ATTEMPTS],
+        dimensions: &[
+            dimensions::TOKENS,
+            dimensions::ATTEMPTS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "upload_audio",
@@ -229,12 +303,27 @@ pub const METERED_OPERATIONS: &[MeteredOperationSpec] = &[
     MeteredOperationSpec {
         operation: "shadow_evaluate",
         description: "Shadow model evaluation (overhead)",
-        dimensions: &[dimensions::AUDIO_SECONDS],
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "evaluate",
         description: "Offline evaluation or benchmarking (overhead)",
-        dimensions: &[dimensions::AUDIO_SECONDS, dimensions::ITEMS],
+        dimensions: &[
+            dimensions::AUDIO_SECONDS,
+            dimensions::ITEMS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
     },
     MeteredOperationSpec {
         operation: "email",
@@ -246,6 +335,21 @@ pub const METERED_OPERATIONS: &[MeteredOperationSpec] = &[
         description: "Shared deployment service work (overhead)",
         dimensions: &[
             dimensions::ITEMS,
+            dimensions::CPU_SECONDS,
+            dimensions::RAM_GB_SECONDS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
+            dimensions::MACHINE_SECONDS,
+        ],
+    },
+    MeteredOperationSpec {
+        operation: "machine",
+        description: "Machine uptime, idle and attributed capacity reconciliation",
+        dimensions: &[
+            dimensions::UPTIME_SECONDS,
+            dimensions::MACHINE_SECONDS,
+            dimensions::GPU_SECONDS,
+            dimensions::GPU_MEMORY_GB_SECONDS,
             dimensions::CPU_SECONDS,
             dimensions::RAM_GB_SECONDS,
         ],

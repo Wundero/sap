@@ -35,4 +35,16 @@ pub struct TranscribeResponse {
     pub tokens: Vec<TokenInfo>,
     /// Detected or requested language code.
     pub language: String,
+    /// Versioned model usage report.
+    #[serde(default)]
+    pub usage: sap_telemetry::ModelUsageReport,
+}
+
+/// Error response body carrying the usage contract report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorResponse {
+    /// Human-readable error message.
+    pub error: String,
+    /// Versioned model usage report for the failed request.
+    pub usage: sap_telemetry::ModelUsageReport,
 }

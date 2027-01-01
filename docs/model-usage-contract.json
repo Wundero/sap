@@ -1,0 +1,45 @@
+{
+  "contract_version": 1,
+  "header": "x-sap-usage-contract",
+  "response_field": "usage",
+  "error_response": {
+    "error_field": "error",
+    "usage_field": "usage"
+  },
+  "streaming": {
+    "event_type": "usage",
+    "interval_env": "SAP_USAGE_INTERVAL_SECONDS",
+    "default_interval_seconds": 5.0,
+    "final_report": true
+  },
+  "fields": [
+    "contract_version",
+    "operation",
+    "model",
+    "model_version",
+    "outcome",
+    "error_type",
+    "audio_seconds",
+    "tokens",
+    "batch_size",
+    "batch_basis",
+    "batch_share",
+    "queue_seconds",
+    "gpu_seconds",
+    "gpu_memory_gb_seconds",
+    "cpu_seconds",
+    "ram_gb_seconds",
+    "machine_seconds",
+    "gpu_device_count",
+    "gpu_device_share",
+    "model_ram_gb",
+    "model_gpu_memory_gb",
+    "ram_gb",
+    "gpu_memory_gb",
+    "qualities",
+    "streaming",
+    "request_id"
+  ],
+  "batch_basis": ["audio_seconds", "tokens", "characters", "requests"],
+  "quality_values": ["measured", "estimated"]
+}

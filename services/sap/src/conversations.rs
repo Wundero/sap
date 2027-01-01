@@ -621,10 +621,21 @@ pub(crate) async fn create_turn(
         let llm_reservation =
             crate::quotas::reserve_llm_tokens(&state, owner, user_ref.as_deref(), &request.text)
                 .await?;
-        let reply = agent
-            .answer(&request.text)
-            .await
-            .map_err(ApiError::Upstream)?;
+        let attribution = sap_telemetry::MeasurementAttribution {
+            tenant_id: Some(owner.tenant_id.0),
+            app_id: Some(owner.app_id.0),
+            user_ref: user_ref.clone(),
+            conversation_id: Some(conversation.id.0),
+            session_id: Some(conversation.session_id.0),
+            machine: Some(sap_telemetry::machine_id()),
+            key_prefix: Some(format!("chat:{}", conversation.id.0)),
+            stage: Some("chat".into()),
+            ..sap_telemetry::MeasurementAttribution::default()
+        };
+        let reply =
+            sap_telemetry::with_measurement_attribution(attribution, agent.answer(&request.text))
+                .await
+                .map_err(ApiError::Upstream)?;
         let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
         llm_reservation.settle(tokens).await?;
         let usage = sap_store::NewUsageRecord::new(
@@ -720,7 +731,22 @@ pub(crate) async fn create_turn(
                     claim_token,
                     Duration::from_secs(60),
                 );
-                let answer = agent.answer(&request.text).await;
+                let attribution = sap_telemetry::MeasurementAttribution {
+                    tenant_id: Some(owner.tenant_id.0),
+                    app_id: Some(owner.app_id.0),
+                    user_ref: user_ref.clone(),
+                    conversation_id: Some(conversation.id.0),
+                    session_id: Some(conversation.session_id.0),
+                    machine: Some(sap_telemetry::machine_id()),
+                    key_prefix: Some(format!("chat:{}:{}", conversation.id.0, key)),
+                    stage: Some("chat".into()),
+                    ..sap_telemetry::MeasurementAttribution::default()
+                };
+                let answer = sap_telemetry::with_measurement_attribution(
+                    attribution,
+                    agent.answer(&request.text),
+                )
+                .await;
                 drop(renewal);
                 let reply = match answer {
                     Ok(reply) => reply,
@@ -1354,13 +1380,28 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
                 return None;
             }
         };
-    let mut token_rx = match agent.stream_answer(text).await {
-        Ok(receiver) => receiver,
-        Err(error) => {
-            let _ = crate::session::send(socket, json!({"type": "error", "message": error})).await;
-            return None;
-        }
+    let attribution = sap_telemetry::MeasurementAttribution {
+        tenant_id: Some(owner.tenant_id.0),
+        app_id: Some(owner.app_id.0),
+        user_ref: user_ref.map(str::to_owned),
+        conversation_id: Some(conversation.id.0),
+        session_id: Some(conversation.session_id.0),
+        machine: Some(sap_telemetry::machine_id()),
+        key_prefix: Some(format!("chat:{}", conversation.id.0)),
+        stage: Some("chat".into()),
+        ..sap_telemetry::MeasurementAttribution::default()
     };
+    let mut token_rx =
+        match sap_telemetry::with_measurement_attribution(attribution, agent.stream_answer(text))
+            .await
+        {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                let _ =
+                    crate::session::send(socket, json!({"type": "error", "message": error})).await;
+                return None;
+            }
+        };
     let (sentence_tx, mut sentence_rx) = mpsc::unbounded_channel::<Result<String, String>>();
     tokio::spawn(async move {
         let mut accumulator = SentenceAccumulator::default();

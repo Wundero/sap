@@ -146,6 +146,10 @@ def test_chat_completions_model_not_loaded():
         },
     )
     assert response.status_code == 503
+    body = response.json()
+    assert body["usage"]["contract_version"] == 1
+    assert body["usage"]["outcome"] == "failed"
+    assert response.headers["x-sap-usage-contract"] == "1"
 
 
 def test_extract_request_reads_audio_and_language():
@@ -516,6 +520,9 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
     }
     body = response.json()
     assert body["language"] == "fr"
+    assert body["usage"]["contract_version"] == 1
+    assert body["usage"]["operation"] == "transcribe"
+    assert response.headers["x-sap-usage-contract"] == "1"
     assert body["choices"][0]["message"]["content"] == "bonjour"
     assert body["choices"][0]["logprobs"] == [
         {"token": " bon", "logprob": -0.2, "top_logprobs": []}

@@ -27,6 +27,7 @@ RUN apt-get update \
 COPY --from=builder /opt/sherpa-onnx/lib /usr/local/lib
 RUN ldconfig
 COPY --from=builder /app/target/release/onnx-whisper /usr/local/bin/onnx-whisper
+COPY --from=builder /app/THIRD_PARTY_NOTICES.md /app/LICENSE-MIT /app/LICENSE-APACHE /usr/share/doc/sap/
 
 ENV PORT=8080
 ENV WHISPER_MODEL_PATH=/models/whisper-large-v3

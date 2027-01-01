@@ -40,6 +40,7 @@ RUN groupadd --system --gid 10001 sap \
 WORKDIR /app
 
 COPY --from=builder /app/target/release/sap /usr/local/bin/sap
+COPY --from=builder /app/THIRD_PARTY_NOTICES.md /app/LICENSE-MIT /app/LICENSE-APACHE /usr/share/doc/sap/
 
 ENV SAP_AUDIO_DIR=/var/lib/sap/audio
 EXPOSE 8080

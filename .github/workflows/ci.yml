@@ -17,6 +17,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  licenses:
+    name: License policy (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Install cargo-deny
+        run: |
+          version="0.22.3"
+          case "$(uname -m)" in
+            x86_64)
+              target="x86_64-unknown-linux-musl"
+              sha256="f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+              ;;
+            aarch64)
+              target="aarch64-unknown-linux-musl"
+              sha256="7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d"
+              ;;
+            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          asset="cargo-deny-${version}-${target}.tar.gz"
+          curl -fsSL -o "/tmp/${asset}" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${version}/${asset}"
+          echo "${sha256}  /tmp/${asset}" | sha256sum -c -
+          tar -xzf "/tmp/${asset}" -C /tmp
+          sudo install -m 0755 "/tmp/cargo-deny-${version}-${target}/cargo-deny" /usr/local/bin/cargo-deny
+      - name: Check licenses
+        run: cargo deny check licenses
+      - name: Check third-party notices are current
+        run: python3 scripts/generate_third_party_notices.py --check
+
   platform:
     name: Platform (test + lint)
     runs-on: ubuntu-latest
@@ -186,10 +219,12 @@ jobs:
             --env-file docker/env/asr.env --profile asr config --quiet
       - name: Build sap-server image
         run: docker build -f services/sap/Dockerfile -t sap-server:ci .
-      - name: Verify non-root user and ffmpeg
+      - name: Verify non-root user, ffmpeg, and license notices
         run: |
           test "$(docker run --rm --entrypoint id sap-server:ci -u)" != "0"
           docker run --rm --entrypoint ffmpeg sap-server:ci -version
+          docker run --rm --entrypoint cat sap-server:ci /usr/share/doc/sap/THIRD_PARTY_NOTICES.md \
+            | grep -q 'crates.io/crates/symphonia/0.6.1'
       - name: Start sap-server and check health endpoint
         run: |
           docker run -d --name sap-server-ci --network host \

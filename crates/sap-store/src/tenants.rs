@@ -689,7 +689,9 @@ impl Store {
             "DELETE FROM quota_policies WHERE tenant_id = $1",
             "DELETE FROM email_unsubscribe_tokens WHERE tenant_id = $1",
             "DELETE FROM email_message_preferences WHERE tenant_id = $1",
-            "DELETE FROM email_verification_tokens WHERE tenant_id = $1",
+            "DELETE FROM email_verification_tokens WHERE tenant_id = $1 \
+                 OR signup_id IN (SELECT id FROM signup_requests WHERE tenant_id = $1)",
+            "DELETE FROM signup_requests WHERE tenant_id = $1",
             "DELETE FROM email_contacts WHERE tenant_id = $1",
             "DELETE FROM rate_limit_counters WHERE tenant_id = $1",
             "DELETE FROM oauth_clients WHERE tenant_id = $1",

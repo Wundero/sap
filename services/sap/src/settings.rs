@@ -924,7 +924,6 @@ impl SettingsRuntime {
             .unwrap_or_else(|| json!({}));
         if previous_limits != next_limits
             && let Some(limits) = next_limits.as_object()
-            && !limits.is_empty()
         {
             let mut defaults = Vec::with_capacity(limits.len());
             for (dimension, value) in limits {

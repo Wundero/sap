@@ -89,6 +89,16 @@ pub async fn promote_manifest(
 ) -> Result<LifecycleOutcome, String> {
     let manifest = ModelManifest::parse(manifest_toml).map_err(|error| error.to_string())?;
     let checksum = manifest.binding().checksum;
+    if !store
+        .model_evaluation_gate_passed(&manifest.id, &manifest.version, &checksum)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Err(format!(
+            "model '{}' version '{}' has no passing evaluation gate; run `sap eval --record --manifest <candidate.toml>` first",
+            manifest.id, manifest.version
+        ));
+    }
     let target = Mutex::new(None);
     let promotion = store
         .activate_model_version_then(

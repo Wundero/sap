@@ -360,8 +360,14 @@ fn apply_expected_language_outcome(
             "{model_id} does not support expected_languages; expected_languages ignored"
         )),
         ExpectedLanguagesMode::Pick => {
-            let (allowed_mass, fallback_used) =
-                raw.map_or((None, false), |raw| (raw.allowed_mass, raw.fell_back));
+            let Some(raw) = raw else {
+                return transcript;
+            };
+            if raw.allowed_mass.is_none() && !raw.fell_back {
+                return transcript;
+            }
+            let allowed_mass = raw.allowed_mass;
+            let fallback_used = raw.fell_back;
             let low_score =
                 fallback_used || allowed_mass.is_some_and(|mass| mass < context.review_threshold);
             transcript.language_evidence = Some(LanguageEvidence {
@@ -1251,6 +1257,52 @@ mod tests {
         let evidence = transcript.language_evidence.expect("pick evidence");
         assert!(!evidence.low_score);
         assert!(!transcript.utterances[0].flagged_for_review);
+    }
+
+    #[test]
+    fn pick_with_ignored_language_list_or_short_input_omits_evidence() {
+        let context = ExpectedLanguagesContext {
+            requested: true,
+            mode: ExpectedLanguagesMode::Pick,
+            review_threshold: 0.7,
+        };
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: None,
+            language_fell_back: false,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let transcript = map_transcribe_result(Ok(data), None, context, "qwen3-asr").unwrap();
+        assert_eq!(transcript.language_evidence, None);
+        assert!(!transcript.utterances[0].flagged_for_review);
+        assert_eq!(transcript.warnings.len(), 0);
+
+        let too_short = map_transcribe_result(
+            Err(EngineError::InputTooShort("short".into())),
+            None,
+            context,
+            "qwen3-asr",
+        )
+        .unwrap();
+        assert_eq!(too_short.language_evidence, None);
+        assert!(too_short.utterances.is_empty());
+
+        let fallback_data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: None,
+            language_fell_back: true,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let fallback =
+            map_transcribe_result(Ok(fallback_data), None, context, "qwen3-asr").unwrap();
+        let evidence = fallback.language_evidence.expect("fallback pick evidence");
+        assert_eq!(evidence.allowed_mass, None);
+        assert!(evidence.fallback_used);
+        assert!(evidence.low_score);
     }
 
     #[test]

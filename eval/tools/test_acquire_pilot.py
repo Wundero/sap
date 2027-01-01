@@ -1657,6 +1657,30 @@ class SyntheticKeytermCorpusTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "placeholder"):
                 acquire_pilot.validate_generated_manifest(placeholder_human, data_dir)
 
+    def test_distractor_validation_normalizes_like_rust(self):
+        for language, term, text in [
+            ("en", "dont", "Don't"),
+            ("en", "don't", "dont"),
+            ("en", "cafe", "Café"),
+            ("en", "café", "cafe"),
+        ]:
+            with self.subTest(language=language, term=term, text=text):
+                item = {
+                    "id": "kt-distractor",
+                    "keyterms": {"kind": "distractor", "terms": [term]},
+                }
+                with self.assertRaisesRegex(RuntimeError, "distractor"):
+                    acquire_pilot.validate_keyterms_item(
+                        item, [{"language": language, "text": text}]
+                    )
+        acquire_pilot.validate_keyterms_item(
+            {
+                "id": "kt-distractor",
+                "keyterms": {"kind": "distractor", "terms": ["cafe"]},
+            },
+            [{"language": "fr", "text": "café"}],
+        )
+
     def test_keyterms_spec_covers_en_fr_es_terms_distractors_and_noise_silence(self):
         repo = Path(__file__).resolve().parents[2]
         spec = json.loads((repo / "eval/acquisition/keyterms-v1.json").read_text())

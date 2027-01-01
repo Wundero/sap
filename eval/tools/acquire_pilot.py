@@ -16,6 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -2126,19 +2127,152 @@ def acquire_synthetic_keyterms(source, data_dir):
     return items
 
 
-def _normalized_words(text):
-    return re.sub(r"[^\w]+", " ", str(text).lower()).split()
+_CHARACTER_SCORED_LANGUAGES = (
+    "zh",
+    "cmn",
+    "yue",
+    "ja",
+    "th",
+    "lo",
+    "km",
+    "my",
+    "bo",
+)
+_APOSTROPHES = ("'", "\u2019", "\u02bc")
 
 
-def _contains_term_sequence(text, term):
-    haystack = _normalized_words(text)
-    needle = _normalized_words(term)
-    if not needle or len(needle) > len(haystack):
-        return False
-    return any(
-        haystack[index : index + len(needle)] == needle
-        for index in range(len(haystack) - len(needle) + 1)
+def _base_language(language):
+    return re.split(r"[-_]", str(language or ""), maxsplit=1)[0].lower()
+
+
+def _is_combining_mark(character):
+    return unicodedata.category(character).startswith("M")
+
+
+def _strip_combining(text):
+    return "".join(
+        character
+        for character in unicodedata.normalize("NFD", text)
+        if not _is_combining_mark(character)
     )
+
+
+def _collapse_dotted_initialisms(text):
+    characters = list(text)
+    output = []
+    index = 0
+    while index < len(characters):
+        if characters[index].isalpha() and characters[index + 1 : index + 2] == ["."]:
+            cursor = index
+            letters = 0
+            while (
+                cursor + 1 < len(characters)
+                and characters[cursor].isalpha()
+                and characters[cursor + 1] == "."
+            ):
+                letters += 1
+                cursor += 2
+            if letters >= 2:
+                output.extend(characters[index:cursor:2])
+                index = cursor
+                continue
+        output.append(characters[index])
+        index += 1
+    return "".join(output)
+
+
+def _apply_language_rules(text, language):
+    if language == "en":
+        return _strip_combining(text)
+    if language == "de":
+        return (
+            text.replace("ß", "ss")
+            .replace("ä", "ae")
+            .replace("ö", "oe")
+            .replace("ü", "ue")
+        )
+    if language == "el":
+        return _strip_combining(text).replace("ς", "σ")
+    if language == "tr":
+        return text.replace("\u0307", "")
+    if language == "ru":
+        return text.replace("ё", "е")
+    if language == "ar":
+        return _strip_combining(text).translate(
+            str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ٱ": "ا", "ة": "ه", "ى": "ي"})
+        )
+    if language == "fa":
+        return _strip_combining(text.replace("\u200c", "")).translate(
+            str.maketrans(
+                {
+                    "أ": "ا",
+                    "إ": "ا",
+                    "آ": "ا",
+                    "ٱ": "ا",
+                    "ة": "ه",
+                    "ي": "ی",
+                    "ى": "ی",
+                    "ی": "ی",
+                    "ك": "ک",
+                    "ک": "ک",
+                }
+            )
+        )
+    return text
+
+
+def _word_tokens(text):
+    tokens = []
+    current = []
+    for character in text:
+        if character.isalnum() or _is_combining_mark(character):
+            current.append(character)
+        elif character in _APOSTROPHES:
+            continue
+        elif current:
+            tokens.append("".join(current))
+            current = []
+    if current:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _character_tokens(text):
+    tokens = []
+    for character in text:
+        if character.isalnum():
+            tokens.append(character)
+        elif _is_combining_mark(character) and tokens:
+            tokens[-1] += character
+    return tokens
+
+
+def _normalized_words(text, language):
+    base = _base_language(language)
+    composed = _collapse_dotted_initialisms(
+        unicodedata.normalize("NFKC", str(text)).lower()
+    )
+    processed = _apply_language_rules(composed, base)
+    if base in _CHARACTER_SCORED_LANGUAGES:
+        return _character_tokens(processed)
+    return _word_tokens(processed)
+
+
+def _reference_contains_term(segments, term):
+    for segment in segments:
+        language = segment.get("language", "")
+        haystack = _normalized_words(segment.get("text", ""), language)
+        needle = _normalized_words(term, language)
+        if (
+            needle
+            and len(haystack) >= len(needle)
+            and any(
+                haystack[index : index + len(needle)] == needle
+                for index in range(len(haystack) - len(needle) + 1)
+            )
+        ):
+            return True
+    return False
 
 
 def validate_keyterms_item(item, segments):
@@ -2159,7 +2293,6 @@ def validate_keyterms_item(item, segments):
         raise RuntimeError(
             f"item {item['id']!r} has more than {MAX_KEYTERMS} keyterms"
         )
-    reference_text = " ".join(segment.get("text", "") for segment in segments)
     seen = set()
     total_chars = 0
     for entry in terms:
@@ -2207,8 +2340,8 @@ def validate_keyterms_item(item, segments):
                 f"{MAX_KEYTERMS_TOTAL_CHARS} characters"
             )
         if kind == "distractor" and (
-            _contains_term_sequence(reference_text, term)
-            or any(_contains_term_sequence(reference_text, alt) for alt in alternates)
+            _reference_contains_term(segments, term)
+            or any(_reference_contains_term(segments, alt) for alt in alternates)
         ):
             raise RuntimeError(
                 f"item {item['id']!r} is a distractor but reference speaks keyterm {term!r}"

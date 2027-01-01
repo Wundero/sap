@@ -1,9 +1,10 @@
 # Admin control panel
 
-`apps/admin` is the deployment control panel. This slice (#119) provides the
-application foundation, sign-in, access control and deployment wiring; reporting
-and operations pages arrive in #120. The panel has its own Next.js image,
-Better Auth database and schema, and never reads sap's tables.
+`apps/admin` is the deployment control panel. The foundation and sign-in slice
+(#119) provides the application foundation, sign-in, access control and
+deployment wiring; the first #120 slice adds the reporting pages. The panel has
+its own Next.js image, Better Auth database and schema, and never reads sap's
+tables.
 
 The panel is **opt-in and off by default** in Compose and Helm. It is not public
 by default: Compose binds it to loopback, and Helm exposes only a `ClusterIP`
@@ -275,6 +276,48 @@ bun run --cwd apps/admin db:migrate
 bun run --cwd apps/admin dev
 ```
 
+## Reporting pages (#120)
+
+All reporting pages run on the Next server and call only the role-scoped admin
+API client; the browser never calls SAP directly or receives a credential or
+actor header. Pages redirect unauthenticated or denied people through the
+existing sign-in/denial shell.
+
+- `/` — **Overview**: tenant-price spend, raw/markup split, idle and overhead
+  cost, active sessions/work leases, queue delay, errors, cost by tenant and
+  performance summaries. Range filters are in the URL.
+- `/usage` — **Usage and costs**: toggle between usage and cost reports; filter
+  and group by tenant, app, internal user ID, recording, model, machine and
+  resource type; hour/day/month steps; cursor pagination and CSV export.
+- `/overhead` — **Overhead**: totals and rows by cause and tenant ID plus an
+  idle/overhead trend by hour/day/month.
+- `/performance` — **Performance**: throughput, latency percentiles, queue
+  delay, current queue depth and errors over time.
+- `/machines` — **Machines**: machine use, idle time/cost, utilization, missing
+  prices, plus cluster hardware, loaded models and placement metrics.
+- `/audit` — **Audit**: admin audit and model audit with filters and cursor
+  pagination. Before/after audit values and model parameters are filtered again
+  in the panel so names, free text, user references, transcripts and audio never
+  render.
+
+All filters are plain GET form fields kept in the URL so views can be shared.
+Estimated, unpriced and incomplete (settling) indicators are shown from the API
+indicators and row flags. Tables scroll horizontally, controls use native
+labels and the responsive layout works on a phone and by keyboard. `loading.tsx`
+and `error.tsx` provide route loading/error states, and each report has empty
+and per-section error states.
+
+CSV downloads use `/api/admin/export/{usage,costs,overhead,machines}`. The route
+handler checks the panel session and role capability, rebuilds an allowlisted
+query from the URL (never forwarding arbitrary query fields), adds
+`format=csv`, and fetches from SAP through the same server-only role credential
+and reported actor seam.
+
+The browser suite starts a local fake SAP admin API
+(`tests/browser/fake-sap.ts`) on `127.0.0.1:18080` so reporting views, role-
+scoped credentials, URL filters, CSV export, loading/empty/error states and
+privacy/no-PII guards are exercised without a full SAP server.
+
 ## Container image
 
 Build from the repository root:
@@ -342,7 +385,7 @@ bun run --cwd apps/admin build
 # database tests (requires a Postgres database; migrations run automatically):
 ADMIN_TEST_DATABASE_URL=postgres://admin:admin@localhost:55434/admin \
   bun run --cwd apps/admin test:integration
-# browser tests (starts the test IdP and Next dev server):
+# browser tests (starts the test IdP, fake SAP admin API and Next dev server):
 ADMIN_TEST_DATABASE_URL=postgres://admin:admin@localhost:55434/admin \
   bun run --cwd apps/admin test:browser
 docker compose -f docker/platform-compose.yml --profile admin --profile admin-idp config

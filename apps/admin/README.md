@@ -13,4 +13,6 @@ bun run --cwd apps/admin dev
 ```
 
 The panel database is separate from sap's; `ADMIN_DATABASE_URL` is required.
-Reporting and operations pages are intentionally not part of this slice.
+This slice includes the read-only reporting pages (overview, usage and costs,
+overhead, performance, machines and audit); tenant management, settings, models,
+email, access and spend-default pages are in the next slice.

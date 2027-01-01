@@ -1,6 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { browserTestCredentials, fakeSapUrl } from "./tests/browser/credentials";
+
+export { browserTestCredentials };
 
 const adminPort = 3001;
 const adminUrl = `http://127.0.0.1:${adminPort}`;
@@ -11,13 +14,6 @@ const databaseUrl =
   process.env.TEST_DATABASE_URL ??
   "postgres://admin:admin@localhost:55434/admin";
 const adminDir = dirname(fileURLToPath(import.meta.url));
-
-export const browserTestCredentials = {
-  viewer: "viewer-browser-secret",
-  billing: "billing-browser-secret",
-  operator: "operator-browser-secret",
-  owner: "owner-browser-secret",
-};
 
 export default defineConfig({
   testDir: "./tests/browser",
@@ -44,6 +40,13 @@ export default defineConfig({
     },
   ],
   webServer: [
+    {
+      command: "bun run tests/browser/fake-sap.ts",
+      cwd: adminDir,
+      url: `${fakeSapUrl}/__health`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 30_000,
+    },
     {
       command: "bun run server.ts",
       cwd: join(adminDir, "..", "admin-test-idp"),
@@ -76,7 +79,7 @@ export default defineConfig({
         ADMIN_SAML_SP_ENTITY_ID: `${adminUrl}/saml/metadata`,
         ADMIN_SAML_ENTRY_POINT: `${idpUrl}/saml/sso`,
         ADMIN_ALLOWED_GROUPS: "",
-        SAP_BASE_URL: "http://127.0.0.1:8080",
+        SAP_BASE_URL: fakeSapUrl,
         SAP_ADMIN_CREDENTIAL_VIEWER: browserTestCredentials.viewer,
         SAP_ADMIN_CREDENTIAL_BILLING: browserTestCredentials.billing,
         SAP_ADMIN_CREDENTIAL_OPERATOR: browserTestCredentials.operator,

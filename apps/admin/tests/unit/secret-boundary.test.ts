@@ -53,6 +53,8 @@ describe("admin credential browser boundary", () => {
       "src/lib/server/credentials.ts",
       "src/lib/server/admin-client-core.ts",
       "src/lib/server/admin-client.ts",
+      "src/lib/server/page-session.ts",
+      "src/lib/server/reporting.ts",
       "src/lib/server/session.ts",
     ]) {
       const source = readFileSync(join(adminRoot, file), "utf8");

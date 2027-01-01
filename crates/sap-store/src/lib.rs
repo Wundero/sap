@@ -10,6 +10,7 @@ mod idempotency;
 mod ledger;
 mod lifecycle;
 mod machines;
+mod oauth;
 mod ops;
 mod performance;
 mod quotas;
@@ -43,6 +44,10 @@ pub use ledger::{
 };
 pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use machines::{MachineHeartbeatRecord, MachineHourReconciliation};
+pub use oauth::{
+    NewOAuthClient, NewOAuthClientKey, OAuthClientAuthRecord, OAuthClientKeyRecord,
+    OAuthClientRecord, OAuthTokenPrincipal,
+};
 pub use ops::{
     AdminJobFilter, AdminJobModelRecord, AdminJobRecord, AdminModelEvaluationFilter,
     AdminModelEvaluationRecord, AdminModelShadowFilter, AdminModelShadowRecord,

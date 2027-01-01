@@ -5,6 +5,7 @@ pub mod cost;
 mod identity;
 mod keyterms;
 mod network;
+mod oauth;
 mod recording;
 mod session;
 mod speakers;
@@ -23,7 +24,7 @@ pub use cost::{
     PricedCostLine, PricingEngine, PurchaseType, UsageQuantities,
 };
 pub use identity::{
-    ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId, TenantState,
+    ApiKeyId, AppId, OAuthClientId, PrincipalId, ResourceKind, ResourceOwner, TenantId, TenantState,
 };
 pub use keyterms::{
     FindReplaceEntry, KeytermEntry, KeytermMatch, MAX_FIND_REPLACE_ENTRIES,
@@ -32,6 +33,10 @@ pub use keyterms::{
     MAX_PROMPT_CHARS, PREMADE_MODES, validate_find_replace, validate_keyterms, validate_prompt,
 };
 pub use network::{NetworkClass, NetworkClassifier, NetworkDirection, ObjectRequestKind};
+pub use oauth::{
+    OAUTH_ACCESS_TOKEN_TTL_SECONDS, OAuthClientKind, SUPPORTED_OAUTH_ALGORITHMS, subject_matches,
+    validate_oauth_algorithm, validate_subject_pattern,
+};
 pub use recording::{
     MAX_TRACK_RELATIONSHIPS, RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus,
     TrackRef, TrackRelationship, derive_recording_status, validate_track_relationships,

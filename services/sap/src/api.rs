@@ -93,6 +93,10 @@ fn register_public_routes(
         "/health" => [get: health],
         "/ready" => [get: ready],
         "/openapi/public.json" => [get: crate::openapi::public_openapi],
+        "/.well-known/oauth-authorization-server" => [
+            get: crate::oauth::authorization_server_metadata
+        ],
+        "/oauth/token" => [post: crate::oauth::token],
     )
 }
 
@@ -355,6 +359,17 @@ fn register_admin_protected_routes(
             put: crate::admin_settings::put_tenant_settings,
             delete: crate::admin_settings::delete_tenant_settings
         ],
+        "/v1/admin/oauth-clients" => [
+            get: crate::oauth_admin::list_oauth_clients,
+            post: crate::oauth_admin::create_oauth_client
+        ],
+        "/v1/admin/oauth-clients/{client_id}" => [
+            get: crate::oauth_admin::get_oauth_client,
+            delete: crate::oauth_admin::revoke_oauth_client
+        ],
+        "/v1/admin/oauth-clients/{client_id}/rotate" => [
+            post: crate::oauth_admin::rotate_oauth_client
+        ],
     )
 }
 
@@ -480,6 +495,7 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
         .unwrap_or_else(|| "unknown".into());
     let source_key = format!("source:{source}");
     let path = request.uri().path();
+    let admin_path = is_admin_path(path);
     let ticket = request.uri().query().and_then(|query| {
         query.split('&').find_map(|pair| {
             pair.strip_prefix("ticket=")
@@ -570,6 +586,9 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
         .and_then(|value| value.to_str().ok());
     match state.auth.authenticate(authorization).await {
         Ok(mut caller) => {
+            if caller.oauth_client && admin_path {
+                return ApiError::Forbidden.into_response();
+            }
             if let Err(error) = apply_reported_actor(request.headers(), &mut caller) {
                 return error.into_response();
             }
@@ -627,6 +646,10 @@ fn apply_user_reference(
         caller.user_reference = Some(value.to_owned());
     }
     Ok(())
+}
+
+fn is_admin_path(path: &str) -> bool {
+    path == "/openapi/admin.json" || path == "/v1/admin" || path.starts_with("/v1/admin/")
 }
 
 fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static str)> {

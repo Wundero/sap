@@ -562,9 +562,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 tracing::warn!(%error, "webhook history cleanup failed");
             }
+            if let Err(error) = cleanup_store.prune_expired_oauth_state().await {
+                tracing::warn!(%error, "oauth state cleanup failed");
+            }
         }
     });
-    let auth = AuthService::new(store.clone(), config.auth_mode);
+    let auth = AuthService::new(store.clone(), config.auth_mode).with_oauth_config(
+        sap_server::oauth::OAuthConfig {
+            issuer: config.oauth_issuer.clone(),
+            jwks_cache_ttl: std::time::Duration::from_secs(60),
+        },
+    );
     let auth = match config.oidc.clone() {
         Some(config) => auth.with_oidc(config),
         None => auth,

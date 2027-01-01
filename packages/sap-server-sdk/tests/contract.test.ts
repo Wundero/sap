@@ -144,7 +144,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(54);
+    expect(expected.size).toBe(57);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -591,6 +591,9 @@ const WRAPPER_EXCLUSIONS: Record<string, string> = {
   streamRecordingEvents: "WebSocket recording event stream",
   streamRecordingInput: "WebSocket recording input stream",
   attachSessionStream: "WebSocket session stream",
+  clusterMetrics: "low-level cluster metrics endpoint",
+  oauthAuthorizationServerMetadata: "OAuth metadata; token acquisition is handled by the OAuth credential helpers",
+  oauthToken: "OAuth token endpoint; use the OAuth credential helpers",
 };
 
 describe("SDK and OpenAPI contract sync", () => {
@@ -643,9 +646,9 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(54);
+    expect(allOperations).toHaveLength(57);
     expect(wrapped.size).toBe(47);
-    expect(excluded).toHaveLength(7);
+    expect(excluded).toHaveLength(10);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);
     expect(uncovered).toEqual([...excluded].sort());

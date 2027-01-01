@@ -538,6 +538,31 @@ export const ModelManifestSchema = z.object({
   models: z.array(ModelDescriptorSchema)
 }).loose();
 
+export const OAuthAuthorizationServerMetadataSchema = z.object({
+  grant_types_supported: z.array(z.string()),
+  issuer: z.string(),
+  response_types_supported: z.array(z.string()),
+  scopes_supported: z.array(z.string()),
+  token_endpoint: z.string(),
+  token_endpoint_auth_methods_supported: z.array(z.string())
+}).loose();
+
+export const OAuthTokenRequestSchema = z.object({
+  client_assertion: z.string().nullable().optional(),
+  client_assertion_type: z.string().nullable().optional(),
+  client_id: z.string().nullable().optional(),
+  client_secret: z.string().nullable().optional(),
+  grant_type: z.string(),
+  scope: z.string().nullable().optional()
+}).loose();
+
+export const OAuthTokenResponseSchema = z.object({
+  access_token: z.string(),
+  expires_in: z.number().int().min(0),
+  scope: z.string(),
+  token_type: z.string()
+}).loose();
+
 export const OpenApiDocumentSchema = z.record(z.string(), z.unknown());
 
 export const PolicyInputSchema = z.object({
@@ -634,6 +659,7 @@ export const RecordingTranscriptSchema = z.object({
   parts: z.array(RecordingTranscriptPartSchema),
   provisional: TranscriptSchema.nullable(),
   recording_id: z.uuid(),
+  settings_version: z.number().int().nullable(),
   status: z.enum(["recording","uploading","processing","ready","partial","failed"])
 }).loose();
 
@@ -683,6 +709,7 @@ export const SessionTranscriptSchema = z.object({
   provisional: TranscriptSchema.nullable(),
   provisional_transcripts: z.array(SessionTranscriptEntrySchema).optional(),
   session_id: z.uuid(),
+  settings_version: z.number().int().nullable(),
   status: z.enum(["open","closed"]),
   transcript: TranscriptSchema.nullable(),
   transcripts: z.array(SessionTranscriptEntrySchema)
@@ -721,7 +748,8 @@ export const TranscriptRevisionSchema = z.object({
 }).loose();
 
 export const TranscriptRevisionsSchema = z.object({
-  revisions: z.array(TranscriptRevisionSchema)
+  revisions: z.array(TranscriptRevisionSchema),
+  settings_version: z.number().int().nullable()
 }).loose();
 
 export const TtsRequestSchema = z.object({

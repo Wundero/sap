@@ -19,6 +19,7 @@ pub struct Config {
     pub admin_bind: Option<SocketAddr>,
     pub auth_mode: crate::auth::AuthMode,
     pub oidc: Option<crate::auth::OidcConfig>,
+    pub oauth_issuer: String,
     pub audio_stores: AudioStoreRegistry,
     pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
@@ -280,6 +281,7 @@ struct FileConfig {
     tenants: TenantsFileConfig,
     #[serde(default)]
     settings: SettingsFileConfig,
+    #[serde(default)]
     usage: UsageFileConfig,
     #[serde(default)]
     network: NetworkFileConfig,
@@ -594,6 +596,10 @@ impl Config {
         if std::env::var("SAP_AUTH_MODE").as_deref() == Ok("oidc") && oidc.is_none() {
             return Err("SAP_AUTH_MODE=oidc requires OIDC configuration".into());
         }
+        let oauth_issuer = std::env::var("SAP_OAUTH_ISSUER")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "https://sap.local".into());
         let roles = std::env::var("SAP_ROLES")
             .ok()
             .map(|roles| roles.split(',').map(str::trim).map(str::to_owned).collect())
@@ -816,6 +822,7 @@ impl Config {
             admin_bind,
             auth_mode,
             oidc,
+            oauth_issuer,
             audio_stores: build_stores(file.audio, &network)?,
             speaker_sources,
             api,

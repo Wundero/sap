@@ -69,7 +69,9 @@ use crate::auth::{Action, AuthCaller};
         crate::webhooks::verify_endpoint,
         crate::webhooks::rotate_secret,
         crate::webhooks::list_deliveries,
-        crate::webhooks::redeliver
+        crate::webhooks::redeliver,
+        crate::oauth::authorization_server_metadata,
+        crate::oauth::token
     ),
     components(schemas(
         crate::api::CreateJob,
@@ -165,7 +167,10 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::WebhookEndpoint,
         crate::wire::WebhookEndpointList,
         crate::wire::WebhookEndpointVerificationData,
-        crate::wire::WebhookEventEnvelope
+        crate::wire::WebhookEventEnvelope,
+        crate::oauth::OAuthTokenRequest,
+        crate::oauth::OAuthTokenResponse,
+        crate::oauth::OAuthAuthorizationServerMetadata
     )),
     modifiers(&ApiContract)
 )]
@@ -255,7 +260,12 @@ pub(crate) struct PublicApi;
         crate::admin_settings::settings_status,
         crate::admin_settings::get_tenant_settings,
         crate::admin_settings::put_tenant_settings,
-        crate::admin_settings::delete_tenant_settings
+        crate::admin_settings::delete_tenant_settings,
+        crate::oauth_admin::list_oauth_clients,
+        crate::oauth_admin::create_oauth_client,
+        crate::oauth_admin::get_oauth_client,
+        crate::oauth_admin::rotate_oauth_client,
+        crate::oauth_admin::revoke_oauth_client
     ),
     components(schemas(
         crate::wire::CreateTenant,
@@ -349,6 +359,16 @@ pub(crate) struct PublicApi;
         crate::settings::SettingChange,
         crate::settings::DangerousChange,
         sap_domain::TenantState,
+        sap_domain::OAuthClientKind,
+        crate::oauth_admin::OAuthJwkInput,
+        crate::oauth_admin::CreateOAuthClient,
+        crate::oauth_admin::OAuthClientKeyInfo,
+        crate::oauth_admin::OAuthClientInfo,
+        crate::oauth_admin::CreatedOAuthClient,
+        crate::oauth_admin::OAuthClientList,
+        crate::oauth_admin::RotateOAuthClient,
+        crate::oauth_admin::RotatedOAuthClient,
+        crate::oauth_admin::RevokedOAuthClient,
         crate::wire::OpenApiDocument
     )),
     modifiers(&ApiContract)

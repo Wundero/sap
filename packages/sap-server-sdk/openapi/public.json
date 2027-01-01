@@ -1775,6 +1775,134 @@
         ],
         "type": "object"
       },
+      "OAuthAuthorizationServerMetadata": {
+        "description": "Authorization server metadata response (RFC 8414).",
+        "properties": {
+          "grant_types_supported": {
+            "description": "Supported grant types.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "issuer": {
+            "description": "Issuer identifier.",
+            "type": "string"
+          },
+          "response_types_supported": {
+            "description": "Response types (empty because only client credentials are supported).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scopes_supported": {
+            "description": "Supported scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "token_endpoint": {
+            "description": "Token endpoint URL.",
+            "type": "string"
+          },
+          "token_endpoint_auth_methods_supported": {
+            "description": "Supported token endpoint authentication methods.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "issuer",
+          "token_endpoint",
+          "grant_types_supported",
+          "token_endpoint_auth_methods_supported",
+          "scopes_supported",
+          "response_types_supported"
+        ],
+        "type": "object"
+      },
+      "OAuthTokenRequest": {
+        "description": "Token endpoint request fields documented in OpenAPI; the handler parses\n`application/x-www-form-urlencoded` directly to support all client authentication methods.",
+        "properties": {
+          "client_assertion": {
+            "description": "Signed client assertion or trusted workload OIDC token.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_assertion_type": {
+            "description": "`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_id": {
+            "description": "Client identifier for body-authenticated clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_secret": {
+            "description": "Client secret for `client_secret_post`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant_type": {
+            "description": "Only `client_credentials` is supported.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Requested space-delimited scopes, bounded by the client's allowed scopes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "grant_type"
+        ],
+        "type": "object"
+      },
+      "OAuthTokenResponse": {
+        "description": "Successful token endpoint response.",
+        "properties": {
+          "access_token": {
+            "description": "Opaque bearer access token.",
+            "type": "string"
+          },
+          "expires_in": {
+            "description": "Token lifetime in seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "description": "Space-delimited granted scopes.",
+            "type": "string"
+          },
+          "token_type": {
+            "description": "Always `Bearer`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "scope"
+        ],
+        "type": "object"
+      },
       "OpenApiDocument": {
         "additionalProperties": true,
         "type": "object"
@@ -2499,6 +2627,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "settings_version": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "status": {
             "description": "Overall recording lifecycle.",
             "enum": [
@@ -2517,7 +2652,8 @@
           "status",
           "parts",
           "provisional",
-          "drafts"
+          "drafts",
+          "settings_version"
         ],
         "type": "object"
       },
@@ -2774,6 +2910,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "settings_version": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "status": {
             "description": "Lifecycle of a live session.",
             "enum": [
@@ -2805,7 +2948,8 @@
           "final_job_id",
           "transcript",
           "transcripts",
-          "provisional"
+          "provisional",
+          "settings_version"
         ],
         "type": "object"
       },
@@ -3344,10 +3488,18 @@
               "$ref": "#/components/schemas/TranscriptRevision"
             },
             "type": "array"
+          },
+          "settings_version": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
-          "revisions"
+          "revisions",
+          "settings_version"
         ],
         "type": "object"
       },
@@ -3818,9 +3970,65 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/.well-known/oauth-authorization-server": {
+      "get": {
+        "operationId": "oauthAuthorizationServerMetadata",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthAuthorizationServerMetadata"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Fetch OAuth authorization server metadata",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "operationId": "health",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
@@ -3841,9 +4049,123 @@
         ]
       }
     },
+    "/oauth/token": {
+      "post": {
+        "operationId": "oauthToken",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "description": "Token endpoint request fields documented in OpenAPI; the handler parses\n`application/x-www-form-urlencoded` directly to support all client authentication methods.",
+                "properties": {
+                  "client_assertion": {
+                    "description": "Signed client assertion or trusted workload OIDC token.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_assertion_type": {
+                    "description": "`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_id": {
+                    "description": "Client identifier for body-authenticated clients.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_secret": {
+                    "description": "Client secret for `client_secret_post`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "grant_type": {
+                    "description": "Only `client_credentials` is supported.",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "description": "Requested space-delimited scopes, bounded by the client's allowed scopes.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "grant_type"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthTokenResponse"
+                }
+              }
+            },
+            "description": "Successful token response"
+          },
+          "400": {
+            "description": "Invalid request, scope, or grant type"
+          },
+          "401": {
+            "description": "Invalid client authentication"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "429": {
+            "description": "Failed attempts rate limited"
+          }
+        },
+        "summary": "Exchange client credentials for an access token",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
     "/openapi/public.json": {
       "get": {
         "operationId": "openapiPublic",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3874,6 +4196,19 @@
     "/ready": {
       "get": {
         "operationId": "ready",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response"
@@ -3903,6 +4238,17 @@
             "name": "destination",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4006,6 +4352,17 @@
               "format": "int64",
               "type": "integer"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4035,6 +4392,42 @@
         ]
       }
     },
+    "/v1/cluster/metrics": {
+      "get": {
+        "operationId": "clusterMetrics",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read per-model cluster metrics",
+        "tags": [
+          "system"
+        ]
+      }
+    },
     "/v1/conversations": {
       "post": {
         "operationId": "createConversation",
@@ -4045,6 +4438,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4098,6 +4502,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4146,6 +4561,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4208,6 +4634,17 @@
               "maxLength": 255,
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4248,6 +4685,17 @@
             "name": "ticket",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4292,6 +4740,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4354,6 +4813,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4405,6 +4875,17 @@
               "maxLength": 255,
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4444,6 +4925,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4497,6 +4989,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4536,6 +5039,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4580,6 +5094,19 @@
     "/v1/models": {
       "get": {
         "operationId": "listModels",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -4624,6 +5151,17 @@
             "name": "file_name",
             "required": true,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4677,6 +5215,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4714,6 +5263,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4767,6 +5327,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4806,6 +5377,17 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
             }
           }
         ],
@@ -4868,6 +5450,17 @@
               "minimum": 0,
               "type": "integer"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4908,6 +5501,17 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -4980,6 +5584,17 @@
               "format": "int64",
               "type": "integer"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5038,6 +5653,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5071,6 +5697,17 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5131,6 +5768,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5201,6 +5849,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5243,6 +5902,17 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
             }
           }
         ],
@@ -5313,6 +5983,17 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5361,6 +6042,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5414,6 +6106,17 @@
               "maxLength": 255,
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -5463,6 +6166,17 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5523,6 +6237,17 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5566,6 +6291,17 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5605,6 +6341,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5658,6 +6405,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5688,6 +6446,17 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5738,6 +6507,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5797,6 +6577,17 @@
             "name": "destination",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5860,6 +6651,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5892,6 +6694,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -5954,6 +6767,17 @@
               "maxLength": 255,
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -6005,6 +6829,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -6048,6 +6883,19 @@
     "/v1/tts/stream": {
       "post": {
         "operationId": "streamTts",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -6098,6 +6946,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6130,6 +6989,17 @@
             "required": false,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -6182,6 +7052,17 @@
               "maxLength": 255,
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6214,6 +7095,19 @@
     "/v1/webhook-endpoints": {
       "get": {
         "operationId": "listWebhookEndpoints",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -6249,6 +7143,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -6302,6 +7207,17 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6343,6 +7259,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -6393,6 +7320,17 @@
             "required": false,
             "schema": {
               "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
               "type": "string"
             }
           }

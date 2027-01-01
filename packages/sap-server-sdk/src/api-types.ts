@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/.well-known/oauth-authorization-server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch OAuth authorization server metadata */
+        get: operations["oauthAuthorizationServerMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -15,6 +32,23 @@ export interface paths {
         get: operations["health"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange client credentials for an access token */
+        post: operations["oauthToken"];
         delete?: never;
         options?: never;
         head?: never;
@@ -81,6 +115,23 @@ export interface paths {
         };
         /** List model audit records */
         get: operations["listAuditRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/cluster/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read per-model cluster metrics */
+        get: operations["clusterMetrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1262,13 +1313,22 @@ export interface components {
             replace?: boolean;
             value: string;
         };
-        /** @description Why an utterance was flagged for review. */
+        /**
+         * @description Why an utterance was flagged for review.
+         * @enum {string}
+         */
         FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence" | "truncated_output" | "uncertain_speech_detection" | "prompt_echo" | "subtitle_credit";
         /** @description Counts of invented model text removed from a transcript. */
         InventedTextRemovals: {
-            /** @description Prompt-echo segments removed. */
+            /**
+             * Format: int64
+             * @description Prompt-echo segments removed.
+             */
             prompt_echo?: number;
-            /** @description Trailing subtitle-credit removals. */
+            /**
+             * Format: int64
+             * @description Trailing subtitle-credit removals.
+             */
             subtitle_credit?: number;
         };
         Job: {
@@ -1305,6 +1365,10 @@ export interface components {
             start_index: number;
             value: string;
         };
+        /**
+         * @description How an utterance's language was determined.
+         * @enum {string}
+         */
         LanguageSource: "detected" | "inherited" | "caller";
         LiveTicket: {
             /** Format: int64 */
@@ -1409,11 +1473,63 @@ export interface components {
             /** @description App-local user reference. */
             user_ref: string;
         };
+        /** @description Authorization server metadata response (RFC 8414). */
+        OAuthAuthorizationServerMetadata: {
+            /** @description Supported grant types. */
+            grant_types_supported: string[];
+            /** @description Issuer identifier. */
+            issuer: string;
+            /** @description Response types (empty because only client credentials are supported). */
+            response_types_supported: string[];
+            /** @description Supported scopes. */
+            scopes_supported: string[];
+            /** @description Token endpoint URL. */
+            token_endpoint: string;
+            /** @description Supported token endpoint authentication methods. */
+            token_endpoint_auth_methods_supported: string[];
+        };
+        /**
+         * @description Token endpoint request fields documented in OpenAPI; the handler parses
+         *     `application/x-www-form-urlencoded` directly to support all client authentication methods.
+         */
+        OAuthTokenRequest: {
+            /** @description Signed client assertion or trusted workload OIDC token. */
+            client_assertion?: string | null;
+            /** @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer`. */
+            client_assertion_type?: string | null;
+            /** @description Client identifier for body-authenticated clients. */
+            client_id?: string | null;
+            /** @description Client secret for `client_secret_post`. */
+            client_secret?: string | null;
+            /** @description Only `client_credentials` is supported. */
+            grant_type: string;
+            /** @description Requested space-delimited scopes, bounded by the client's allowed scopes. */
+            scope?: string | null;
+        };
+        /** @description Successful token endpoint response. */
+        OAuthTokenResponse: {
+            /** @description Opaque bearer access token. */
+            access_token: string;
+            /**
+             * Format: int64
+             * @description Token lifetime in seconds.
+             */
+            expires_in: number;
+            /** @description Space-delimited granted scopes. */
+            scope: string;
+            /** @description Always `Bearer`. */
+            token_type: string;
+        };
         OpenApiDocument: {
             [key: string]: unknown;
         };
         /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         Policy: {
+            /**
+             * @description Run optional forced word alignment for estimated word timings; default true.
+             * @default true
+             */
+            align_words?: boolean;
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicy"];
@@ -1421,8 +1537,6 @@ export interface components {
             draft_hints?: boolean;
             /** @default false */
             filter_filler_words?: boolean;
-            /** @description Run optional forced word alignment for estimated word timings; default true. */
-            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1446,6 +1560,11 @@ export interface components {
         };
         /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         PolicyInput: {
+            /**
+             * @description Run optional forced word alignment for estimated word timings; default true.
+             * @default true
+             */
+            align_words?: boolean;
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
@@ -1453,8 +1572,6 @@ export interface components {
             draft_hints?: boolean;
             /** @default false */
             filter_filler_words?: boolean;
-            /** @description Run optional forced word alignment for estimated word timings; default true. */
-            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1602,6 +1719,8 @@ export interface components {
             provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             recording_id: string;
+            /** Format: int64 */
+            settings_version: number | null;
             /**
              * @description Overall recording lifecycle.
              * @enum {string}
@@ -1681,6 +1800,8 @@ export interface components {
             provisional_transcripts?: components["schemas"]["SessionTranscriptEntry"][];
             /** Format: uuid */
             session_id: string;
+            /** Format: int64 */
+            settings_version: number | null;
             /**
              * @description Lifecycle of a live session.
              * @enum {string}
@@ -1738,6 +1859,11 @@ export interface components {
         };
         /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         TranscribePolicy: {
+            /**
+             * @description Run optional forced word alignment for estimated word timings; default true.
+             * @default true
+             */
+            align_words?: boolean;
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
@@ -1745,8 +1871,6 @@ export interface components {
             draft_hints?: boolean;
             /** @default false */
             filter_filler_words?: boolean;
-            /** @description Run optional forced word alignment for estimated word timings; default true. */
-            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1778,9 +1902,18 @@ export interface components {
             languages?: string[];
             /** @description Models that produced, failed, or were skipped for this result. */
             model_provenance: components["schemas"]["ModelProvenance"][];
-            /** @description Extra model time spent transcribing audio kept only by the second check. */
+            /**
+             * Format: int64
+             * @description Extra model time spent transcribing audio kept only by the second check.
+             */
             second_check_model_ms?: number | null;
-            /** @description Audio time in milliseconds not covered by retained transcription chunks. Silent windows and stock-phrase results dropped as invented count as skipped; audio sent to ASR and retained in the transcript does not. */
+            /**
+             * Format: int64
+             * @description Audio time in milliseconds not covered by retained transcription chunks.
+             *
+             *     Silent windows and stock-phrase results dropped as invented count as skipped;
+             *     audio sent to ASR and retained in the transcript does not.
+             */
             skipped_audio_ms?: number;
             /** @description Speaker or user identifiers whose reference snippets were missing or undecodable. */
             skipped_speaker_ids?: string[];
@@ -1861,6 +1994,17 @@ export interface components {
         };
         TranscriptRevisions: {
             revisions: components["schemas"]["TranscriptRevision"][];
+            /** Format: int64 */
+            settings_version: number | null;
+        };
+        /** @description How a speaker is identified in a transcript. */
+        TranscriptSpeaker: {
+            /** @description Optional caller-owned external identity resolved from snippets. */
+            external_id: string | null;
+            /** @description Cluster or identity label, stable within this transcript. */
+            id: string;
+            /** @description Optional display name resolved from a known speaker. */
+            name: string | null;
         };
         /** @description A range where earshot and the loudness second check disagreed. */
         TranscriptSpeechDisagreement: {
@@ -1874,15 +2018,6 @@ export interface components {
              * @description Start offset in milliseconds from the start of the audio object.
              */
             start_ms: number;
-        };
-        /** @description How a speaker is identified in a transcript. */
-        TranscriptSpeaker: {
-            /** @description Optional caller-owned external identity resolved from snippets. */
-            external_id: string | null;
-            /** @description Cluster or identity label, stable within this transcript. */
-            id: string;
-            /** @description Optional display name resolved from a known speaker. */
-            name: string | null;
         };
         /** @description One contiguous spoken unit. */
         TranscriptUtterance: {
@@ -1922,7 +2057,6 @@ export interface components {
              * @description Confidence of `language` in `[0.0, 1.0]`, or `None` when unknown.
              */
             language_confidence?: number | null;
-            /** @description How `language` was determined. */
             language_source?: null | components["schemas"]["LanguageSource"];
             speaker: null | components["schemas"]["TranscriptSpeaker"];
             /**
@@ -2029,10 +2163,57 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    oauthAuthorizationServerMetadata: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthAuthorizationServerMetadata"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2068,10 +2249,81 @@ export interface operations {
             };
         };
     };
+    oauthToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    /** @description Signed client assertion or trusted workload OIDC token. */
+                    client_assertion?: string | null;
+                    /** @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer`. */
+                    client_assertion_type?: string | null;
+                    /** @description Client identifier for body-authenticated clients. */
+                    client_id?: string | null;
+                    /** @description Client secret for `client_secret_post`. */
+                    client_secret?: string | null;
+                    /** @description Only `client_credentials` is supported. */
+                    grant_type: string;
+                    /** @description Requested space-delimited scopes, bounded by the client's allowed scopes. */
+                    scope?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful token response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthTokenResponse"];
+                };
+            };
+            /** @description Invalid request, scope, or grant type */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid client authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Failed attempts rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     openapiPublic: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2112,7 +2364,10 @@ export interface operations {
     ready: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2153,7 +2408,10 @@ export interface operations {
             query?: {
                 destination?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2206,7 +2464,10 @@ export interface operations {
                 purpose?: string;
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2244,11 +2505,55 @@ export interface operations {
             };
         };
     };
+    clusterMetrics: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     createConversation: {
         parameters: {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2294,7 +2599,10 @@ export interface operations {
     getConversation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
             };
@@ -2339,6 +2647,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2388,6 +2698,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2431,7 +2743,10 @@ export interface operations {
             query?: {
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
             };
@@ -2474,6 +2789,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2521,7 +2838,10 @@ export interface operations {
     uploadTurnAudio: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
                 turn_id: string;
@@ -2567,6 +2887,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 grant_id: string;
@@ -2612,6 +2934,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2657,7 +2981,10 @@ export interface operations {
     getJob: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 job_id: string;
             };
@@ -2702,6 +3029,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2747,7 +3076,10 @@ export interface operations {
     listModels: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2788,7 +3120,10 @@ export interface operations {
     getModelFile: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 model_id: string;
                 file_name: string;
@@ -2835,7 +3170,10 @@ export interface operations {
                 limit?: number;
                 cursor?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2878,6 +3216,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2925,7 +3265,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -2968,7 +3311,10 @@ export interface operations {
     deleteRecording: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3012,7 +3358,10 @@ export interface operations {
                 stream_id?: number;
                 channel_index?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3055,7 +3404,10 @@ export interface operations {
     uploadRecordingChunk: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3105,7 +3457,10 @@ export interface operations {
                 after?: number;
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3151,7 +3506,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3192,7 +3550,10 @@ export interface operations {
     finalizeRecording: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3241,6 +3602,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 recording_id: string;
@@ -3291,7 +3654,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3334,7 +3700,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3381,7 +3750,10 @@ export interface operations {
                 channel_index?: number;
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3426,6 +3798,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 recording_id: string;
@@ -3475,6 +3849,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3520,7 +3896,10 @@ export interface operations {
     getSession: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3566,7 +3945,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3609,7 +3991,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3654,6 +4039,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3699,7 +4086,10 @@ export interface operations {
     getSpeaker: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -3742,7 +4132,10 @@ export interface operations {
     deleteSpeaker: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -3785,6 +4178,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 speaker_id: string;
@@ -3834,7 +4229,10 @@ export interface operations {
             query?: {
                 destination?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -3881,7 +4279,10 @@ export interface operations {
     deleteSpeakerSample: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
                 sample_id: string;
@@ -3925,6 +4326,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3972,6 +4375,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 request_id: string;
@@ -4019,7 +4424,10 @@ export interface operations {
     streamExistingTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 request_id: string;
             };
@@ -4066,7 +4474,10 @@ export interface operations {
     streamTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4111,7 +4522,10 @@ export interface operations {
     cancelTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 request_id: string;
             };
@@ -4154,7 +4568,10 @@ export interface operations {
             query?: {
                 endpoint_id?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4197,6 +4614,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 delivery_id: string;
@@ -4240,7 +4659,10 @@ export interface operations {
     listWebhookEndpoints: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4283,6 +4705,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -4328,7 +4752,10 @@ export interface operations {
     deleteWebhookEndpoint: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 endpoint_id: string;
             };
@@ -4371,6 +4798,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 endpoint_id: string;
@@ -4416,6 +4845,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 endpoint_id: string;

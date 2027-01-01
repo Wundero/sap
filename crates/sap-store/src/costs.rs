@@ -643,8 +643,14 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let effective = effective_price_book_tx(&mut tx, &engine.book, Some(hour_start)).await?;
         let effective_engine = PricingEngine::new(effective);
-        let machine =
-            machine_context_tx(&mut tx, &effective_engine, machine_id, hour_start).await?;
+        let machine = machine_context_tx(
+            &mut tx,
+            &effective_engine,
+            machine_id,
+            hour_start,
+            Some(&end),
+        )
+        .await?;
         let quote = effective_engine.machine_quote(&machine);
         let attributed_text: String = sqlx::query_scalar(
             "SELECT COALESCE(SUM(raw_cost_usd), 0)::text FROM cost_records \
@@ -673,12 +679,9 @@ impl Store {
         let result = reconcile_machine_cost(&quote, uptime, attributed, overhead)
             .map_err(|error| StoreError::Validation(error.to_string()))?;
         let mut idle_lines = 0_u64;
-        if result.idle_cost_usd > Decimal::ZERO {
+        {
             let parts = quote.split_amount(result.idle_cost_usd);
             for (category, amount) in parts {
-                if amount == Decimal::ZERO {
-                    continue;
-                }
                 let (dimension, unit, unit_price) = match category {
                     sap_domain::cost::CostCategory::Gpu => (
                         "gpu_seconds",
@@ -1065,7 +1068,7 @@ async fn cost_lines_for_usage_tx(
     let engine = PricingEngine::new(book);
     let markup = tenant_markup_tx(tx, TenantId(row.tenant_id), Some(&row.occurred_at)).await?;
     let machine = if let Some(machine_id) = row.machine.as_deref() {
-        Some(machine_context_tx(tx, &engine, machine_id, &row.occurred_at).await?)
+        Some(machine_context_tx(tx, &engine, machine_id, &row.occurred_at, None).await?)
     } else {
         None
     };
@@ -1141,14 +1144,17 @@ async fn machine_context_tx(
     engine: &PricingEngine,
     machine_id: &str,
     at: &str,
+    before: Option<&str>,
 ) -> Result<MachineContext, StoreError> {
     let row = sqlx::query(
         "SELECT instance_type, hardware FROM machine_heartbeats \
          WHERE machine_id = $1 AND observed_at <= $2::timestamptz \
+           AND ($3::timestamptz IS NULL OR observed_at < $3::timestamptz) \
          ORDER BY observed_at DESC, id DESC LIMIT 1",
     )
     .bind(machine_id)
     .bind(at)
+    .bind(before)
     .fetch_optional(&mut **tx)
     .await?;
     let (instance_type, hardware) = match row {
@@ -1444,7 +1450,7 @@ async fn load_existing_cost_rows_tx(
                 markup_usd::text AS markup_usd, tenant_price_usd::text AS tenant_price_usd, \
                 price_source, priced, unpriced_reason, price_snapshot \
          FROM cost_records \
-         WHERE usage_record_id = $1 AND entry_kind = 'cost' \
+         WHERE usage_record_id = $1 AND entry_kind IN ('cost', 'adjustment') \
          ORDER BY id",
     )
     .bind(usage_record_id)

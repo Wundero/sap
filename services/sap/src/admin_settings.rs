@@ -687,6 +687,7 @@ pub(crate) async fn put_tenant_settings(
             Some(&author(&caller)),
         )
         .await?;
+    state.store.clear_tenant_quota_policies(tenant_id).await?;
     for (dimension, limit) in &limits {
         state
             .store
@@ -746,6 +747,7 @@ pub(crate) async fn delete_tenant_settings(
         .delete_tenant_setting_override(tenant_id)
         .await?;
     if deleted {
+        state.store.clear_tenant_quota_policies(tenant_id).await?;
         let defaults = state.store.tenant_default_limits().await?;
         for (dimension, limit) in defaults {
             state

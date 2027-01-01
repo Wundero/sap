@@ -290,13 +290,16 @@ fn aws_region_in_host(host: &str) -> Option<&str> {
             continue;
         }
         let rest = &host[index + 1..];
-        let direction_len = DIRECTIONS
+        let Some(direction_len) = DIRECTIONS
             .iter()
             .filter(|direction| {
                 rest.starts_with(**direction) && rest.as_bytes().get(direction.len()) == Some(&b'-')
             })
             .map(|direction| direction.len())
-            .max()?;
+            .max()
+        else {
+            continue;
+        };
         let digit = rest.as_bytes().get(direction_len + 1).copied()?;
         if !digit.is_ascii_digit() {
             continue;

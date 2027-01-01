@@ -33,6 +33,7 @@ async fn router_routes_and_openapi_documents_stay_in_sync() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

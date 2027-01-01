@@ -41,6 +41,7 @@ async fn state(
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     api::AppState {
         cluster,
+        scheduling: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),
         auth,

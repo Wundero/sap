@@ -39,6 +39,32 @@ test("generated Zod schemas enforce request shapes", () => {
   ).toBe(false);
 });
 
+test("generated policy and transcript schemas include expected languages and evidence", () => {
+  expect(
+    generatedZod.TranscribePolicySchema.safeParse({ expected_languages: ["en", "es"] }).success,
+  ).toBe(true);
+  expect(
+    generatedZod.TranscribePolicySchema.safeParse({ expected_languages: [] }).success,
+  ).toBe(false);
+  expect(
+    generatedZod.TranscriptSchema.safeParse({
+      status: "final",
+      language: "en",
+      language_evidence: { allowed_mass: 0.4, fallback_used: false, low_score: true },
+      utterances: [],
+      model_provenance: [],
+    }).success,
+  ).toBe(true);
+  expect(
+    generatedZod.TranscriptSchema.safeParse({
+      status: "final",
+      language: "en",
+      utterances: [],
+      model_provenance: [],
+    }).success,
+  ).toBe(true);
+});
+
 test("generated Zod source is up to date with the public spec", () => {
   const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
   const result = Bun.spawnSync(

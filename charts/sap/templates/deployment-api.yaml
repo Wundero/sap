@@ -30,10 +30,9 @@ spec:
         {{- with .Values.api.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- if .Values.api.podAnnotations }}
+      {{ $podAnnotations := mergeOverwrite (dict "prometheus.io/scrape" "true" "prometheus.io/path" "/metrics" "prometheus.io/port" (.Values.api.port | toString)) (deepCopy (.Values.api.podAnnotations | default dict)) }}
       annotations:
-        {{- toYaml .Values.api.podAnnotations | nindent 8 }}
-      {{- end }}
+        {{- toYaml $podAnnotations | nindent 8 }}
     spec:
       serviceAccountName: {{ include "sap.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ default .Values.shutdown.terminationGracePeriodSeconds .Values.api.terminationGracePeriodSeconds }}

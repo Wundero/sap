@@ -23,7 +23,7 @@ ARM64_URL = (
 ARM64_SHA256 = "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c"
 CPU_IMAGES = ("sap-server", "onnx-whisper", "onnx-parakeet", "onnx-diarization")
 CPU_MODEL_IMAGES = ("onnx-whisper", "onnx-parakeet", "onnx-diarization")
-GPU_IMAGES = ("vllm-qwen3-asr", "vllm-qwen3-tts", "torch-chatterbox")
+GPU_IMAGES = ("sap-server-gpu", "vllm-qwen3-tts", "torch-chatterbox")
 
 
 def job_block(text, name):

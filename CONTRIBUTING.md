@@ -27,8 +27,8 @@ Common commands:
 ```bash
 # Rust platform crates
 cargo test -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store
-cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -- --check
-cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --all-targets --all-features -- -D warnings
+cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-gpu-worker -p sap-server -- --check
+cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-gpu-worker -p sap-server --all-targets --all-features -- -D warnings
 
 # Client SDK
 cd packages/sap-client-sdk
@@ -38,7 +38,6 @@ bun run typecheck
 bun run lint
 
 # Python model services
-(cd services/vllm-qwen3-asr && uv sync --frozen && uv run pytest)
 (cd services/vllm-qwen3-tts && uv sync --frozen && uv run pytest)
 (cd services/torch-chatterbox && uv sync --frozen && uv run pytest)
 ```

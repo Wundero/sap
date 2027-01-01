@@ -70,10 +70,17 @@ export interface InventedTextRemovals {
   subtitle_credit?: number;
 }
 
+export interface LanguageEvidence {
+  allowed_mass: number | null;
+  fallback_used: boolean;
+  low_score: boolean;
+}
+
 export interface Transcript {
   invented_text_removed?: InventedTextRemovals;
   status: "provisional" | "final" | "superseded" | string;
   language?: string | null;
+  language_evidence?: LanguageEvidence | null;
   languages?: string[];
   utterances: TranscriptUtterance[];
   model_provenance?: ModelProvenance[];

@@ -109,6 +109,9 @@ async fn setup(lock_id: i64) -> TestServer {
         confidence: Default::default(),
         speech_second_check: Default::default(),
         filter_invented_text: true,
+        asr_batch: Default::default(),
+        gpu_worker: Default::default(),
+        worker_role: false,
     };
     let runtime = Arc::new(
         ModelPipelineRuntime::load_managed(config, None, DeploymentCompliance::default())
@@ -137,6 +140,7 @@ async fn setup(lock_id: i64) -> TestServer {
         compliance: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        scheduling: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -928,6 +932,7 @@ impl sap_processing::Transcriber for ShadowStub {
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: vec!["en".into()],
+            language_evidence: None,
         })
     }
 }

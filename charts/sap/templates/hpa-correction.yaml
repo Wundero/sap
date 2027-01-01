@@ -1,0 +1,31 @@
+{{- if and .Values.correction.enabled .Values.correction.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "sap.fullname" . }}-correction
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: correction
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "sap.fullname" . }}-correction
+  minReplicas: {{ .Values.correction.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.correction.autoscaling.maxReplicas }}
+  metrics:
+    {{- if .Values.correction.autoscaling.metrics }}
+    {{- toYaml .Values.correction.autoscaling.metrics | nindent 4 }}
+    {{- else }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.correction.autoscaling.targetCPUUtilizationPercentage }}
+    {{- end }}
+  {{- with .Values.correction.autoscaling.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

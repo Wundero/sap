@@ -104,6 +104,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 confidence: Default::default(),
                 speech_second_check: Default::default(),
                 filter_invented_text: true,
+                gpu_worker: sap_server::config::GpuWorkerConfig::default(),
+                worker_role: false,
+                asr_batch: sap_processing::BatchConfig::default(),
             },
             None,
             sap_processing::DeploymentCompliance::default(),
@@ -271,6 +274,7 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
 
     let owner_state = api::AppState {
         cluster: Some(owner.clone()),
+        scheduling: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
@@ -292,6 +296,7 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
     owner_forward.install(owner_state);
     let gateway_state = api::AppState {
         cluster: Some(non_owner.clone()),
+        scheduling: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),
         auth,

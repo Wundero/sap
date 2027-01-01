@@ -38,3 +38,30 @@ pub mod wake;
 pub mod webhooks;
 pub mod wire;
 pub mod worker;
+
+/// Scopes batched transcription requests to the owning tenant and application.
+pub(crate) fn apply_tenant_batch_isolation(
+    policy: &mut sap_processing::TranscribePolicy,
+    owner: sap_domain::ResourceOwner,
+) {
+    policy.batch_isolation_key = Some(format!("{}:{}", owner.tenant_id.0, owner.app_id.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_batch_isolation_uses_tenant_and_app() {
+        let owner = sap_domain::ResourceOwner {
+            tenant_id: sap_domain::TenantId::new(),
+            app_id: sap_domain::AppId::new(),
+        };
+        let mut policy = sap_processing::TranscribePolicy::default();
+        apply_tenant_batch_isolation(&mut policy, owner);
+        assert_eq!(
+            policy.batch_isolation_key,
+            Some(format!("{}:{}", owner.tenant_id.0, owner.app_id.0))
+        );
+    }
+}

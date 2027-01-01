@@ -116,10 +116,8 @@ impl CorrectionHandler {
             return Ok(None);
         }
         let wav = pcm16k_to_wav(&pcm[start..end]).map_err(|error| error.to_string())?;
-        let mut policy: TranscribePolicy =
-            serde_json::from_value(session.policy.clone()).unwrap_or_default();
-        policy.hints.clear();
-        let mut accurate = tokio::time::timeout(
+        let policy = correction_policy(&session.policy, window.owner);
+        let accurate = tokio::time::timeout(
             CORRECTION_TIMEOUT,
             self.transcriber.transcribe(
                 AudioInput {
@@ -160,6 +158,17 @@ impl CorrectionHandler {
             spans,
         }))
     }
+}
+
+fn correction_policy(
+    session_policy: &serde_json::Value,
+    owner: sap_domain::ResourceOwner,
+) -> TranscribePolicy {
+    let mut policy: TranscribePolicy =
+        serde_json::from_value(session_policy.clone()).unwrap_or_default();
+    policy.hints.clear();
+    crate::apply_tenant_batch_isolation(&mut policy, owner);
+    policy
 }
 
 async fn decode_session_chunks(chunks: &[Vec<u8>], media_type: &str) -> Result<Vec<i16>, String> {
@@ -302,6 +311,22 @@ mod tests {
         );
         assert!(disabled.invented_text_removed.is_empty());
     }
+
+    #[test]
+    fn correction_policy_scopes_batch_isolation_to_owner() {
+        let owner = sap_domain::ResourceOwner {
+            tenant_id: sap_domain::TenantId::new(),
+            app_id: sap_domain::AppId::new(),
+        };
+        let policy = correction_policy(
+            &serde_json::json!({"hints": ["secret"], "language": "en"}),
+            owner,
+        );
+        assert!(policy.hints.is_empty());
+        assert_eq!(
+            policy.batch_isolation_key,
+            Some(format!("{}:{}", owner.tenant_id.0, owner.app_id.0))
+        );    }
 
     #[tokio::test]
     async fn decode_session_chunks_streams_more_than_30s_audio() {

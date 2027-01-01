@@ -682,7 +682,8 @@ impl LiveSession {
     ) -> Result<Self, String> {
         let policy: TranscribePolicy =
             serde_json::from_value(record.policy.clone()).unwrap_or_default();
-        let policy = policy.resolved();
+        let mut policy = policy.resolved();
+        crate::apply_tenant_batch_isolation(&mut policy, owner);
         let requirements = state.compliance.requirements_for_policy(&record.policy);
         state
             .compliance

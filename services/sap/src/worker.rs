@@ -82,7 +82,7 @@ impl WorkHandler for TranscriptionHandler {
             .map_err(|_| HandlerError::new("invalid processing policy"))?;
         policy.validate().map_err(HandlerError::new)?;
         let mut policy = policy.resolved().for_channel();
-        policy.batch_isolation_key = Some(format!("{}:{}", owner.tenant_id.0, owner.app_id.0));
+        crate::apply_tenant_batch_isolation(&mut policy, owner);
         let drafts = if policy.draft_hints {
             match self.store.get_job_session_id(owner, claim.job_id).await {
                 Ok(Some(session_id)) => self

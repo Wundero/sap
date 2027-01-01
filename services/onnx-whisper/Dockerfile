@@ -14,6 +14,7 @@ RUN chmod +x /usr/local/bin/install-sherpa-onnx.sh \
 ENV SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib
 
 COPY --from=planner /app/recipe.json recipe.json
+COPY --from=planner /app/vendor vendor
 RUN cargo chef cook --release --recipe-path recipe.json --package onnx-whisper
 COPY . .
 RUN cargo build --release --package onnx-whisper

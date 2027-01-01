@@ -14,12 +14,16 @@ spec:
   minReplicas: {{ .Values.api.autoscaling.minReplicas }}
   maxReplicas: {{ .Values.api.autoscaling.maxReplicas }}
   metrics:
+    {{- if .Values.api.autoscaling.metrics }}
+    {{- toYaml .Values.api.autoscaling.metrics | nindent 4 }}
+    {{- else }}
     - type: Resource
       resource:
         name: cpu
         target:
           type: Utilization
           averageUtilization: {{ .Values.api.autoscaling.targetCPUUtilizationPercentage }}
+    {{- end }}
   {{- with .Values.api.autoscaling.behavior }}
   behavior:
     {{- toYaml . | nindent 4 }}

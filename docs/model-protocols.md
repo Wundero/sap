@@ -11,7 +11,7 @@
 - Primary Qwen3 ASR accepts OpenAI-compatible `/v1/chat/completions` with base64 audio.
 - These remain supported; no existing client breaks.
 
-## Bounded window protocol
+## Bounded window and batch protocol
 
 Workers wrap model transcription in `ChunkedTranscriber` (config
 `worker.asr_window_ms` / `SAP_ASR_WINDOW_MS`, default 30000 ms). It incrementally decodes
@@ -30,6 +30,38 @@ decoded PCM. Workers save each segment result with the audio, policy, and model 
 (including speaker-boundary hash) so retries resume from the first missing chunk and old
 `asr_window` results are not reused. Issue #133 will add audio language detection over
 detection chunks and join same-language PCM into segments up to the maximum before ASR.
+
+The scheduler (`worker.asr_batch_size` / `SAP_ASR_BATCH_SIZE`, default 4, maximum 64;
+`worker.asr_batch_wait_ms` / `SAP_ASR_BATCH_WAIT_MS`, default 20, `0` dispatches
+immediately; `worker.asr_max_parallel_segments` / `SAP_ASR_MAX_PARALLEL_SEGMENTS`,
+default 8) mixes clips from concurrent recordings, groups identical policies and similar
+clip lengths, and round-robins per recording and across policy/length groups so a busy
+recording or bucket cannot starve waiting work. Workers set an internal
+`tenant:app` isolation key on the policy, which partitions batches so even identical
+policies from different tenants never share a model batch. Queued audio is bounded
+(`max_queued_bytes`, default 32 MiB), each recording keeps at most
+`max_parallel_segments` clips and bounded encoded bytes in flight, and PCM is dropped
+after encoding each window. Results are reordered by segment index and saved individually
+with the audio, policy, and model identity so retries skip finished windows; a failed clip
+fails only its own slot. Batches that report out-of-memory reduce the learned batch limit,
+re-split queued chunks, retry only the failed clips, and gradually recover the limit after
+full successful batches; a model panic fails only its batch's callers instead of hanging
+queued work. Per-clip errors stay in their recording's result.
+
+The streaming decoder uses bounded input/output channels (capacity 2) and a bounded PCM
+buffer; finish is streamed into the windower chunk by chunk. Callers that push without
+draining receive a backpressure error after the bounded buffer fills instead of unbounded
+growth. The GPU supervisor splits child requests under the 128 MiB frame cap using the
+base64+policy size estimate, returning a per-clip error for a single oversized clip, so
+large configured batches cannot repeatedly crash the child.
+
+The GPU child forwards each batch through `Engine::transcribe_batch` (with the request
+cancel handle); `transcribe-cpp` uses `run_batch` for supported loaded architectures.
+Qwen and Parakeet batch encoder/prefill and decode; Cohere and Whisper 0.6.0 batch only
+the decoder while the encoder stays serial per utterance/clip, so their gains are
+decoder-only. Unknown architectures run clips serially inside the child. Per-clip
+truncation/repetition partials map through the same shared `map_transcribe_result` path
+as single clips, returning a finished transcript with warning instead of failing the job.
 
 ## Storage-source protocol
 

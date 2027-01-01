@@ -45,6 +45,7 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });
@@ -177,6 +178,7 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     };
@@ -286,6 +288,7 @@ async fn finalize_locks_session_against_racing_chunk() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     };
@@ -415,6 +418,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });
@@ -690,6 +694,7 @@ async fn audio_upload_publishes_linked_recording_and_job() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });
@@ -790,6 +795,7 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });

@@ -10,6 +10,7 @@ import {
   CreateRegistrationTokenSchema,
   ApproveMetadataDocumentSchema,
   CreateSessionSchema,
+  CreateSignupRequestSchema,
   CreateSpeakerSchema,
   CreateTtsResourceSchema,
   CreateTurnSchema,
@@ -22,6 +23,7 @@ import {
   PanelEmailMessageRequestSchema,
   PrivacyJobCreatedSchema,
   PrivacyJobInfoSchema,
+  RecoverSignupRequestSchema,
   RetryRecordingTranscriptionSchema,
   RotateKeySchema,
   RotateOAuthClientSchema,
@@ -60,6 +62,7 @@ import type {
   CreateRegistrationTokenInput,
   CreateRecordingInput,
   CreateSessionInput,
+  CreateSignupInput,
   CreateSpeakerInput,
   CreateTtsResourceInput,
   CreatedConversation,
@@ -107,6 +110,7 @@ import type {
   RecordingEvents,
   RecordingPage,
   RecordingTranscript,
+  RecoverSignupInput,
   RegistrationTokenInfo,
   RegistrationTokenPage,
   RevokedGrant,
@@ -121,6 +125,8 @@ import type {
   SessionTranscript,
   SetBudgetAlertsInput,
   SetSpendLimitInput,
+  SignupAccepted,
+  SignupOptions,
   SpendLimit,
   Speaker,
   TranscribePolicy,
@@ -204,6 +210,8 @@ const confirmEmailVerificationInput = EmailVerificationConfirmRequestSchema;
 const unsubscribeEmailInput = EmailUnsubscribeRequestSchema;
 const privacyJobCreatedSchema = PrivacyJobCreatedSchema;
 const privacyJobInfoSchema = PrivacyJobInfoSchema;
+const createSignupInput = CreateSignupRequestSchema;
+const recoverSignupInput = RecoverSignupRequestSchema;
 
 function queryString(
   query: Record<string, string | number | boolean | undefined> = {},
@@ -1293,6 +1301,25 @@ export function createSapClient(options: SapClientOptions) {
     },
   };
 
+  const signup = {
+    options(request: RequestOptions = {}): Promise<SignupOptions> {
+      return transport.request({ method: "GET", path: "/v1/signup", options: request });
+    },
+    async start(input: CreateSignupInput, request: RequestOptions = {}): Promise<SignupAccepted> {
+      const body = createSignupInput.parse(input);
+      return transport.request({ method: "POST", path: "/v1/signup", body, options: request });
+    },
+    async recover(input: RecoverSignupInput, request: RequestOptions = {}): Promise<SignupAccepted> {
+      const body = recoverSignupInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: "/v1/signup/recover",
+        body,
+        options: request,
+      });
+    },
+  };
+
   const email = {
     async sendMessage(
       input: PanelEmailMessageInput,
@@ -1457,6 +1484,7 @@ export function createSapClient(options: SapClientOptions) {
     contacts,
     email,
     privacy,
+    signup,
     request,
     requestRaw,
   };

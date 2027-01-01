@@ -1162,11 +1162,42 @@ export interface PanelEmailMessageInput {
   token?: string | null;
 }
 
+export type SignupMode = "invite" | "approval" | "open" | "closed";
+
+export interface CreateSignupInput {
+  tenant_name: string;
+  email: string;
+  invite_token?: string | null;
+}
+
+export interface RecoverSignupInput {
+  email: string;
+}
+
+export interface SignupAccepted {
+  accepted: boolean;
+}
+
+export interface SignupOptions {
+  mode: SignupMode;
+  invite_required: boolean;
+}
+
+export interface SignupCredential {
+  tenant_id: string;
+  id: string;
+  principal_id: string;
+  key: string;
+  scopes: string[];
+}
+
 export interface EmailVerificationConfirmed {
   verified: boolean;
   purpose: "contact" | "signup";
   tenant_id: string | null;
   contact_id: string | null;
+  signup_status?: "active" | "pending" | "unavailable" | null;
+  credential?: SignupCredential | null;
 }
 
 export interface EmailUnsubscribed {

@@ -1343,6 +1343,32 @@
         },
         "type": "object"
       },
+      "CreateSignupRequest": {
+        "additionalProperties": false,
+        "description": "Public sign-up request.",
+        "properties": {
+          "email": {
+            "description": "Email address to verify before activation or credential release.",
+            "type": "string"
+          },
+          "invite_token": {
+            "description": "Single-use admin invite token for invite mode.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_name": {
+            "description": "Requested tenant display name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_name",
+          "email"
+        ],
+        "type": "object"
+      },
       "CreateSpeaker": {
         "additionalProperties": false,
         "properties": {
@@ -2108,9 +2134,27 @@
               "null"
             ]
           },
+          "credential": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SignupCredential",
+                "description": "Show-once tenant credential issued after a verified sign-up."
+              }
+            ]
+          },
           "purpose": {
             "description": "`contact` or `signup`.",
             "type": "string"
+          },
+          "signup_status": {
+            "description": "Sign-up state after completing a sign-up verification, when applicable.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "tenant_id": {
             "description": "Owning tenant, when the token was tenant-scoped.",
@@ -4768,6 +4812,20 @@
         ],
         "type": "object"
       },
+      "RecoverSignupRequest": {
+        "additionalProperties": false,
+        "description": "Public sign-up credential recovery request.",
+        "properties": {
+          "email": {
+            "description": "Email address previously used for sign-up.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
       "RedeliveredWebhook": {
         "properties": {
           "id": {
@@ -5302,6 +5360,98 @@
         },
         "required": [
           "limit_usd"
+        ],
+        "type": "object"
+      },
+      "SignupAccepted": {
+        "description": "Uniform accepted response for public sign-up requests.",
+        "properties": {
+          "accepted": {
+            "description": "Always true for a well-formed request.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "type": "object"
+      },
+      "SignupCredential": {
+        "description": "Show-once tenant credential returned after email verification.",
+        "properties": {
+          "id": {
+            "description": "API key identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "key": {
+            "description": "One-time secret value; the server stores only its hash.",
+            "type": "string"
+          },
+          "principal_id": {
+            "description": "Principal owning the key.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "scopes": {
+            "description": "Granted tenant administrator scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tenant_id": {
+            "description": "Tenant identifier.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "id",
+          "principal_id",
+          "key",
+          "scopes"
+        ],
+        "type": "object"
+      },
+      "SignupOptions": {
+        "description": "Public sign-up mode options.",
+        "properties": {
+          "invite_required": {
+            "description": "Whether an invite token is required to start sign-up.",
+            "type": "boolean"
+          },
+          "mode": {
+            "description": "`invite`, `approval`, `open`, or `closed`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "invite_required"
+        ],
+        "type": "object"
+      },
+      "SignupVerificationOutcome": {
+        "description": "Result of completing a verified sign-up request.",
+        "properties": {
+          "status": {
+            "description": "`active`, `pending`, or `unavailable`.",
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Tenant identifier, when a tenant exists.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "tenant_id"
         ],
         "type": "object"
       },
@@ -12206,6 +12356,159 @@
         "summary": "Get a session transcript",
         "tags": [
           "sessions"
+        ]
+      }
+    },
+    "/v1/signup": {
+      "get": {
+        "operationId": "getSignupOptions",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignupOptions"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Get public tenant sign-up mode options",
+        "tags": [
+          "signup"
+        ]
+      },
+      "post": {
+        "operationId": "startSignup",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSignupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignupAccepted"
+                }
+              }
+            },
+            "description": "Accepted uniformly"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Sign-up is closed"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        },
+        "summary": "Start a tenant sign-up or resend a sign-up verification email",
+        "tags": [
+          "signup"
+        ]
+      }
+    },
+    "/v1/signup/recover": {
+      "post": {
+        "operationId": "recoverSignup",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoverSignupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignupAccepted"
+                }
+              }
+            },
+            "description": "Accepted uniformly"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        },
+        "summary": "Re-verify a sign-up email to recover a lost credential response",
+        "tags": [
+          "signup"
         ]
       }
     },

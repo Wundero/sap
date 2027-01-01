@@ -181,7 +181,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(112);
+    expect(expected.size).toBe(115);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -688,8 +688,8 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(112);
-    expect(wrapped.size).toBe(97);
+    expect(allOperations).toHaveLength(115);
+    expect(wrapped.size).toBe(100);
     expect(excluded).toHaveLength(15);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);

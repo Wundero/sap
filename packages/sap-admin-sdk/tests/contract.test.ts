@@ -36,6 +36,15 @@ describe("generated typed admin client", () => {
     expect(operations.listAdminMachineCosts.path).toBe("/v1/admin/costs/machines");
     expect(operations.listAdminOverheadCosts.path).toBe("/v1/admin/costs/overhead");
     expect(operations.getAdminPerformance.path).toBe("/v1/admin/performance");
+    expect(operations.createTenantInvite.method).toBe("POST");
+    expect(operations.listTenantInvites.path).toBe("/v1/admin/tenant-invites");
+    expect(operations.revokeTenantInvite.method).toBe("DELETE");
+    expect(operations.approveTenantSignup.path).toBe(
+      "/v1/admin/tenants/{tenant_id}/approve",
+    );
+    expect(operations.rejectTenantSignup.path).toBe(
+      "/v1/admin/tenants/{tenant_id}/reject",
+    );
     expect(Object.keys(operations)).not.toContain("createJob");
     expect(Object.keys(operations)).not.toContain("listRecordings");
   });

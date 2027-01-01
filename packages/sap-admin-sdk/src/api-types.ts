@@ -92,9 +92,11 @@ export interface components {
     CreatedModelEvaluation: { id: string; };
     CreatedOAuthClient: { client: components["schemas"]["OAuthClientInfo"]; secret?: string | null; };
     CreatedTenant: { id: string; state: components["schemas"]["TenantState"]; };
+    CreatedTenantInvite: { invite: components["schemas"]["TenantInviteInfo"]; token: string; };
     CreateModelEvaluation: { candidate_system: string; checksum: string; current_system: string; golden_commit: string; golden_version: string; metrics: Array<components["schemas"]["AdminModelEvaluationMetric"]>; missing_items?: number; model_id: string; model_version: string; passed: boolean; split: string; };
     CreateOAuthClient: { allowed_algorithms?: Array<string>; allowed_scopes?: Array<string>; app_id: string; aws_role_arn?: string | null; client_type: components["schemas"]["OAuthClientKind"]; jwks?: Array<components["schemas"]["OAuthJwkInput"]>; jwks_url?: string | null; name: string; workload_audience?: string | null; workload_issuer?: string | null; workload_subject_patterns?: Array<string>; };
-    CreateTenant: { name: string; state?: "pending" | "active" | "suspended" | "deleting"; };
+    CreateTenant: { name: string; state?: "pending" | "active" | "suspended" | "deleting" | "rejected"; };
+    CreateTenantInviteRequest: { compliance_level?: string | null; email: string; expires_in_seconds?: number | null; limits?: Record<string, number> | null; markup_bps?: number | null; spend_limit_usd?: string | null; };
     CreateTenantKey: { expires_at?: string | null; role?: string; scopes?: Array<string>; };
     DangerousChange: { loosens_compliance: boolean; shortens_audit_retention: boolean; };
     DeletedResource: { deleted: boolean; };
@@ -132,15 +134,17 @@ export interface components {
     TenantApiKeyInfo: { created_at: string; expires_at?: string | null; id: string; last_used_at?: string | null; principal_id: string; revoked_at?: string | null; role: string; scopes: Array<string>; };
     TenantApiKeyList: { keys: Array<components["schemas"]["TenantApiKeyInfo"]>; next_cursor?: string | null; };
     TenantInfo: { created_at: string; id: string; name: string; state: components["schemas"]["TenantState"]; updated_at: string; };
+    TenantInviteInfo: { consumed_at: string | null; consumed_tenant_id: string | null; created_at: string; expires_at: string; id: string; preset_compliance_level: string | null; preset_limits: Record<string, number>; preset_markup_bps: number | null; preset_spend_limit_usd: string | null; revoked_at: string | null; status: string; };
+    TenantInviteList: { invites: Array<components["schemas"]["TenantInviteInfo"]>; next_cursor?: string | null; };
     TenantList: { next_cursor?: string | null; tenants: Array<components["schemas"]["TenantInfo"]>; };
-    TenantState: "pending" | "active" | "suspended" | "deleting";
+    TenantState: "pending" | "active" | "suspended" | "deleting" | "rejected";
     UpdateAdminCredential: { expires_at?: string | null; scopes?: Array<string> | null; };
     UpdateApp: { name: string; };
     UpdateKey: { expires_at?: string | null; scopes?: Array<string> | null; };
     UpdateOidcIdentity: { disabled?: boolean | null; role?: "member" | "viewer"; scopes?: Array<string> | null; };
     UpdateQuota: { limit_value: number; };
     UpdateSpendDefaultsRequest: { admin_limit_usd: string | null; alert_amounts_usd?: Array<string> | null; apply_to_existing?: boolean; period_length: number; period_start_date?: string; period_unit: "day" | "week" | "month"; reason?: string; tenant_limit_usd: string | null; };
-    UpdateTenant: { name?: string | null; state?: "pending" | "active" | "suspended" | "deleting"; };
+    UpdateTenant: { name?: string | null; state?: "pending" | "active" | "suspended" | "deleting" | "rejected"; };
     ValidationOutcome: { changes: Array<components["schemas"]["SettingChange"]>; dangerous: components["schemas"]["DangerousChange"]; errors: Array<string>; valid: boolean; warnings: Array<string>; };
     };
 }
@@ -1046,6 +1050,42 @@ export interface operations {
         200: { content: { "application/json": components["schemas"]["SpendDefaultsInfo"] } };
         };
     };
+    listTenantInvites: {
+        parameters: {
+            query?: { limit?: number; cursor?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["TenantInviteList"] } };
+        };
+    };
+    createTenantInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["CreateTenantInviteRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["CreatedTenantInvite"] } };
+        };
+    };
+    revokeTenantInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { invite_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["TenantInviteInfo"] } };
+        };
+    };
     listTenants: {
         parameters: {
             query?: { state?: components["schemas"]["TenantState"]; limit?: number; cursor?: string; };
@@ -1118,6 +1158,18 @@ export interface operations {
         200: { content: { "application/json": components["schemas"]["TenantInfo"] } };
         };
     };
+    approveTenantSignup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["TenantInfo"] } };
+        };
+    };
     getAdminBudgetAlerts: {
         parameters: {
             query?: never;
@@ -1176,6 +1228,18 @@ export interface operations {
         requestBody?: { content: { "application/json": components["schemas"]["CreateTenantKey"] } };
         responses: {
         200: { content: { "application/json": components["schemas"]["CreatedKey"] } };
+        };
+    };
+    rejectTenantSignup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["TenantInfo"] } };
         };
     };
     getTenantSettings: {

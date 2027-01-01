@@ -85,6 +85,24 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
     ("CreatedApp", &["id", "principal_id"]),
     ("CreatedKey", &["id", "key"]),
     ("CreatedTenant", &["id", "state"]),
+    ("CreatedTenantInvite", &["invite", "token"]),
+    (
+        "TenantInviteInfo",
+        &[
+            "id",
+            "status",
+            "preset_limits",
+            "preset_spend_limit_usd",
+            "preset_markup_bps",
+            "preset_compliance_level",
+            "expires_at",
+            "revoked_at",
+            "consumed_at",
+            "consumed_tenant_id",
+            "created_at",
+        ],
+    ),
+    ("TenantInviteList", &["invites", "next_cursor"]),
     ("DeletedResource", &["deleted"]),
     ("DestinationInfo", &["name"]),
     ("DestinationList", &["destinations", "next_cursor"]),
@@ -908,6 +926,13 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "limit_usd"
             | "triggered_at"
             | "batch_id"
+            | "mode"
+            | "invite_id"
+            | "recovered"
+            | "preset_limits"
+            | "preset_spend_limit_usd"
+            | "preset_markup_bps"
+            | "preset_compliance_level"
     ) || (key == "name" && target_type == "tenant")
 }
 

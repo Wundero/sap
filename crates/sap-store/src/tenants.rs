@@ -102,7 +102,7 @@ async fn defaults_in_tx(
         .collect()
 }
 
-async fn create_tenant_tx(
+pub(crate) async fn create_tenant_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: TenantId,
     name: &str,

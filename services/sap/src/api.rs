@@ -110,6 +110,11 @@ fn register_public_routes(
         ],
         "/v1/email/unsubscribe" => [post: crate::email_messages::unsubscribe_email],
         "/v1/privacy/audio/{token}" => [get: crate::privacy::download_audio],
+        "/v1/signup" => [
+            get: crate::signup::signup_options,
+            post: crate::signup::start_signup
+        ],
+        "/v1/signup/recover" => [post: crate::signup::recover_signup],
     );
     router.route(
         "/v1/email/ses/notifications",
@@ -344,6 +349,19 @@ fn register_admin_protected_routes(
         ],
         "/v1/admin/tenants/{tenant_id}/activate" => [
             post: crate::admin::activate_tenant
+        ],
+        "/v1/admin/tenants/{tenant_id}/approve" => [
+            post: crate::signup::approve_pending_tenant
+        ],
+        "/v1/admin/tenants/{tenant_id}/reject" => [
+            post: crate::signup::reject_pending_tenant
+        ],
+        "/v1/admin/tenant-invites" => [
+            get: crate::signup::list_tenant_invites,
+            post: crate::signup::create_tenant_invite
+        ],
+        "/v1/admin/tenant-invites/{invite_id}" => [
+            delete: crate::signup::revoke_tenant_invite
         ],
         "/v1/admin/tenants/{tenant_id}/keys" => [
             get: crate::admin::list_tenant_keys,

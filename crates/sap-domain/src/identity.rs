@@ -65,6 +65,8 @@ pub enum TenantState {
     Suspended,
     /// Tenant content and credentials are being removed.
     Deleting,
+    /// A pending sign-up was rejected by an administrator.
+    Rejected,
 }
 
 impl TenantState {
@@ -76,6 +78,7 @@ impl TenantState {
             Self::Active => "active",
             Self::Suspended => "suspended",
             Self::Deleting => "deleting",
+            Self::Rejected => "rejected",
         }
     }
 
@@ -87,6 +90,7 @@ impl TenantState {
             "active" => Some(Self::Active),
             "suspended" => Some(Self::Suspended),
             "deleting" => Some(Self::Deleting),
+            "rejected" => Some(Self::Rejected),
             _ => None,
         }
     }
@@ -100,14 +104,18 @@ impl TenantState {
                 | (Self::Active, Self::Active)
                 | (Self::Suspended, Self::Suspended)
                 | (Self::Deleting, Self::Deleting)
+                | (Self::Rejected, Self::Rejected)
         ) {
             return true;
         }
         matches!(
             (self, next),
-            (Self::Pending, Self::Active | Self::Deleting)
-                | (Self::Active, Self::Suspended | Self::Deleting)
+            (
+                Self::Pending,
+                Self::Active | Self::Rejected | Self::Deleting
+            ) | (Self::Active, Self::Suspended | Self::Deleting)
                 | (Self::Suspended, Self::Active | Self::Deleting)
+                | (Self::Rejected, Self::Deleting)
         )
     }
 }

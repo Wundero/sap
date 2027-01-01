@@ -279,8 +279,10 @@ The endpoint consumes per-tenant and per-address hourly limits and returns the s
 `202 {"accepted": true}` response whether an address is unknown, known, unverified,
 verified, or suppressed, so callers cannot probe addresses. Verification tokens supplied
 by panels are stored only as hashes too. `sap` implements enqueue seams for sign-up,
-budget/spend, suspension/deletion, credential, and admin alerts; budget alert rules,
-sign-up flows, panel UIs, and admin email pages remain in later slices.
+budget/spend, suspension/deletion, credential, and admin alerts. Tenant sign-up uses the
+`verify_email`, `tenant_invite`, `signup_approved`, `signup_rejected`, and
+`admin_signup_waiting` messages as described in [signup.md](signup.md); budget alert
+rules, panel UIs, and admin email pages remain in later slices.
 
 ## Retention and privacy
 

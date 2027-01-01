@@ -145,6 +145,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  approveTenantSignup: {
+    operationId: "approveTenantSignup",
+    method: "POST",
+    path: "/v1/admin/tenants/{tenant_id}/approve",
+    summary: "Approve a pending tenant sign-up",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   bindOidcIdentity: {
     operationId: "bindOidcIdentity",
     method: "POST",
@@ -240,6 +255,21 @@ export const operations = {
     method: "POST",
     path: "/v1/admin/tenants",
     summary: "Create a tenant",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  createTenantInvite: {
+    operationId: "createTenantInvite",
+    method: "POST",
+    path: "/v1/admin/tenant-invites",
+    summary: "Create a single-use tenant invitation",
     tag: "admin",
     pathParams: [],
     queryParams: [],
@@ -1105,6 +1135,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listTenantInvites: {
+    operationId: "listTenantInvites",
+    method: "GET",
+    path: "/v1/admin/tenant-invites",
+    summary: "List tenant invitations",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["limit", "cursor"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listTenantKeys: {
     operationId: "listTenantKeys",
     method: "GET",
@@ -1255,6 +1300,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  rejectTenantSignup: {
+    operationId: "rejectTenantSignup",
+    method: "POST",
+    path: "/v1/admin/tenants/{tenant_id}/reject",
+    summary: "Reject a pending tenant sign-up",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   restoreSettings: {
     operationId: "restoreSettings",
     method: "POST",
@@ -1307,6 +1367,21 @@ export const operations = {
     summary: "Revoke an OAuth client",
     tag: "admin",
     pathParams: ["client_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  revokeTenantInvite: {
+    operationId: "revokeTenantInvite",
+    method: "DELETE",
+    path: "/v1/admin/tenant-invites/{invite_id}",
+    summary: "Revoke a tenant invitation",
+    tag: "admin",
+    pathParams: ["invite_id"],
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
@@ -1631,6 +1706,7 @@ export interface GeneratedClient {
   activateTenant(...args: OperationArgs<"activateTenant">): Promise<OperationResponse<"activateTenant">>;
   allowDestination(...args: OperationArgs<"allowDestination">): Promise<OperationResponse<"allowDestination">>;
   allowSpeakerSource(...args: OperationArgs<"allowSpeakerSource">): Promise<OperationResponse<"allowSpeakerSource">>;
+  approveTenantSignup(...args: OperationArgs<"approveTenantSignup">): Promise<OperationResponse<"approveTenantSignup">>;
   bindOidcIdentity(...args: OperationArgs<"bindOidcIdentity">): Promise<OperationResponse<"bindOidcIdentity">>;
   clearAdminEmailSuppression(...args: OperationArgs<"clearAdminEmailSuppression">): Promise<OperationResponse<"clearAdminEmailSuppression">>;
   createAdminCredential(...args: OperationArgs<"createAdminCredential">): Promise<OperationResponse<"createAdminCredential">>;
@@ -1638,6 +1714,7 @@ export interface GeneratedClient {
   createAppKey(...args: OperationArgs<"createAppKey">): Promise<OperationResponse<"createAppKey">>;
   createOAuthClient(...args: OperationArgs<"createOAuthClient">): Promise<OperationResponse<"createOAuthClient">>;
   createTenant(...args: OperationArgs<"createTenant">): Promise<OperationResponse<"createTenant">>;
+  createTenantInvite(...args: OperationArgs<"createTenantInvite">): Promise<OperationResponse<"createTenantInvite">>;
   createTenantKey(...args: OperationArgs<"createTenantKey">): Promise<OperationResponse<"createTenantKey">>;
   createWorkerKey(...args: OperationArgs<"createWorkerKey">): Promise<OperationResponse<"createWorkerKey">>;
   deleteApp(...args: OperationArgs<"deleteApp">): Promise<OperationResponse<"deleteApp">>;
@@ -1695,6 +1772,7 @@ export interface GeneratedClient {
   listQuotas(...args: OperationArgs<"listQuotas">): Promise<OperationResponse<"listQuotas">>;
   listSettingsHistory(...args: OperationArgs<"listSettingsHistory">): Promise<OperationResponse<"listSettingsHistory">>;
   listSpeakerSources(...args: OperationArgs<"listSpeakerSources">): Promise<OperationResponse<"listSpeakerSources">>;
+  listTenantInvites(...args: OperationArgs<"listTenantInvites">): Promise<OperationResponse<"listTenantInvites">>;
   listTenantKeys(...args: OperationArgs<"listTenantKeys">): Promise<OperationResponse<"listTenantKeys">>;
   listTenants(...args: OperationArgs<"listTenants">): Promise<OperationResponse<"listTenants">>;
   listWorkerKeys(...args: OperationArgs<"listWorkerKeys">): Promise<OperationResponse<"listWorkerKeys">>;
@@ -1705,10 +1783,12 @@ export interface GeneratedClient {
   putSpeakerSource(...args: OperationArgs<"putSpeakerSource">): Promise<OperationResponse<"putSpeakerSource">>;
   putTenantSettings(...args: OperationArgs<"putTenantSettings">): Promise<OperationResponse<"putTenantSettings">>;
   recordAdminModelEvaluation(...args: OperationArgs<"recordAdminModelEvaluation">): Promise<OperationResponse<"recordAdminModelEvaluation">>;
+  rejectTenantSignup(...args: OperationArgs<"rejectTenantSignup">): Promise<OperationResponse<"rejectTenantSignup">>;
   restoreSettings(...args: OperationArgs<"restoreSettings">): Promise<OperationResponse<"restoreSettings">>;
   revokeAdminCredential(...args: OperationArgs<"revokeAdminCredential">): Promise<OperationResponse<"revokeAdminCredential">>;
   revokeKey(...args: OperationArgs<"revokeKey">): Promise<OperationResponse<"revokeKey">>;
   revokeOAuthClient(...args: OperationArgs<"revokeOAuthClient">): Promise<OperationResponse<"revokeOAuthClient">>;
+  revokeTenantInvite(...args: OperationArgs<"revokeTenantInvite">): Promise<OperationResponse<"revokeTenantInvite">>;
   revokeWorkerKey(...args: OperationArgs<"revokeWorkerKey">): Promise<OperationResponse<"revokeWorkerKey">>;
   rollbackAdminModel(...args: OperationArgs<"rollbackAdminModel">): Promise<OperationResponse<"rollbackAdminModel">>;
   rotateAdminCredential(...args: OperationArgs<"rotateAdminCredential">): Promise<OperationResponse<"rotateAdminCredential">>;
@@ -1816,6 +1896,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     activateTenant: (...args) => executeOperation(options, "activateTenant", ...args),
     allowDestination: (...args) => executeOperation(options, "allowDestination", ...args),
     allowSpeakerSource: (...args) => executeOperation(options, "allowSpeakerSource", ...args),
+    approveTenantSignup: (...args) => executeOperation(options, "approveTenantSignup", ...args),
     bindOidcIdentity: (...args) => executeOperation(options, "bindOidcIdentity", ...args),
     clearAdminEmailSuppression: (...args) => executeOperation(options, "clearAdminEmailSuppression", ...args),
     createAdminCredential: (...args) => executeOperation(options, "createAdminCredential", ...args),
@@ -1823,6 +1904,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     createAppKey: (...args) => executeOperation(options, "createAppKey", ...args),
     createOAuthClient: (...args) => executeOperation(options, "createOAuthClient", ...args),
     createTenant: (...args) => executeOperation(options, "createTenant", ...args),
+    createTenantInvite: (...args) => executeOperation(options, "createTenantInvite", ...args),
     createTenantKey: (...args) => executeOperation(options, "createTenantKey", ...args),
     createWorkerKey: (...args) => executeOperation(options, "createWorkerKey", ...args),
     deleteApp: (...args) => executeOperation(options, "deleteApp", ...args),
@@ -1880,6 +1962,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listQuotas: (...args) => executeOperation(options, "listQuotas", ...args),
     listSettingsHistory: (...args) => executeOperation(options, "listSettingsHistory", ...args),
     listSpeakerSources: (...args) => executeOperation(options, "listSpeakerSources", ...args),
+    listTenantInvites: (...args) => executeOperation(options, "listTenantInvites", ...args),
     listTenantKeys: (...args) => executeOperation(options, "listTenantKeys", ...args),
     listTenants: (...args) => executeOperation(options, "listTenants", ...args),
     listWorkerKeys: (...args) => executeOperation(options, "listWorkerKeys", ...args),
@@ -1890,10 +1973,12 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     putSpeakerSource: (...args) => executeOperation(options, "putSpeakerSource", ...args),
     putTenantSettings: (...args) => executeOperation(options, "putTenantSettings", ...args),
     recordAdminModelEvaluation: (...args) => executeOperation(options, "recordAdminModelEvaluation", ...args),
+    rejectTenantSignup: (...args) => executeOperation(options, "rejectTenantSignup", ...args),
     restoreSettings: (...args) => executeOperation(options, "restoreSettings", ...args),
     revokeAdminCredential: (...args) => executeOperation(options, "revokeAdminCredential", ...args),
     revokeKey: (...args) => executeOperation(options, "revokeKey", ...args),
     revokeOAuthClient: (...args) => executeOperation(options, "revokeOAuthClient", ...args),
+    revokeTenantInvite: (...args) => executeOperation(options, "revokeTenantInvite", ...args),
     revokeWorkerKey: (...args) => executeOperation(options, "revokeWorkerKey", ...args),
     rollbackAdminModel: (...args) => executeOperation(options, "rollbackAdminModel", ...args),
     rotateAdminCredential: (...args) => executeOperation(options, "rotateAdminCredential", ...args),

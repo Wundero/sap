@@ -186,6 +186,63 @@ describe("remaining public wrappers", () => {
     });
   });
 
+  test("starts signup, recovers lost response, and confirms a show-once credential", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.endsWith("/v1/signup") && request.method === "GET") {
+        return json(200, { mode: "invite", invite_required: true });
+      }
+      if (request.url.endsWith("/v1/signup")) {
+        return json(202, { accepted: true });
+      }
+      if (request.url.endsWith("/v1/signup/recover")) {
+        return json(202, { accepted: true });
+      }
+      if (request.url.endsWith("/verifications/confirm")) {
+        return json(200, {
+          verified: true,
+          purpose: "signup",
+          tenant_id: "tenant-1",
+          contact_id: null,
+          signup_status: "active",
+          credential: {
+            tenant_id: "tenant-1",
+            id: "key-1",
+            principal_id: "principal-1",
+            key: "sapk_once",
+            scopes: ["apps:manage"],
+          },
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_test",
+      fetch,
+    });
+    const options = await client.signup.options();
+    expect(options.mode).toBe("invite");
+    expect(
+      await client.signup.start({
+        tenant_name: "Example Org",
+        email: "person@example.test",
+        invite_token: "invite-token",
+      }),
+    ).toEqual({ accepted: true });
+    expect(await client.signup.recover({ email: "person@example.test" })).toEqual({
+      accepted: true,
+    });
+    const confirmed = await client.email.confirmVerification("verify-token");
+    expect(confirmed.signup_status).toBe("active");
+    expect(confirmed.credential?.key).toBe("sapk_once");
+    expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+      "GET /v1/signup",
+      "POST /v1/signup",
+      "POST /v1/signup/recover",
+      "POST /v1/email/verifications/confirm",
+    ]);
+  });
+
   test("lists and downloads model files with range and conditional headers", async () => {
     const { fetch, requests } = capture((request) => {
       if (request.url.endsWith("/v1/models")) {

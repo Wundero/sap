@@ -3379,13 +3379,73 @@
               "pending",
               "active",
               "suspended",
-              "deleting"
+              "deleting",
+              "rejected"
             ],
             "type": "string"
           }
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "CreateTenantInviteRequest": {
+        "additionalProperties": false,
+        "description": "Request to create an admin tenant invitation.",
+        "properties": {
+          "compliance_level": {
+            "description": "Optional preset compliance level.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "description": "Invited email address; never returned by admin APIs.",
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "description": "Optional invite lifetime in seconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limits": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Optional preset tenant quota limits.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "markup_bps": {
+            "description": "Optional preset tenant markup in basis points.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "spend_limit_usd": {
+            "description": "Optional preset admin spend limit in USD.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "email"
         ],
         "type": "object"
       },
@@ -3488,6 +3548,24 @@
         "required": [
           "id",
           "state"
+        ],
+        "type": "object"
+      },
+      "CreatedTenantInvite": {
+        "description": "Response for a freshly created admin invite; includes the show-once token.",
+        "properties": {
+          "invite": {
+            "$ref": "#/components/schemas/TenantInviteInfo",
+            "description": "Invite metadata."
+          },
+          "token": {
+            "description": "Single-use invite token; returned once.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invite",
+          "token"
         ],
         "type": "object"
       },
@@ -4497,6 +4575,121 @@
         ],
         "type": "object"
       },
+      "TenantInviteInfo": {
+        "description": "Admin-visible invite metadata without address or token.",
+        "properties": {
+          "consumed_at": {
+            "description": "Consumption timestamp, when consumed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "consumed_tenant_id": {
+            "description": "Tenant created by the invite, when consumed.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Expiry timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Invite identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "preset_compliance_level": {
+            "description": "Preset compliance level.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preset_limits": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Preset quota limits.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "preset_markup_bps": {
+            "description": "Preset markup in basis points.",
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "preset_spend_limit_usd": {
+            "description": "Preset admin spend limit in USD.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revoked_at": {
+            "description": "Revocation timestamp, when revoked.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`active`, `expired`, `revoked`, or `consumed`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "preset_limits",
+          "preset_spend_limit_usd",
+          "preset_markup_bps",
+          "preset_compliance_level",
+          "expires_at",
+          "revoked_at",
+          "consumed_at",
+          "consumed_tenant_id",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "TenantInviteList": {
+        "description": "Paginated admin invite list.",
+        "properties": {
+          "invites": {
+            "description": "Invites in id order.",
+            "items": {
+              "$ref": "#/components/schemas/TenantInviteInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Cursor for the next page, when present.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "invites"
+        ],
+        "type": "object"
+      },
       "TenantList": {
         "properties": {
           "next_cursor": {
@@ -4524,7 +4717,8 @@
           "pending",
           "active",
           "suspended",
-          "deleting"
+          "deleting",
+          "rejected"
         ],
         "type": "string"
       },
@@ -4695,7 +4889,8 @@
               "pending",
               "active",
               "suspended",
-              "deleting"
+              "deleting",
+              "rejected"
             ],
             "type": "string"
           }
@@ -8693,6 +8888,135 @@
         ]
       }
     },
+    "/v1/admin/tenant-invites": {
+      "get": {
+        "operationId": "listTenantInvites",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantInviteList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List tenant invitations",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "createTenantInvite",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTenantInviteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedTenantInvite"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create a single-use tenant invitation",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/tenant-invites/{invite_id}": {
+      "delete": {
+        "operationId": "revokeTenantInvite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invite_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantInviteInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Revoke a tenant invitation",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/tenants": {
       "get": {
         "operationId": "listTenants",
@@ -8959,6 +9283,47 @@
         ]
       }
     },
+    "/v1/admin/tenants/{tenant_id}/approve": {
+      "post": {
+        "operationId": "approveTenantSignup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Approve a pending tenant sign-up",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/tenants/{tenant_id}/budget-alerts": {
       "get": {
         "operationId": "getAdminBudgetAlerts",
@@ -9193,6 +9558,47 @@
           }
         },
         "summary": "Create a tenant-level API key",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/reject": {
+      "post": {
+        "operationId": "rejectTenantSignup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Reject a pending tenant sign-up",
         "tags": [
           "admin"
         ]

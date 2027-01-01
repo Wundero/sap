@@ -82,6 +82,177 @@ pub struct Config {
     pub costs: sap_domain::cost::PriceBook,
     pub reporting: ReportingConfig,
     pub email: Option<EmailConfig>,
+    pub signup: SignupConfig,
+}
+
+/// Deployment-configured tenant sign-up mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignupMode {
+    /// New tenants require a single-use admin invite (default).
+    Invite,
+    /// New tenants are created pending until an admin approves them.
+    Approval,
+    /// New tenants activate after email verification with low starting limits.
+    Open,
+    /// No public sign-up.
+    Closed,
+}
+
+impl SignupMode {
+    /// Returns the configured value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Invite => "invite",
+            Self::Approval => "approval",
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+
+    /// Parses a configured value.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "invite" => Some(Self::Invite),
+            "approval" => Some(Self::Approval),
+            "open" => Some(Self::Open),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+}
+
+/// Minimum admin invite lifetime in seconds.
+pub const MIN_INVITE_TTL_SECONDS: u64 = 60;
+/// Maximum admin invite lifetime in seconds (90 days).
+pub const MAX_INVITE_TTL_SECONDS: u64 = 90 * 24 * 60 * 60;
+
+/// Deployment sign-up mode, open-mode bounds, rate limits, and notifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignupConfig {
+    /// Sign-up mode.
+    pub mode: SignupMode,
+    /// Low quota limits applied to open-mode sign-ups.
+    pub open_limits: BTreeMap<String, i64>,
+    /// Optional admin spend limit applied to open-mode sign-ups.
+    pub open_spend_limit_usd: Option<String>,
+    /// Maximum number of open-mode tenants that may be created.
+    pub open_cap: i64,
+    /// Sign-up requests allowed per source address per hour.
+    pub rate_limit_per_hour: i64,
+    /// Sign-up requests allowed per email address per hour.
+    pub address_rate_limit_per_hour: i64,
+    /// Sign-up requests allowed deployment-wide per hour.
+    pub deployment_rate_limit_per_hour: i64,
+    /// Default admin invite lifetime.
+    pub invite_ttl_seconds: u64,
+    /// Optional deployment admin webhook URL for new sign-up notices.
+    pub admin_webhook_url: Option<String>,
+}
+
+impl Default for SignupConfig {
+    fn default() -> Self {
+        Self {
+            mode: SignupMode::Invite,
+            open_limits: BTreeMap::from([
+                ("concurrent_jobs".into(), 2),
+                ("concurrent_live_sessions".into(), 2),
+                ("uploaded_bytes_month".into(), 104_857_600),
+                ("processed_audio_seconds_month".into(), 3_600),
+                ("llm_tokens_month".into(), 100_000),
+                ("tts_characters_month".into(), 10_000),
+                ("stored_bytes".into(), 536_870_912),
+                ("ws_connections".into(), 4),
+                ("requests_per_minute".into(), 120),
+            ]),
+            open_spend_limit_usd: None,
+            open_cap: 100,
+            rate_limit_per_hour: 20,
+            address_rate_limit_per_hour: 5,
+            deployment_rate_limit_per_hour: 200,
+            invite_ttl_seconds: 86_400 * 7,
+            admin_webhook_url: None,
+        }
+    }
+}
+
+impl SignupConfig {
+    /// Parses the effective sign-up settings document, keeping defaults for absent keys.
+    #[must_use]
+    pub fn from_document(document: &serde_json::Value) -> Self {
+        let defaults = Self::default();
+        let mode = document
+            .get("signup.mode")
+            .and_then(serde_json::Value::as_str)
+            .and_then(SignupMode::parse)
+            .unwrap_or(defaults.mode);
+        let open_limits = document
+            .get("signup.open_limits")
+            .and_then(serde_json::Value::as_object)
+            .map(|object| {
+                object
+                    .iter()
+                    .filter_map(|(key, value)| value.as_i64().map(|limit| (key.clone(), limit)))
+                    .collect()
+            })
+            .unwrap_or(defaults.open_limits);
+        let open_spend_limit_usd = match document.get("signup.open_spend_limit_usd") {
+            Some(serde_json::Value::String(value)) => Some(value.clone()),
+            Some(serde_json::Value::Number(value)) => Some(value.to_string()),
+            _ => None,
+        };
+        let open_cap = document
+            .get("signup.open_cap")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(defaults.open_cap);
+        let rate_limit_per_hour = document
+            .get("signup.rate_limit_per_hour")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(defaults.rate_limit_per_hour);
+        let address_rate_limit_per_hour = document
+            .get("signup.address_rate_limit_per_hour")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(defaults.address_rate_limit_per_hour);
+        let deployment_rate_limit_per_hour = document
+            .get("signup.deployment_rate_limit_per_hour")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(defaults.deployment_rate_limit_per_hour);
+        let invite_ttl_seconds = document
+            .get("signup.invite_ttl_seconds")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(defaults.invite_ttl_seconds);
+        let admin_webhook_url = document
+            .get("signup.admin_webhook_url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        Self {
+            mode,
+            open_limits,
+            open_spend_limit_usd,
+            open_cap,
+            rate_limit_per_hour,
+            address_rate_limit_per_hour,
+            deployment_rate_limit_per_hour,
+            invite_ttl_seconds,
+            admin_webhook_url,
+        }
+    }
+
+    /// Returns the open starting limits parsed as integers.
+    #[must_use]
+    pub fn open_limit_map(&self) -> BTreeMap<String, i64> {
+        self.open_limits.clone()
+    }
+
+    /// Returns the open admin spend limit in USD, when valid.
+    #[must_use]
+    pub fn open_spend_limit(&self) -> Option<rust_decimal::Decimal> {
+        self.open_spend_limit_usd
+            .as_deref()
+            .and_then(|value| sap_domain::cost::parse_decimal(value.trim()).ok())
+            .filter(|value| *value >= rust_decimal::Decimal::ZERO)
+    }
 }
 
 /// Deployment-wide reporting behavior.
@@ -321,6 +492,8 @@ struct FileConfig {
     reporting: ReportingFileConfig,
     #[serde(default)]
     email: EmailFileConfig,
+    #[serde(default)]
+    signup: SignupFileConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -346,6 +519,20 @@ struct SettingsFileConfig {
 struct TenantsFileConfig {
     #[serde(default)]
     default_limits: BTreeMap<String, i64>,
+}
+
+#[derive(Default, Deserialize)]
+struct SignupFileConfig {
+    mode: Option<String>,
+    #[serde(default)]
+    open_limits: BTreeMap<String, i64>,
+    open_spend_limit_usd: Option<String>,
+    open_cap: Option<i64>,
+    rate_limit_per_hour: Option<i64>,
+    address_rate_limit_per_hour: Option<i64>,
+    deployment_rate_limit_per_hour: Option<i64>,
+    invite_ttl_seconds: Option<u64>,
+    admin_webhook_url: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -931,6 +1118,7 @@ impl Config {
         let costs = build_costs_config(file.costs, network.region.as_deref())?;
         let reporting = build_reporting_config(file.reporting)?;
         let email = build_email_config(file.email)?;
+        let signup = build_signup_config(file.signup)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -1023,6 +1211,7 @@ impl Config {
             costs,
             reporting,
             email,
+            signup,
         })
     }
 }
@@ -1137,6 +1326,106 @@ fn build_reporting_config(config: ReportingFileConfig) -> Result<ReportingConfig
         .or(config.dollars_enabled)
         .unwrap_or(true);
     Ok(ReportingConfig { dollars_enabled })
+}
+
+fn build_signup_config(config: SignupFileConfig) -> Result<SignupConfig, String> {
+    let defaults = SignupConfig::default();
+    let mode_raw = env_nonempty("SAP_SIGNUP_MODE").or(config.mode);
+    let mode = match mode_raw {
+        Some(value) => {
+            SignupMode::parse(value.trim().to_ascii_lowercase().as_str()).ok_or_else(|| {
+                format!("signup mode must be invite, approval, open, or closed, got '{value}'")
+            })?
+        }
+        None => defaults.mode,
+    };
+    let mut open_limits = defaults.open_limits.clone();
+    open_limits.extend(config.open_limits);
+    if let Ok(value) = std::env::var("SAP_SIGNUP_OPEN_LIMITS")
+        && !value.trim().is_empty()
+    {
+        for entry in value.split(',') {
+            let entry = entry.trim();
+            let (dimension, limit) = entry
+                .split_once('=')
+                .ok_or_else(|| format!("invalid SAP_SIGNUP_OPEN_LIMITS entry {entry:?}"))?;
+            let dimension = dimension.trim();
+            let limit: i64 = limit
+                .trim()
+                .parse()
+                .map_err(|_| format!("invalid limit in SAP_SIGNUP_OPEN_LIMITS entry {entry:?}"))?;
+            open_limits.insert(dimension.to_owned(), limit);
+        }
+    }
+    for (dimension, limit) in &open_limits {
+        if !crate::quotas::valid_dimension(dimension) {
+            return Err(format!("unknown signup open limit dimension '{dimension}'"));
+        }
+        if *limit < -1 {
+            return Err(format!(
+                "signup open limit for '{dimension}' must be -1 or greater"
+            ));
+        }
+    }
+    let open_spend_limit_usd = env_nonempty("SAP_SIGNUP_OPEN_SPEND_LIMIT_USD")
+        .or(config.open_spend_limit_usd)
+        .map(|value| -> Result<String, String> {
+            let parsed = sap_domain::cost::parse_decimal(value.trim())
+                .map_err(|error| format!("invalid signup open spend limit: {error}"))?;
+            if parsed < rust_decimal::Decimal::ZERO {
+                return Err("signup open spend limit must not be negative".into());
+            }
+            Ok(parsed.normalize().to_string())
+        })
+        .transpose()?;
+    let open_cap = env_parse::<i64>("SAP_SIGNUP_OPEN_CAP")?
+        .or(config.open_cap)
+        .unwrap_or(defaults.open_cap);
+    if open_cap < 0 {
+        return Err("signup open cap must not be negative".into());
+    }
+    let rate_limit_per_hour = env_parse::<i64>("SAP_SIGNUP_RATE_LIMIT_PER_HOUR")?
+        .or(config.rate_limit_per_hour)
+        .unwrap_or(defaults.rate_limit_per_hour);
+    let address_rate_limit_per_hour = env_parse::<i64>("SAP_SIGNUP_ADDRESS_RATE_LIMIT_PER_HOUR")?
+        .or(config.address_rate_limit_per_hour)
+        .unwrap_or(defaults.address_rate_limit_per_hour);
+    let deployment_rate_limit_per_hour =
+        env_parse::<i64>("SAP_SIGNUP_DEPLOYMENT_RATE_LIMIT_PER_HOUR")?
+            .or(config.deployment_rate_limit_per_hour)
+            .unwrap_or(defaults.deployment_rate_limit_per_hour);
+    if rate_limit_per_hour < 1
+        || address_rate_limit_per_hour < 1
+        || deployment_rate_limit_per_hour < 1
+    {
+        return Err("signup rate limits must be at least 1".into());
+    }
+    let invite_ttl_seconds = env_parse::<u64>("SAP_SIGNUP_INVITE_TTL_SECONDS")?
+        .or(config.invite_ttl_seconds)
+        .unwrap_or(defaults.invite_ttl_seconds);
+    if !(MIN_INVITE_TTL_SECONDS..=MAX_INVITE_TTL_SECONDS).contains(&invite_ttl_seconds) {
+        return Err(format!(
+            "signup invite_ttl_seconds must be between {MIN_INVITE_TTL_SECONDS} and {MAX_INVITE_TTL_SECONDS}"
+        ));
+    }
+    let admin_webhook_url = env_nonempty("SAP_SIGNUP_ADMIN_WEBHOOK_URL")
+        .or(config.admin_webhook_url)
+        .map(|value| {
+            crate::email::catalog::normalize_base_url(&value)
+                .map_err(|error| error.replace("email URL", "signup.admin_webhook_url"))
+        })
+        .transpose()?;
+    Ok(SignupConfig {
+        mode,
+        open_limits,
+        open_spend_limit_usd,
+        open_cap,
+        rate_limit_per_hour,
+        address_rate_limit_per_hour,
+        deployment_rate_limit_per_hour,
+        invite_ttl_seconds,
+        admin_webhook_url,
+    })
 }
 
 fn build_email_config(config: EmailFileConfig) -> Result<Option<EmailConfig>, String> {
@@ -3257,6 +3546,78 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             );
             let parsed: FileConfig = toml::from_str(&raw).unwrap();
             assert!(build_email_config(parsed.email).is_err(), "{invalid}");
+        }
+    }
+    #[test]
+    fn signup_config_defaults_and_validates_modes_bounds_and_urls() {
+        let defaults = build_signup_config(SignupFileConfig::default()).unwrap();
+        assert_eq!(defaults.mode, SignupMode::Invite);
+        assert_eq!(defaults.open_cap, 100);
+        assert!(defaults.open_limits.get("concurrent_jobs") == Some(&2));
+        assert!(defaults.open_spend_limit().is_none());
+
+        let parsed: FileConfig = toml::from_str(
+            r#"
+            [signup]
+            mode = "open"
+            open_cap = 7
+            open_spend_limit_usd = "3.50"
+            rate_limit_per_hour = 4
+            address_rate_limit_per_hour = 2
+            deployment_rate_limit_per_hour = 9
+            invite_ttl_seconds = 3600
+            admin_webhook_url = "https://hooks.example.test/signup"
+            [signup.open_limits]
+            concurrent_jobs = 1
+            "#,
+        )
+        .unwrap();
+        let config = build_signup_config(parsed.signup).unwrap();
+        assert_eq!(config.mode, SignupMode::Open);
+        assert_eq!(config.open_cap, 7);
+        assert_eq!(
+            config.open_spend_limit(),
+            Some(rust_decimal::Decimal::new(350, 2))
+        );
+        assert_eq!(config.open_limits.get("concurrent_jobs"), Some(&1));
+        assert!(config.open_limits.contains_key("stored_bytes"));
+        assert_eq!(config.invite_ttl_seconds, 3600);
+        assert_eq!(
+            config.admin_webhook_url.as_deref(),
+            Some("https://hooks.example.test/signup")
+        );
+
+        for invalid in [
+            SignupFileConfig {
+                mode: Some("bogus".into()),
+                ..Default::default()
+            },
+            SignupFileConfig {
+                open_cap: Some(-1),
+                ..Default::default()
+            },
+            SignupFileConfig {
+                invite_ttl_seconds: Some(1),
+                ..Default::default()
+            },
+            SignupFileConfig {
+                rate_limit_per_hour: Some(0),
+                ..Default::default()
+            },
+            SignupFileConfig {
+                open_limits: BTreeMap::from([("bogus".into(), 1)]),
+                ..Default::default()
+            },
+            SignupFileConfig {
+                open_spend_limit_usd: Some("-1".into()),
+                ..Default::default()
+            },
+            SignupFileConfig {
+                admin_webhook_url: Some("http://user:secret@hooks.example.test".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(build_signup_config(invalid).is_err());
         }
     }
 }

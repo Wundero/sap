@@ -44,6 +44,7 @@ pub mod retention;
 pub mod rolling;
 pub mod session;
 pub mod settings;
+pub mod signup;
 pub mod shutdown;
 pub mod snippets;
 pub mod speaker_sources;

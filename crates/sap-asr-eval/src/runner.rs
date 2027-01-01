@@ -1642,6 +1642,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
@@ -1848,6 +1849,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: policy.language.clone().or_else(|| self.language.clone()),
                 utterances: vec![Utterance {
@@ -1899,6 +1901,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: policy.language.clone().or_else(|| self.language.clone()),
                 utterances: vec![Utterance {
@@ -2203,6 +2206,7 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -3422,6 +3426,7 @@ mod tests {
                         .collect()
                 }));
             Ok(Transcript {
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: policy.language.clone(),
                 utterances: vec![Utterance {

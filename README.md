@@ -15,8 +15,9 @@ transcription share the same processing library and canonical transcript model.
   transcripts, speakers, TTS cancellation, and conversations. There is no Redis.
 - **Audio destinations** — named local filesystem or S3-compatible stores configured by a
   sysadmin. Audio bytes are never stored in Postgres.
-- **Model services** — ASR and diarization services remain separate processes because
-  they own GPU/model runtimes.
+- **Model execution** — GPU speech models run in a crash-isolated child of the shared Rust
+  GPU worker (same `sap` binary, no Python ASR service); CPU ASR, diarization, and TTS
+  remain separately deployed model services.
 
 See [docs/specs/2026-12-23-unified-platform-design.md](docs/specs/2026-12-23-unified-platform-design.md).
 
@@ -92,12 +93,12 @@ audio with `ffmpeg`; the container image includes it, and host runs need it on `
 ## Repository layout
 
 ```
-crates/      sap-domain, sap-store, sap-worker, sap-audio-store, sap-processing, sap-audio
+crates/      sap-domain, sap-store, sap-worker, sap-audio-store, sap-processing, sap-audio, sap-gpu-worker
 services/    sap (API+worker binary), onnx-whisper, onnx-parakeet, onnx-diarization,
-             plus separately built model services (vllm-qwen3-asr, vllm-qwen3-tts, torch-chatterbox)
+             plus separately built model services (vllm-qwen3-tts, torch-chatterbox) and the Rust GPU worker
 packages/    sap-client-sdk (reliable browser capture)
 docker/      platform-compose.yml with the server, Postgres, SeaweedFS, and model services
-charts/sap/  Helm chart for Kubernetes/EKS (API, worker, model services)
+charts/sap/  Helm chart for Kubernetes/EKS (API, worker, GPU worker, model services)
 docs/        unified platform documentation
 ```
 
@@ -106,14 +107,13 @@ docs/        unified platform documentation
 ```bash
 cargo test -p sap-processing -p sap-store -p sap-worker
 TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap cargo test -p sap-server
-cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
-cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --all-targets -- -D warnings
+cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-gpu-worker -p sap-server
+cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-gpu-worker -p sap-server --all-targets -- -D warnings
 ```
 
 Python model services use `uv` for dependency management and a per-service virtual environment:
 
 ```bash
-(cd services/vllm-qwen3-asr && uv sync && uv run pytest)
 (cd services/vllm-qwen3-tts && uv sync && uv run pytest)
 (cd services/torch-chatterbox && uv sync && uv run pytest)
 ```

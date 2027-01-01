@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Prometheus metrics including GPU worker model health */
+        get: operations["metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/openapi/public.json": {
         parameters: {
             query?: never;
@@ -81,6 +98,23 @@ export interface paths {
         };
         /** List model audit records */
         get: operations["listAuditRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/cluster/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read per-model cluster metrics */
+        get: operations["clusterMetrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1262,13 +1296,22 @@ export interface components {
             replace?: boolean;
             value: string;
         };
-        /** @description Why an utterance was flagged for review. */
+        /**
+         * @description Why an utterance was flagged for review.
+         * @enum {string}
+         */
         FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence" | "truncated_output" | "uncertain_speech_detection" | "prompt_echo" | "subtitle_credit";
         /** @description Counts of invented model text removed from a transcript. */
         InventedTextRemovals: {
-            /** @description Prompt-echo segments removed. */
+            /**
+             * Format: int64
+             * @description Prompt-echo segments removed.
+             */
             prompt_echo?: number;
-            /** @description Trailing subtitle-credit removals. */
+            /**
+             * Format: int64
+             * @description Trailing subtitle-credit removals.
+             */
             subtitle_credit?: number;
         };
         Job: {
@@ -1305,6 +1348,23 @@ export interface components {
             start_index: number;
             value: string;
         };
+        /** @description Model evidence from a restricted `expected_languages` run. */
+        LanguageEvidence: {
+            /**
+             * Format: float
+             * @description Share of the model's language probability inside the expected list, in `[0, 1]`,
+             *     when the model reports one.
+             */
+            allowed_mass: number | null;
+            /** @description Whether the model used a fallback language. */
+            fallback_used: boolean;
+            /** @description Whether the in-list score fell below the review threshold, suggesting an unlisted language. */
+            low_score: boolean;
+        };
+        /**
+         * @description How an utterance's language was determined.
+         * @enum {string}
+         */
         LanguageSource: "detected" | "inherited" | "caller";
         LiveTicket: {
             /** Format: int64 */
@@ -1412,17 +1472,21 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; codes are canonicalized to primary subtags and deduplicated, a single language hint takes precedence, unknown or malformed codes are rejected, and unsupported models or streaming paths report that they ignore the list. */
         Policy: {
+            /**
+             * @description Run optional forced word alignment for estimated word timings; default true.
+             * @default true
+             */
+            align_words?: boolean;
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicy"];
             /** @default false */
             draft_hints?: boolean;
+            expected_languages?: string[] | null;
             /** @default false */
             filter_filler_words?: boolean;
-            /** @description Run optional forced word alignment for estimated word timings; default true. */
-            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1444,17 +1508,21 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; codes are canonicalized to primary subtags and deduplicated, a single language hint takes precedence, unknown or malformed codes are rejected, and unsupported models or streaming paths report that they ignore the list. */
         PolicyInput: {
+            /**
+             * @description Run optional forced word alignment for estimated word timings; default true.
+             * @default true
+             */
+            align_words?: boolean;
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            expected_languages?: string[] | null;
             /** @default false */
             filter_filler_words?: boolean;
-            /** @description Run optional forced word alignment for estimated word timings; default true. */
-            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1736,17 +1804,21 @@ export interface components {
             /** @description Track providing the clean remote voice. */
             remote: components["schemas"]["TrackRef"];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; codes are canonicalized to primary subtags and deduplicated, a single language hint takes precedence, unknown or malformed codes are rejected, and unsupported models or streaming paths report that they ignore the list. */
         TranscribePolicy: {
+            /**
+             * @description Run optional forced word alignment for estimated word timings; default true.
+             * @default true
+             */
+            align_words?: boolean;
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            expected_languages?: string[] | null;
             /** @default false */
             filter_filler_words?: boolean;
-            /** @description Run optional forced word alignment for estimated word timings; default true. */
-            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1774,13 +1846,23 @@ export interface components {
             invented_text_removed?: components["schemas"]["InventedTextRemovals"];
             /** @description Language spoken for the most time. */
             language: string | null;
+            language_evidence?: null | components["schemas"]["LanguageEvidence"];
             /** @description Every language found, ordered by spoken time descending. */
             languages?: string[];
             /** @description Models that produced, failed, or were skipped for this result. */
             model_provenance: components["schemas"]["ModelProvenance"][];
-            /** @description Extra model time spent transcribing audio kept only by the second check. */
+            /**
+             * Format: int64
+             * @description Extra model time spent transcribing audio kept only by the second check.
+             */
             second_check_model_ms?: number | null;
-            /** @description Audio time in milliseconds not covered by retained transcription chunks. Silent windows and stock-phrase results dropped as invented count as skipped; audio sent to ASR and retained in the transcript does not. */
+            /**
+             * Format: int64
+             * @description Audio time in milliseconds not covered by retained transcription chunks.
+             *
+             *     Silent windows and stock-phrase results dropped as invented count as skipped;
+             *     audio sent to ASR and retained in the transcript does not.
+             */
             skipped_audio_ms?: number;
             /** @description Speaker or user identifiers whose reference snippets were missing or undecodable. */
             skipped_speaker_ids?: string[];
@@ -1862,6 +1944,15 @@ export interface components {
         TranscriptRevisions: {
             revisions: components["schemas"]["TranscriptRevision"][];
         };
+        /** @description How a speaker is identified in a transcript. */
+        TranscriptSpeaker: {
+            /** @description Optional caller-owned external identity resolved from snippets. */
+            external_id: string | null;
+            /** @description Cluster or identity label, stable within this transcript. */
+            id: string;
+            /** @description Optional display name resolved from a known speaker. */
+            name: string | null;
+        };
         /** @description A range where earshot and the loudness second check disagreed. */
         TranscriptSpeechDisagreement: {
             /**
@@ -1874,15 +1965,6 @@ export interface components {
              * @description Start offset in milliseconds from the start of the audio object.
              */
             start_ms: number;
-        };
-        /** @description How a speaker is identified in a transcript. */
-        TranscriptSpeaker: {
-            /** @description Optional caller-owned external identity resolved from snippets. */
-            external_id: string | null;
-            /** @description Cluster or identity label, stable within this transcript. */
-            id: string;
-            /** @description Optional display name resolved from a known speaker. */
-            name: string | null;
         };
         /** @description One contiguous spoken unit. */
         TranscriptUtterance: {
@@ -1922,7 +2004,6 @@ export interface components {
              * @description Confidence of `language` in `[0.0, 1.0]`, or `None` when unknown.
              */
             language_confidence?: number | null;
-            /** @description How `language` was determined. */
             language_source?: null | components["schemas"]["LanguageSource"];
             speaker: null | components["schemas"]["TranscriptSpeaker"];
             /**
@@ -2044,6 +2125,47 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    metrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prometheus text exposition format */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
             };
             /** @description Invalid request */
             400: {
@@ -2220,6 +2342,45 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ModelAuditRecordList"];
                 };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    clusterMetrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Invalid request */
             400: {

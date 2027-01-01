@@ -23,7 +23,8 @@ containers report healthy without opening an HTTP port.
 The same binary and image select roles with `SAP_ROLES`:
 
 - `SAP_ROLES=api` — public HTTP/WebSocket API and live processing, listening on
-  `SAP_BIND` (default `0.0.0.0:8080`).
+  `SAP_BIND` (default `0.0.0.0:8080`). Set `SAP_ADMIN_BIND` to a separate private address
+  to move admin routes off the main listener.
 - `SAP_ROLES=worker` — claims and executes asynchronous work. Requires an active worker
   credential in `SAP_WORKER_KEY` and at least one ASR URL (`SAP_ASR_URL`,
   `SAP_ASR_PRIMARY_URL`, or `SAP_ASR_TERTIARY_URL`).

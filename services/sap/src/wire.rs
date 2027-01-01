@@ -1078,13 +1078,19 @@ pub(crate) struct TenantInfo {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct TenantList {
     pub tenants: Vec<TenantInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UpdateTenant {
-    #[schema(inline)]
-    pub state: TenantState,
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    pub state: Option<TenantState>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1125,6 +1131,71 @@ pub(crate) struct TenantApiKeyInfo {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct TenantApiKeyList {
     pub keys: Vec<TenantApiKeyInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ApiKeyInfo {
+    pub id: Uuid,
+    pub principal_id: Uuid,
+    pub principal_kind: String,
+    #[schema(required = true)]
+    pub tenant_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub app_id: Option<Uuid>,
+    pub role: String,
+    pub scopes: Vec<String>,
+    #[schema(required = true)]
+    pub expires_at: Option<String>,
+    #[schema(required = true)]
+    pub revoked_at: Option<String>,
+    pub created_at: String,
+    #[schema(required = true)]
+    pub last_used_at: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ApiKeyList {
+    pub keys: Vec<ApiKeyInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateKey {
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminCredentialList {
+    pub credentials: Vec<ApiKeyInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateAdminCredential {
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateAdminCredential {
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1138,6 +1209,29 @@ pub(crate) struct CreateApp {
 pub(crate) struct CreatedApp {
     pub id: Uuid,
     pub principal_id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AppInfo {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    #[schema(required = true)]
+    pub principal_id: Option<Uuid>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AppList {
+    pub apps: Vec<AppInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateApp {
+    pub name: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1173,10 +1267,36 @@ pub(crate) struct AllowDestination {
     pub name: String,
 }
 
+#[derive(Serialize, ToSchema)]
+pub(crate) struct DestinationInfo {
+    pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct DestinationList {
+    pub destinations: Vec<DestinationInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AllowSpeakerSource {
     pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SpeakerSourceInfo {
+    pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SpeakerSourceList {
+    pub sources: Vec<SpeakerSourceInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1198,6 +1318,48 @@ pub(crate) struct BindOidcIdentity {
     pub scopes: Vec<String>,
 }
 
+#[derive(Serialize, ToSchema)]
+pub(crate) struct BoundOidcIdentity {
+    pub id: Uuid,
+    pub principal_id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct OidcIdentityInfo {
+    pub id: Uuid,
+    pub principal_id: Uuid,
+    #[schema(required = true)]
+    pub tenant_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub app_id: Option<Uuid>,
+    pub issuer: String,
+    pub role: String,
+    pub scopes: Vec<String>,
+    #[schema(required = true)]
+    pub disabled_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct OidcIdentityList {
+    pub identities: Vec<OidcIdentityInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateOidcIdentity {
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    pub role: Option<AdminKeyRole>,
+    #[serde(default)]
+    pub scopes: Option<Vec<String>>,
+    #[serde(default)]
+    pub disabled: Option<bool>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SetQuota {
@@ -1207,6 +1369,32 @@ pub(crate) struct SetQuota {
     #[serde(default)]
     pub user_ref: Option<String>,
     pub dimension: String,
+    pub limit_value: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct QuotaPolicyInfo {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub scope_kind: String,
+    #[schema(required = true)]
+    pub app_id: Option<Uuid>,
+    pub dimension: String,
+    pub limit_value: i64,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct QuotaPolicyList {
+    pub policies: Vec<QuotaPolicyInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateQuota {
     pub limit_value: i64,
 }
 
@@ -1222,6 +1410,11 @@ pub(crate) struct RevokedKey {
 }
 
 #[derive(Serialize, ToSchema)]
+pub(crate) struct DeletedResource {
+    pub deleted: bool,
+}
+
+#[derive(Serialize, ToSchema)]
 pub(crate) struct AllowedDestination {
     pub allowed: bool,
 }
@@ -1232,13 +1425,75 @@ pub(crate) struct AllowedSpeakerSource {
 }
 
 #[derive(Serialize, ToSchema)]
-pub(crate) struct BoundOidcIdentity {
-    pub principal_id: Uuid,
+pub(crate) struct QuotaUpdated {
+    pub updated: bool,
+    pub id: Uuid,
 }
 
 #[derive(Serialize, ToSchema)]
-pub(crate) struct QuotaUpdated {
-    pub updated: bool,
+pub(crate) struct AdminAuditItem {
+    pub id: i64,
+    pub action: String,
+    pub target_type: String,
+    pub target_id: String,
+    #[schema(required = true)]
+    pub tenant_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub actor_principal_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub actor_key_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub reported_actor: Option<String>,
+    #[schema(value_type = Value)]
+    pub before: Value,
+    #[schema(value_type = Value)]
+    pub after: Value,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminAuditList {
+    pub items: Vec<AdminAuditItem>,
+    #[schema(required = true)]
+    pub next_cursor: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelAuditCompliance {
+    pub level: String,
+    pub zero_retention: bool,
+    pub allow_foreign_residency: bool,
+    pub overridden: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelAuditItem {
+    pub seq: i64,
+    pub id: Uuid,
+    pub event_id: Uuid,
+    pub tenant_id: Uuid,
+    pub app_id: Uuid,
+    #[schema(required = true)]
+    pub session_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub job_id: Option<Uuid>,
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    pub purpose: String,
+    pub compliance: AdminModelAuditCompliance,
+    #[schema(value_type = Value)]
+    pub parameters: Value,
+    pub prev_hash: String,
+    pub record_hash: String,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelAuditList {
+    pub items: Vec<AdminModelAuditItem>,
+    #[schema(required = true)]
+    pub next_cursor: Option<i64>,
 }
 
 pub(crate) struct BinaryBody;

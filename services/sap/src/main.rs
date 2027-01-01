@@ -795,7 +795,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         forward_state.install(state.clone());
         let bind = config.bind;
-        let app = api::router(state);
+        let admin_bind = config.admin_bind;
+        let app = if admin_bind.is_some() {
+            api::router_without_admin(state.clone())
+        } else {
+            api::router(state.clone())
+        };
         let mut api_drain = shutdown.subscribe();
         drain_tasks.spawn(async move {
             let listener = tokio::net::TcpListener::bind(bind)
@@ -812,6 +817,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await
             .expect("API server failed");
         });
+        if let Some(admin_bind) = admin_bind {
+            let admin_app = api::admin_router(state);
+            let mut admin_drain = shutdown.subscribe();
+            drain_tasks.spawn(async move {
+                let listener = tokio::net::TcpListener::bind(admin_bind)
+                    .await
+                    .expect("bind admin listener");
+                tracing::info!(%admin_bind, "admin API listening");
+                axum::serve(
+                    listener,
+                    admin_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .with_graceful_shutdown(async move {
+                    wait_for_drain(&mut admin_drain).await;
+                })
+                .await
+                .expect("admin API server failed");
+            });
+        }
     }
 
     if config.worker {

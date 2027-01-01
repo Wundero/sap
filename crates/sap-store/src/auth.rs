@@ -87,13 +87,21 @@ impl Store {
         tenant_id: TenantId,
         name: &str,
     ) -> Result<PrincipalId, StoreError> {
+        if name.trim().is_empty() || name.chars().count() > 200 {
+            return Err(StoreError::Validation(
+                "app name must contain 1 to 200 characters".into(),
+            ));
+        }
         let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT INTO apps (id, tenant_id, name) VALUES ($1, $2, $3)")
             .bind(id.0)
             .bind(tenant_id.0)
             .bind(name)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|error| {
+                crate::map_constraint_error(error, "app name already exists in this tenant")
+            })?;
         let principal_id = PrincipalId::new();
         sqlx::query(
             "INSERT INTO principals (id, tenant_id, app_id, kind) VALUES ($1, $2, $3, 'app')",
@@ -135,7 +143,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO api_keys (id, principal_id, secret_hash, role, scopes, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6::timestamptz)",
+             VALUES ($1, $2, $3, $4, $5, $6::text::timestamptz)",
         )
         .bind(id.0)
         .bind(principal_id.0)

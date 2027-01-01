@@ -476,6 +476,7 @@ pub(crate) async fn list_audit_records(
                 override_reason: query.override_reason,
                 purpose: query.purpose,
                 limit: query.limit.unwrap_or(100),
+                ..AuditQuery::default()
             },
         )
         .await?;

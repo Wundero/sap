@@ -135,7 +135,8 @@ async fn create_tenant_tx(
     .bind(name)
     .bind(state.as_str())
     .fetch_one(&mut **tx)
-    .await?;
+    .await
+    .map_err(|error| crate::map_constraint_error(error, "tenant name already exists"))?;
     let tenant = tenant_from_row(&row)?;
     let principal_id = PrincipalId::new();
     sqlx::query("INSERT INTO principals (id, tenant_id, kind) VALUES ($1, $2, 'tenant_admin')")
@@ -225,6 +226,90 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(tenant_from_row).collect()
+    }
+
+    /// Lists tenants with an optional state filter and id cursor.
+    pub async fn list_tenants_page(
+        &self,
+        state: Option<TenantState>,
+        cursor: Option<TenantId>,
+        limit: i64,
+    ) -> Result<Vec<TenantRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, name, state, created_at::text AS created_at, \
+                    updated_at::text AS updated_at \
+             FROM tenants \
+             WHERE ($1::text IS NULL OR state = $1) \
+               AND ($2::uuid IS NULL OR id > $2) \
+             ORDER BY id LIMIT $3",
+        )
+        .bind(state.map(TenantState::as_str))
+        .bind(cursor.map(|id| id.0))
+        .bind(limit.clamp(1, 500) + 1)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(tenant_from_row).collect()
+    }
+
+    /// Updates tenant name and/or applies a lifecycle transition.
+    pub async fn update_tenant(
+        &self,
+        id: TenantId,
+        name: Option<&str>,
+        next: Option<TenantState>,
+    ) -> Result<TenantRecord, StoreError> {
+        if let Some(name) = name
+            && (name.trim().is_empty() || name.chars().count() > 200)
+        {
+            return Err(StoreError::Validation(
+                "tenant name must contain 1 to 200 characters".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT state FROM tenants WHERE id = $1 FOR UPDATE")
+                .bind(id.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(current) = current else {
+            return Err(StoreError::NotFound("tenant not found".into()));
+        };
+        if let Some(next) = next {
+            let current = TenantState::parse(&current).ok_or_else(|| {
+                StoreError::InvalidData(format!("invalid tenant state '{current}'"))
+            })?;
+            if !current.can_transition_to(next) {
+                return Err(StoreError::Conflict(format!(
+                    "tenant cannot transition from {} to {}",
+                    current.as_str(),
+                    next.as_str()
+                )));
+            }
+        }
+        let row = sqlx::query(
+            "UPDATE tenants SET \
+                 name = COALESCE($2, name), \
+                 state = COALESCE($3, state), \
+                 updated_at = now() \
+             WHERE id = $1 \
+             RETURNING id, name, state, created_at::text AS created_at, \
+                       updated_at::text AS updated_at",
+        )
+        .bind(id.0)
+        .bind(name)
+        .bind(next.map(TenantState::as_str))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| crate::map_constraint_error(error, "tenant name already exists"))?;
+        let tenant = tenant_from_row(&row)?;
+        if tenant.state != TenantState::Active {
+            sqlx::query("DELETE FROM live_tickets WHERE tenant_id = $1")
+                .bind(id.0)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(tenant)
     }
 
     /// Returns a tenant's state, when the tenant exists.
@@ -403,7 +488,7 @@ impl Store {
         };
         sqlx::query(
             "INSERT INTO api_keys (id, principal_id, secret_hash, role, scopes, expires_at) \
-             VALUES ($1, $2, $3, 'tenant_admin', $4, $5::timestamptz)",
+             VALUES ($1, $2, $3, 'tenant_admin', $4, $5::text::timestamptz)",
         )
         .bind(key_id.0)
         .bind(principal_id.0)

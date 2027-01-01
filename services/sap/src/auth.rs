@@ -189,6 +189,19 @@ pub struct GrantBinding {
     pub expires_in: Duration,
 }
 
+/// A short-lived browser capability bound to one resource and operation.
+#[derive(Debug, Clone)]
+pub struct CapabilityBinding {
+    /// Bound resource kind.
+    pub resource_kind: ResourceKind,
+    /// Bound resource id.
+    pub resource_id: uuid::Uuid,
+    /// Exact operation the capability authorizes.
+    pub operation: String,
+    /// App-local user reference bound when the capability was minted.
+    pub user_ref: Option<String>,
+}
+
 /// Verified caller attached to a request.
 #[derive(Debug, Clone)]
 pub struct Caller {
@@ -204,6 +217,8 @@ pub struct Caller {
     pub scopes: HashSet<String>,
     /// Present when the caller is a delegated resource grant.
     pub grant: Option<GrantBinding>,
+    /// Present when the caller authenticated with a recording capability or ticket.
+    pub capability: Option<CapabilityBinding>,
     /// API key credential used to authenticate, when applicable.
     pub credential_id: Option<ApiKeyId>,
     /// Person identifier reported by the trusted admin panel; never used for authorization.
@@ -233,9 +248,10 @@ impl Caller {
     /// Grants keep their own binding; app credentials use the explicit request input.
     #[must_use]
     pub fn user_ref(&self) -> Option<&str> {
-        self.grant
+        self.capability
             .as_ref()
-            .map(|grant| grant.user_ref.as_str())
+            .and_then(|capability| capability.user_ref.as_deref())
+            .or_else(|| self.grant.as_ref().map(|grant| grant.user_ref.as_str()))
             .or(self.user_reference.as_deref())
     }
 
@@ -246,7 +262,7 @@ impl Caller {
     /// every app in their tenant. Delegated grants and admin credentials cannot
     /// read tenant reporting.
     pub fn reporting_scope(&self) -> Result<(TenantId, Option<AppId>), AuthError> {
-        if self.grant.is_some() {
+        if self.grant.is_some() || self.capability.is_some() {
             return Err(AuthError::Forbidden);
         }
         match self.role {
@@ -275,7 +291,7 @@ impl Caller {
 
     /// Checks an operation that may only be performed with an app credential.
     pub fn require(&self, action: Action) -> Result<(), AuthError> {
-        if self.grant.is_some() {
+        if self.grant.is_some() || self.capability.is_some() {
             return Err(AuthError::Forbidden);
         }
         self.check_permission(action)
@@ -371,6 +387,11 @@ impl Caller {
     ) -> Result<(), AuthError> {
         if let Some(grant) = &self.grant
             && (grant.resource_kind != resource_kind || grant.resource_id != resource_id)
+        {
+            return Err(AuthError::Forbidden);
+        }
+        if let Some(capability) = &self.capability
+            && (capability.resource_kind != resource_kind || capability.resource_id != resource_id)
         {
             return Err(AuthError::Forbidden);
         }
@@ -576,6 +597,12 @@ impl AuthService {
         }
     }
 
+    /// Returns whether explicit loopback development authentication is enabled.
+    #[must_use]
+    pub fn is_disabled(&self) -> bool {
+        self.mode == AuthMode::Disabled
+    }
+
     /// Enables OIDC bearer-token validation.
     #[must_use]
     pub fn with_oidc(mut self, config: OidcConfig) -> Self {
@@ -626,6 +653,7 @@ impl AuthService {
                 role: Role::Member,
                 scopes: all_scopes(),
                 grant: None,
+                capability: None,
                 credential_id: None,
                 reported_actor: None,
                 user_reference: None,
@@ -653,6 +681,7 @@ impl AuthService {
                 role: Role::Member,
                 scopes: principal.scopes.into_iter().collect(),
                 grant: None,
+                capability: None,
                 credential_id: None,
                 reported_actor: None,
                 user_reference: None,
@@ -678,6 +707,7 @@ impl AuthService {
                 role,
                 scopes: principal.scopes.into_iter().collect(),
                 grant: None,
+                capability: None,
                 credential_id: Some(principal.key_id),
                 reported_actor: None,
                 user_reference: None,
@@ -712,6 +742,7 @@ impl AuthService {
             role,
             scopes: principal.scopes.into_iter().collect(),
             grant: None,
+            capability: None,
             credential_id: None,
             reported_actor: None,
             user_reference: None,
@@ -746,35 +777,39 @@ impl AuthService {
         if ticket.tenant_state != Some(TenantState::Active) {
             return Err(AuthError::TenantInactive);
         }
-        let role = Role::parse(&ticket.role).ok_or(AuthError::Unauthorized)?;
-        let grant = match (ticket.grant_id, ticket.expires_in) {
-            (Some(id), Some(expires_in)) => Some(GrantBinding {
-                id,
-                resource_kind: ticket.resource_kind,
-                resource_id: ticket.resource_id,
-                user_ref: ticket.user_ref.clone().unwrap_or_default(),
-                expires_in: Duration::from_secs(u64::try_from(expires_in).unwrap_or(0)),
-            }),
-            (None, None) => None,
-            _ => return Err(AuthError::Unauthorized),
-        };
-        let user_reference = if grant.is_none() {
-            ticket.user_ref
-        } else {
-            None
-        };
-        Ok(Caller {
-            principal_id: ticket.principal_id,
-            tenant_id: Some(ticket.owner.tenant_id),
-            app_id: Some(ticket.owner.app_id),
-            role,
-            scopes: ticket.scopes.into_iter().collect(),
-            grant,
-            credential_id: None,
-            reported_actor: None,
-            user_reference,
-            oauth_client: false,
-        })
+        caller_from_ticket(ticket, operation)
+    }
+
+    /// Resolves a non-consuming HTTP recording capability without consuming it.
+    pub async fn authenticate_capability(
+        &self,
+        token: &str,
+        resource_kind: ResourceKind,
+        resource_id: uuid::Uuid,
+        operation: &str,
+        origin: Option<&str>,
+    ) -> Result<Caller, AuthError> {
+        if !token.starts_with("sapt_") {
+            return Err(AuthError::Unauthorized);
+        }
+        let ticket = self
+            .store
+            .authenticate_capability(
+                &hash_credential(token),
+                resource_kind,
+                resource_id,
+                operation,
+            )
+            .await
+            .map_err(|_| AuthError::Unauthorized)?
+            .ok_or(AuthError::Unauthorized)?;
+        if ticket.tenant_state != Some(TenantState::Active) {
+            return Err(AuthError::TenantInactive);
+        }
+        if ticket.origin.is_some() && ticket.origin.as_deref() != origin {
+            return Err(AuthError::Unauthorized);
+        }
+        caller_from_ticket(ticket, operation)
     }
 
     /// Ensures rows exist for explicit loopback development mode.
@@ -853,6 +888,92 @@ where
     }
 }
 
+fn caller_from_ticket(
+    ticket: sap_store::ConsumedTicket,
+    operation: &str,
+) -> Result<Caller, AuthError> {
+    let role = Role::parse(&ticket.role).ok_or(AuthError::Unauthorized)?;
+    let grant = match (ticket.grant_id, ticket.expires_in) {
+        (Some(id), Some(expires_in)) => Some(GrantBinding {
+            id,
+            resource_kind: ticket.resource_kind,
+            resource_id: ticket.resource_id,
+            user_ref: ticket.user_ref.clone().unwrap_or_default(),
+            expires_in: Duration::from_secs(u64::try_from(expires_in).unwrap_or(0)),
+        }),
+        (None, None) => None,
+        _ => return Err(AuthError::Unauthorized),
+    };
+    let capability = CapabilityBinding {
+        resource_kind: ticket.resource_kind,
+        resource_id: ticket.resource_id,
+        operation: operation.to_owned(),
+        user_ref: ticket.user_ref.clone(),
+    };
+    let user_reference = if grant.is_none() {
+        ticket.user_ref
+    } else {
+        None
+    };
+    Ok(Caller {
+        principal_id: ticket.principal_id,
+        tenant_id: Some(ticket.owner.tenant_id),
+        app_id: Some(ticket.owner.app_id),
+        role,
+        scopes: ticket.scopes.into_iter().collect(),
+        grant,
+        capability: Some(capability),
+        credential_id: None,
+        reported_actor: None,
+        user_reference,
+        oauth_client: false,
+    })
+}
+
+/// Builds a caller from a consumed reconnect token.
+pub(crate) fn caller_from_reconnect_record(
+    record: sap_store::ReconnectTokenRecord,
+) -> Result<Caller, AuthError> {
+    if record.tenant_state != Some(TenantState::Active) {
+        return Err(AuthError::TenantInactive);
+    }
+    let role = Role::parse(&record.role).ok_or(AuthError::Unauthorized)?;
+    let grant = match (record.grant_id, record.expires_in) {
+        (Some(id), Some(expires_in)) => Some(GrantBinding {
+            id,
+            resource_kind: record.resource_kind,
+            resource_id: record.resource_id,
+            user_ref: record.user_ref.clone().unwrap_or_default(),
+            expires_in: Duration::from_secs(u64::try_from(expires_in).unwrap_or(0)),
+        }),
+        (None, None) => None,
+        _ => return Err(AuthError::Unauthorized),
+    };
+    let capability = CapabilityBinding {
+        resource_kind: record.resource_kind,
+        resource_id: record.resource_id,
+        operation: record.operation.clone(),
+        user_ref: record.user_ref.clone(),
+    };
+    Ok(Caller {
+        principal_id: record.principal_id,
+        tenant_id: Some(record.owner.tenant_id),
+        app_id: Some(record.owner.app_id),
+        role,
+        scopes: record.scopes.into_iter().collect(),
+        grant,
+        capability: Some(capability),
+        credential_id: None,
+        reported_actor: None,
+        user_reference: if record.grant_id.is_some() {
+            None
+        } else {
+            record.user_ref
+        },
+        oauth_client: false,
+    })
+}
+
 fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthError> {
     if grant.tenant_state != Some(TenantState::Active) {
         return Err(AuthError::TenantInactive);
@@ -873,6 +994,7 @@ fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthErr
             user_ref: grant.user_ref,
             expires_in,
         }),
+        capability: None,
         credential_id: None,
         reported_actor: None,
         user_reference: None,
@@ -995,6 +1117,7 @@ mod tests {
             role,
             scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
             grant: None,
+            capability: None,
             credential_id: None,
             reported_actor: None,
             user_reference: None,
@@ -1037,6 +1160,7 @@ mod tests {
             .map(str::to_owned)
             .collect(),
             grant: None,
+            capability: None,
             credential_id: None,
             reported_actor: None,
             user_reference: None,

@@ -638,17 +638,20 @@ export type CreateLiveTicketInput =
   | {
       resource_kind: "recording";
       resource_id: string;
-      operation: "stream" | "events";
+      operation: "stream" | "events" | "upload" | "download";
+      user_ref?: string | null;
     }
   | {
       resource_kind: "conversation";
       resource_id: string;
       operation: "stream";
+      user_ref?: string | null;
     };
 
 export interface CreatedLiveTicket {
   ticket: string;
   url: string;
+  operation: string;
   expires_in_seconds: number;
 }
 

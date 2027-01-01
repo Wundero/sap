@@ -286,6 +286,7 @@ test("observer mints a single-use events ticket per connection and includes auth
     public static instances: ObserverWebSocket[] = [];
     public readyState = 0;
     public readonly url: string;
+    public readonly sent: unknown[] = [];
     public onopen: ((event: unknown) => void) | null = null;
     public onmessage: ((event: MessageEvent) => void) | null = null;
     public onerror: ((event: unknown) => void) | null = null;
@@ -298,6 +299,10 @@ test("observer mints a single-use events ticket per connection and includes auth
         this.readyState = 1;
         this.onopen?.({});
       }, 0);
+    }
+
+    public send(data: unknown): void {
+      this.sent.push(data);
     }
 
     public close(): void {
@@ -347,8 +352,13 @@ test("observer mints a single-use events ticket per connection and includes auth
     operation: "events",
   });
   const wsUrl = ObserverWebSocket.instances[0]?.url ?? "";
-  expect(wsUrl).toContain("/v1/recordings/r1/events/stream?after=0&ticket=events-ticket");
+  expect(wsUrl).toBe("wss://sap.test/v1/recordings/r1/events/stream?after=0");
+  expect(wsUrl).not.toContain("ticket=");
   expect(wsUrl).not.toContain("access_token");
+  expect(JSON.parse(String(ObserverWebSocket.instances[0]?.sent[0] ?? "{}"))).toEqual({
+    type: "authenticate",
+    ticket: "events-ticket",
+  });
   observer.close();
 });
 
@@ -458,12 +468,14 @@ test("uploader dispose aborts without flushing chunks or finalizing", async () =
     storage,
   });
   const starting = uploader.start();
+  const binaryCount = () =>
+    SilentWebSocket.instances[0]?.sent.filter((data) => typeof data !== "string").length ?? 0;
   const deadline = Date.now() + 1000;
-  while (SilentWebSocket.instances[0]?.sent.length !== 3 && Date.now() < deadline) {
+  while (binaryCount() !== 3 && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   const socket = SilentWebSocket.instances[0]!;
-  expect(socket.sent).toHaveLength(3);
+  expect(binaryCount()).toBe(3);
   uploader.dispose();
   await expect(starting).rejects.toMatchObject({ name: "AbortError" });
   const sentAfterDispose = socket.sent.length;

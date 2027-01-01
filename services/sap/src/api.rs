@@ -22,6 +22,10 @@ use uuid::Uuid;
 
 use crate::auth::{Action, AuthCaller, AuthError, AuthService};
 
+/// Client source key attached by middleware for pending WebSocket handshakes.
+#[derive(Clone)]
+pub(crate) struct ClientSource(pub String);
+
 #[derive(Clone)]
 pub struct AppState {
     pub store: Store,
@@ -656,30 +660,48 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
         .map(|ConnectInfo(address)| address.ip().to_string())
         .unwrap_or_else(|| "unknown".into());
     let source_key = format!("source:{source}");
-    let path = request.uri().path();
-    let admin_path = is_admin_path(path);
-    let ticket = request.uri().query().and_then(|query| {
-        query.split('&').find_map(|pair| {
-            pair.strip_prefix("ticket=")
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        })
-    });
-    let ticket_target = ticket.as_deref().and_then(|_| ticket_target(path));
-    let failure_key = if ticket_target.is_some() {
-        format!(
-            "{source}:ticket:{:?}",
-            crate::auth::hash_credential(ticket.as_deref().unwrap_or("missing"))
-        )
+    if let Some((key, value)) =
+        crate::recording_credentials::query_credential(request.uri().query())
+    {
+        let failure_key = format!(
+            "{source}:query:{key}:{:?}",
+            crate::auth::hash_credential(&value)
+        );
+        for key in [&source_key, &failure_key] {
+            if state
+                .store
+                .auth_failure_limited(key, 20)
+                .await
+                .unwrap_or(false)
+            {
+                return ApiError::RateLimited.into_response();
+            }
+        }
+        let _ = state.store.record_auth_failure(&source_key).await;
+        let _ = state.store.record_auth_failure(&failure_key).await;
+        return ApiError::Unauthorized.into_response();
+    }
+    let authorization = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let path = request.uri().path().to_owned();
+    let admin_path = is_admin_path(&path);
+    let method = request.method().as_str().to_owned();
+    let is_websocket = request
+        .headers()
+        .get(header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    let pending_ws = !state.auth.is_disabled()
+        && authorization.is_none()
+        && is_websocket
+        && crate::recording_credentials::is_ws_auth_path(&path);
+    let failure_key = if let Some(authorization) = authorization.as_deref() {
+        format!("{source}:{:?}", crate::auth::hash_credential(authorization))
     } else {
-        let authorization = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok());
-        format!(
-            "{source}:{:?}",
-            crate::auth::hash_credential(authorization.unwrap_or("missing"))
-        )
+        format!("{source}:{:?}", crate::auth::hash_credential("missing"))
     };
     for key in [&source_key, &failure_key] {
         if state
@@ -691,9 +713,24 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             return ApiError::RateLimited.into_response();
         }
     }
-    if let (Some(ticket), Some((resource_kind, resource_id, operation))) =
-        (ticket.as_deref(), ticket_target)
+    if pending_ws {
+        request
+            .extensions_mut()
+            .insert(ClientSource(source.clone()));
+        return next.run(request).await;
+    }
+    if let Some(token) = authorization
+        .as_deref()
+        .and_then(|value| value.strip_prefix("Bearer "))
+        && token.starts_with("sapt_")
     {
+        let Some((resource_kind, resource_id, operation)) =
+            crate::recording_credentials::capability_target(&path, &method)
+        else {
+            let _ = state.store.record_auth_failure(&source_key).await;
+            let _ = state.store.record_auth_failure(&failure_key).await;
+            return ApiError::Unauthorized.into_response();
+        };
         let origin = request
             .headers()
             .get(header::ORIGIN)
@@ -701,8 +738,8 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             .map(str::to_owned);
         match state
             .auth
-            .authenticate_ticket(
-                ticket,
+            .authenticate_capability(
+                token,
                 resource_kind,
                 resource_id,
                 operation,
@@ -714,7 +751,7 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
                 if let Err(error) = apply_user_reference(&mut caller, request.headers()) {
                     return error.into_response();
                 }
-                if let Err(error) = enforce_user_deletion(&state, &caller, path).await {
+                if let Err(error) = enforce_user_deletion(&state, &caller, &path).await {
                     return error.into_response();
                 }
                 if let Ok(owner) = caller.owner() {
@@ -735,6 +772,9 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
                         Err(error) => return ApiError::from(error).into_response(),
                     }
                 }
+                request
+                    .extensions_mut()
+                    .insert(ClientSource(source.clone()));
                 request.extensions_mut().insert(caller);
                 return next.run(request).await;
             }
@@ -745,11 +785,7 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             }
         }
     }
-    let authorization = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-    match state.auth.authenticate(authorization).await {
+    match state.auth.authenticate(authorization.as_deref()).await {
         Ok(mut caller) => {
             if caller.oauth_client && admin_path {
                 return ApiError::Forbidden.into_response();
@@ -760,7 +796,7 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             if let Err(error) = apply_user_reference(&mut caller, request.headers()) {
                 return error.into_response();
             }
-            if let Err(error) = enforce_user_deletion(&state, &caller, path).await {
+            if let Err(error) = enforce_user_deletion(&state, &caller, &path).await {
                 return error.into_response();
             }
             if let Ok(owner) = caller.owner() {
@@ -781,6 +817,9 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
                     Err(error) => return ApiError::from(error).into_response(),
                 }
             }
+            request
+                .extensions_mut()
+                .insert(ClientSource(source.clone()));
             request.extensions_mut().insert(caller);
             next.run(request).await
         }
@@ -821,7 +860,7 @@ fn apply_user_reference(
     caller: &mut crate::auth::Caller,
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
-    if caller.grant().is_some() {
+    if caller.grant().is_some() || caller.capability.is_some() {
         return Ok(());
     }
     let Some(value) = headers.get(crate::auth::USER_REFERENCE_HEADER) else {
@@ -843,28 +882,6 @@ fn apply_user_reference(
 
 fn is_admin_path(path: &str) -> bool {
     path == "/openapi/admin.json" || path == "/v1/admin" || path.starts_with("/v1/admin/")
-}
-
-fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static str)> {
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-    match segments.as_slice() {
-        ["v1", "recordings", id, "stream"] => Some((
-            sap_domain::ResourceKind::Recording,
-            id.parse().ok()?,
-            "stream",
-        )),
-        ["v1", "recordings", id, "events", "stream"] => Some((
-            sap_domain::ResourceKind::Recording,
-            id.parse().ok()?,
-            "events",
-        )),
-        ["v1", "conversations", id, "stream"] => Some((
-            sap_domain::ResourceKind::Conversation,
-            id.parse().ok()?,
-            "stream",
-        )),
-        _ => None,
-    }
 }
 
 #[utoipa::path(

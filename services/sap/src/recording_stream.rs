@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::forward::LiveSocket as _;
-use axum::extract::ws::{Message, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Extension, Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
     DraftAnnotation, DraftMode, RecordingId, RecordingSource, ResourceKind, ResourceOwner,
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
-use crate::auth::{Action, AuthCaller};
+use crate::auth::{Action, AuthCaller, Caller};
 use crate::recordings::{finalize_recording, snapshot};
 use crate::scheduling::{LivePermit, WorkClass};
 use crate::session::{LiveSession, send, validate_draft};
@@ -27,8 +27,44 @@ use crate::upload::parse_chunk;
 pub(crate) struct StreamQuery {
     #[serde(default)]
     pub after: Option<i64>,
-    #[serde(default)]
-    pub ticket: Option<String>,
+}
+
+fn client_source(source: Option<Extension<crate::api::ClientSource>>) -> String {
+    source
+        .map(|Extension(crate::api::ClientSource(value))| value)
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn origin_of(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+}
+
+pub(crate) async fn send_authenticated<S: crate::forward::LiveSocket>(
+    socket: &mut S,
+    token: &str,
+    operation: &str,
+    resource_kind: ResourceKind,
+    resource_id: Uuid,
+    session_id: SessionId,
+    resume: Value,
+) {
+    let _ = send(
+        socket,
+        json!({
+            "type": "authenticated",
+            "reconnect_token": token,
+            "reconnect_expires_in_seconds": crate::recording_credentials::RECONNECT_TTL_SECONDS,
+            "expires_in_seconds": crate::recording_credentials::RECONNECT_TTL_SECONDS,
+            "operation": operation,
+            "resource_kind": resource_kind,
+            "resource_id": resource_id,
+            "session_id": session_id,
+            "resume": resume,
+        }),
+    )
+    .await;
 }
 
 pub(crate) fn admit_server_live(
@@ -65,19 +101,42 @@ pub(crate) async fn attach_recording_stream(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
     headers: axum::http::HeaderMap,
+    source: Option<Extension<crate::api::ClientSource>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    if crate::recording_credentials::headers_leak_credentials(&headers) {
+        return Err(ApiError::Unauthorized);
+    }
     let caller = match caller {
         Some(AuthCaller(caller)) => caller,
         None => {
-            let ticket = query.ticket.as_deref().ok_or(ApiError::Unauthorized)?;
-            let origin = headers
-                .get(axum::http::header::ORIGIN)
-                .and_then(|value| value.to_str().ok());
-            state
-                .auth
-                .authenticate_ticket(ticket, ResourceKind::Recording, id, "stream", origin)
-                .await?
+            let source = client_source(source);
+            crate::recording_credentials::check_ws_handshake(&state, &source).await?;
+            let pending = crate::recording_credentials::enter_pending(&source)?;
+            let origin = origin_of(&headers).map(str::to_owned);
+            let after = query.after.unwrap_or(0);
+            let source_key = format!("source:{source}");
+            return Ok(upgrade
+                .on_upgrade(move |mut socket| async move {
+                    let authenticated = crate::recording_credentials::authenticate_socket(
+                        &state,
+                        &mut socket,
+                        ResourceKind::Recording,
+                        id,
+                        "stream",
+                        origin.as_deref(),
+                        &source_key,
+                    )
+                    .await;
+                    let (caller, credential, _auth_after) = match authenticated {
+                        Ok(value) => value,
+                        Err(()) => return,
+                    };
+                    drop(pending);
+                    let _ =
+                        serve_pending_recording(socket, state, caller, credential, id, after).await;
+                })
+                .into_response());
         }
     };
     let owner = caller.owner()?;
@@ -123,6 +182,7 @@ pub(crate) async fn attach_recording_stream(
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
     let user_ref = caller.user_ref().map(str::to_owned);
+    let principal_id = Some(caller.principal_id);
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
@@ -137,6 +197,13 @@ pub(crate) async fn attach_recording_stream(
         sap_telemetry::global(),
         sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
         &[("sap.websocket.operation", "recording")],
+    );
+    let connection_guard = crate::recording_credentials::register_connection(
+        owner,
+        principal_id,
+        ResourceKind::Recording,
+        id,
+        Some(session.id.0),
     );
     if let Some(owner_node) = forward_owner {
         let connection = crate::forward::open_forward_stream(
@@ -156,6 +223,7 @@ pub(crate) async fn attach_recording_stream(
             .on_upgrade(move |socket| async move {
                 let _guard = ws_guard;
                 let _reservation = reservation;
+                let _connection = connection_guard;
                 crate::forward::bridge_websocket(socket, connection).await;
             })
             .into_response());
@@ -164,9 +232,14 @@ pub(crate) async fn attach_recording_stream(
         .on_upgrade(move |socket| async move {
             let _guard = ws_guard;
             let _reservation = reservation;
-            let mut socket = socket;
+            let mut guarded = crate::recording_credentials::GuardedSocket::new(
+                socket,
+                connection_guard,
+                state.store.clone(),
+                None,
+            );
             serve_stream(
-                &mut socket,
+                &mut guarded,
                 state,
                 owner,
                 user_ref,
@@ -178,6 +251,208 @@ pub(crate) async fn attach_recording_stream(
             .await;
         })
         .into_response())
+}
+
+async fn serve_pending_recording(
+    mut socket: WebSocket,
+    state: AppState,
+    caller: Caller,
+    credential: crate::recording_credentials::SocketCredential,
+    id: Uuid,
+    after: i64,
+) -> Result<(), ApiError> {
+    let result = prepare_pending_recording(&state, &caller, &credential, id).await;
+    let (
+        owner,
+        user_ref,
+        record,
+        session,
+        forward_owner,
+        expires_at,
+        reservation,
+        ws_guard,
+        reconnect,
+    ) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            crate::recording_credentials::send_api_error_close(&mut socket, &error).await;
+            return Err(error);
+        }
+    };
+    let _ = &ws_guard;
+    let connection_guard = crate::recording_credentials::register_connection(
+        owner,
+        Some(caller.principal_id),
+        ResourceKind::Recording,
+        id,
+        Some(session.id.0),
+    );
+    send_authenticated(
+        &mut socket,
+        &reconnect.0,
+        "stream",
+        ResourceKind::Recording,
+        id,
+        session.id,
+        reconnect.1,
+    )
+    .await;
+    let live_permit = if forward_owner.is_none() {
+        admit_server_live(&state, record.source, session.draft_mode)?
+    } else {
+        None
+    };
+    if let Some(owner_node) = forward_owner {
+        let connection = crate::forward::open_forward_stream(
+            &state,
+            &owner_node,
+            crate::forward::ForwardStreamOptions {
+                kind: sap_cluster::ForwardKind::RecordingStream,
+                owner,
+                resource_id: id,
+                after,
+                expires_at,
+                user_ref,
+            },
+        )
+        .await?;
+        let _guard = ws_guard;
+        let _reservation = reservation;
+        let _connection = connection_guard;
+        crate::forward::bridge_websocket(socket, connection).await;
+        return Ok(());
+    }
+    let _guard = ws_guard;
+    let _reservation = reservation;
+    let mut guarded = crate::recording_credentials::GuardedSocket::new(
+        socket,
+        connection_guard,
+        state.store.clone(),
+        Some(reconnect.2),
+    );
+    serve_stream(
+        &mut guarded,
+        state,
+        owner,
+        user_ref,
+        record,
+        after,
+        expires_at,
+        live_permit,
+    )
+    .await;
+    Ok(())
+}
+
+#[allow(clippy::type_complexity)]
+async fn prepare_pending_recording(
+    state: &AppState,
+    caller: &Caller,
+    credential: &crate::recording_credentials::SocketCredential,
+    id: Uuid,
+) -> Result<
+    (
+        ResourceOwner,
+        Option<String>,
+        sap_store::RecordingRecord,
+        sap_store::SessionRecord,
+        Option<sap_cluster::NodeId>,
+        Option<tokio::time::Instant>,
+        crate::quotas::Reservation,
+        sap_telemetry::GaugeGuard,
+        (String, Value, Vec<u8>),
+    ),
+    ApiError,
+> {
+    let owner = caller.owner()?;
+    let Some(record) = state.store.get_recording(owner, RecordingId(id)).await? else {
+        return Err(ApiError::NotFound("recording not found".into()));
+    };
+    if let crate::recording_credentials::SocketCredential::Reconnect { session_id } = credential
+        && *session_id != record.session_id
+    {
+        return Err(ApiError::Unauthorized);
+    }
+    let action = match record.source {
+        RecordingSource::Live => Action::LiveUse,
+        RecordingSource::Upload => Action::AudioWrite,
+    };
+    caller.require_resource(action, ResourceKind::Recording, id)?;
+    let session = state
+        .store
+        .get_session(owner, record.session_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
+    crate::recording_credentials::check_authenticated_handshake(state, caller).await?;
+    let forward_owner = if record.source == RecordingSource::Live {
+        crate::session::cluster_session_owner(state, session.id).await?
+    } else {
+        None
+    };
+    let requirements = state
+        .compliance
+        .requirements_for_policy(&session.policy)
+        .await;
+    if forward_owner.is_some() {
+        state
+            .compliance
+            .check_profiles(&requirements)
+            .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    } else {
+        crate::compliance::validate_backends(state, Some(owner.tenant_id), &requirements).await?;
+    }
+    let expires_at = caller
+        .grant()
+        .map(|grant| tokio::time::Instant::now() + grant.expires_in);
+    let user_ref = caller.user_ref().map(str::to_owned);
+    let reservation = crate::quotas::Reservation::create(
+        state,
+        owner,
+        user_ref.as_deref(),
+        "ws_connections",
+        1,
+        86_400,
+    )
+    .await?;
+    let ws_guard = sap_telemetry::GaugeGuard::increment(
+        sap_telemetry::global(),
+        sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
+        &[("sap.websocket.operation", "recording")],
+    );
+    let (token, token_hash) = crate::recording_credentials::issue_reconnect(
+        state,
+        caller,
+        ResourceKind::Recording,
+        id,
+        session.id,
+        "stream",
+    )
+    .await?;
+    let progress = state
+        .store
+        .upload_progress(owner, session.id)
+        .await
+        .unwrap_or_default();
+    let resume = json!({
+        "parts": progress.into_iter().map(|part| json!({
+            "stream_id": part.stream_id,
+            "channel_index": part.channel_index,
+            "acked_chunks": part.acked_chunks,
+            "next_sequence": part.next_sequence,
+            "bytes_acked": part.bytes_acked,
+        })).collect::<Vec<_>>(),
+    });
+    Ok((
+        owner,
+        user_ref,
+        record,
+        session,
+        forward_owner,
+        expires_at,
+        reservation,
+        ws_guard,
+        (token, resume, token_hash),
+    ))
 }
 
 pub(crate) async fn attach_session_stream(
@@ -233,6 +508,13 @@ pub(crate) async fn attach_session_stream(
         sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
         &[("sap.websocket.operation", "live")],
     );
+    let connection_guard = crate::recording_credentials::register_connection(
+        owner,
+        None,
+        ResourceKind::Recording,
+        recording_id.0,
+        Some(session_id.0),
+    );
     if let Some(owner_node) = forward_owner {
         let connection = crate::forward::open_forward_stream(
             &state,
@@ -251,6 +533,7 @@ pub(crate) async fn attach_session_stream(
             .on_upgrade(move |socket| async move {
                 let _guard = ws_guard;
                 let _reservation = reservation;
+                let _connection = connection_guard;
                 crate::forward::bridge_websocket(socket, connection).await;
             })
             .into_response());
@@ -259,9 +542,14 @@ pub(crate) async fn attach_session_stream(
         .on_upgrade(move |socket| async move {
             let _guard = ws_guard;
             let _reservation = reservation;
-            let mut socket = socket;
+            let mut guarded = crate::recording_credentials::GuardedSocket::new(
+                socket,
+                connection_guard,
+                state.store.clone(),
+                None,
+            );
             serve_stream(
-                &mut socket,
+                &mut guarded,
                 state,
                 owner,
                 user_ref,
@@ -287,11 +575,55 @@ pub(crate) async fn attach_session_stream(
 )]
 pub(crate) async fn attach_events_stream(
     State(state): State<AppState>,
-    AuthCaller(caller): AuthCaller,
+    caller: Option<AuthCaller>,
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
+    headers: axum::http::HeaderMap,
+    source: Option<Extension<crate::api::ClientSource>>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    if crate::recording_credentials::headers_leak_credentials(&headers) {
+        return Err(ApiError::Unauthorized);
+    }
+    let caller = match caller {
+        Some(AuthCaller(caller)) => caller,
+        None => {
+            let source = client_source(source);
+            crate::recording_credentials::check_ws_handshake(&state, &source).await?;
+            let pending = crate::recording_credentials::enter_pending(&source)?;
+            let origin = origin_of(&headers).map(str::to_owned);
+            let query_after = query.after;
+            let source_key = format!("source:{source}");
+            return Ok(upgrade
+                .on_upgrade(move |mut socket| async move {
+                    let authenticated = crate::recording_credentials::authenticate_socket(
+                        &state,
+                        &mut socket,
+                        ResourceKind::Recording,
+                        id,
+                        "events",
+                        origin.as_deref(),
+                        &source_key,
+                    )
+                    .await;
+                    let (caller, credential, auth_after) = match authenticated {
+                        Ok(value) => value,
+                        Err(()) => return,
+                    };
+                    drop(pending);
+                    let _ = serve_pending_events(
+                        socket,
+                        state,
+                        caller,
+                        credential,
+                        id,
+                        auth_after.or(query_after).unwrap_or(0),
+                    )
+                    .await;
+                })
+                .into_response());
+        }
+    };
     caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
     let owner = caller.owner()?;
     let Some(record) = state.store.get_recording(owner, RecordingId(id)).await? else {
@@ -303,12 +635,98 @@ pub(crate) async fn attach_events_stream(
         sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
         &[("sap.websocket.operation", "events")],
     );
+    let connection_guard = crate::recording_credentials::register_connection(
+        owner,
+        Some(caller.principal_id),
+        ResourceKind::Recording,
+        id,
+        Some(record.session_id.0),
+    );
     Ok(upgrade
         .on_upgrade(move |socket| {
             let _guard = ws_guard;
+            let socket = crate::recording_credentials::GuardedSocket::new(
+                socket,
+                connection_guard,
+                state.store.clone(),
+                None,
+            );
             serve_events(socket, state, owner, record, after)
         })
         .into_response())
+}
+
+async fn serve_pending_events(
+    mut socket: WebSocket,
+    state: AppState,
+    caller: Caller,
+    credential: crate::recording_credentials::SocketCredential,
+    id: Uuid,
+    after: i64,
+) -> Result<(), ApiError> {
+    let result = async {
+        caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
+        let owner = caller.owner()?;
+        let Some(record) = state.store.get_recording(owner, RecordingId(id)).await? else {
+            return Err(ApiError::NotFound("recording not found".into()));
+        };
+        if let crate::recording_credentials::SocketCredential::Reconnect { session_id } =
+            &credential
+            && *session_id != record.session_id
+        {
+            return Err(ApiError::Unauthorized);
+        }
+        crate::recording_credentials::check_authenticated_handshake(&state, &caller).await?;
+        let (token, token_hash) = crate::recording_credentials::issue_reconnect(
+            &state,
+            &caller,
+            ResourceKind::Recording,
+            id,
+            record.session_id,
+            "events",
+        )
+        .await?;
+        Ok::<_, ApiError>((owner, record, token, token_hash))
+    }
+    .await;
+    let (owner, record, token, token_hash) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            crate::recording_credentials::send_api_error_close(&mut socket, &error).await;
+            return Err(error);
+        }
+    };
+    let connection_guard = crate::recording_credentials::register_connection(
+        owner,
+        Some(caller.principal_id),
+        ResourceKind::Recording,
+        id,
+        Some(record.session_id.0),
+    );
+    send_authenticated(
+        &mut socket,
+        &token,
+        "events",
+        ResourceKind::Recording,
+        id,
+        record.session_id,
+        json!({"event_cursor": after}),
+    )
+    .await;
+    let ws_guard = sap_telemetry::GaugeGuard::increment(
+        sap_telemetry::global(),
+        sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
+        &[("sap.websocket.operation", "events")],
+    );
+    let _guard = ws_guard;
+    let socket = crate::recording_credentials::GuardedSocket::new(
+        socket,
+        connection_guard,
+        state.store.clone(),
+        Some(token_hash),
+    );
+    serve_events(socket, state, owner, record, after).await;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -1320,7 +1320,7 @@ mod tests {
         assert_eq!(options[0]["additionalProperties"], false);
         assert_eq!(
             options[0]["properties"]["operation"]["enum"],
-            json!(["stream", "events"])
+            json!(["stream", "events", "upload", "download"])
         );
         assert_eq!(
             options[1]["properties"]["resource_kind"]["enum"],
@@ -1333,7 +1333,7 @@ mod tests {
         );
         assert_required(
             &schemas["LiveTicket"],
-            &["ticket", "url", "expires_in_seconds"],
+            &["ticket", "url", "operation", "expires_in_seconds"],
         );
 
         let tts = &schemas["TtsRequest"];

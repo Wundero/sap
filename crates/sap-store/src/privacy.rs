@@ -704,6 +704,14 @@ impl Store {
                 .await?;
         }
         sqlx::query(
+            "DELETE FROM recording_reconnect_tokens WHERE tenant_id = $1 AND app_id = $2 AND user_ref = $3",
+        )
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(user_ref)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
             "DELETE FROM live_tickets WHERE tenant_id = $1 AND app_id = $2 AND user_ref = $3",
         )
         .bind(owner.tenant_id.0)
@@ -775,6 +783,10 @@ impl Store {
         let user_scope = format!("{app}:{user_ref}");
         let mut removed = 0_u64;
         let statements: &[(&str, bool)] = &[
+            (
+                "DELETE FROM recording_reconnect_tokens WHERE tenant_id = $1 AND app_id = $2 AND user_ref = $3",
+                false,
+            ),
             (
                 "DELETE FROM live_tickets WHERE tenant_id = $1 AND app_id = $2 AND user_ref = $3",
                 false,

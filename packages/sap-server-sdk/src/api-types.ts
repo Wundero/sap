@@ -2040,11 +2040,12 @@ export interface components {
         };
         CreateLiveTicket: {
             /** @enum {string} */
-            operation: "stream" | "events";
+            operation: "stream" | "events" | "upload" | "download";
             /** Format: uuid */
             resource_id: string;
             /** @enum {string} */
             resource_kind: "recording";
+            user_ref?: string | null;
         } | {
             /** @enum {string} */
             operation: "stream";
@@ -2052,6 +2053,7 @@ export interface components {
             resource_id: string;
             /** @enum {string} */
             resource_kind: "conversation";
+            user_ref?: string | null;
         };
         /** @description Request to create an app for the caller's tenant. */
         CreateManagedApp: {
@@ -2557,6 +2559,7 @@ export interface components {
         LiveTicket: {
             /** Format: int64 */
             expires_in_seconds: number;
+            operation: string;
             ticket: string;
             url: string;
         };
@@ -6512,9 +6515,7 @@ export interface operations {
     };
     attachConversationStream: {
         parameters: {
-            query?: {
-                ticket?: string;
-            };
+            query?: never;
             header?: {
                 /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
                 "Sap-User-Reference"?: string;
@@ -7917,7 +7918,6 @@ export interface operations {
         parameters: {
             query?: {
                 after?: number;
-                ticket?: string;
             };
             header?: {
                 /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
@@ -8065,7 +8065,6 @@ export interface operations {
         parameters: {
             query?: {
                 after?: number;
-                ticket?: string;
             };
             header?: {
                 /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
@@ -8356,7 +8355,6 @@ export interface operations {
         parameters: {
             query?: {
                 after?: number;
-                ticket?: string;
             };
             header?: {
                 /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */

@@ -638,7 +638,25 @@ pub(crate) async fn delete_recording(
 ) -> Result<StatusCode, ApiError> {
     caller.require(Action::AudioWrite)?;
     let owner = caller.owner()?;
+    let session_id = state
+        .store
+        .get_recording(owner, RecordingId(id))
+        .await?
+        .map(|record| record.session_id);
     let deletion = state.store.delete_recording(owner, RecordingId(id)).await?;
+    if deletion.is_some() {
+        crate::recording_credentials::close_resource(
+            ResourceKind::Recording,
+            id,
+            crate::recording_credentials::CloseReason::RecordingDeleted,
+        );
+        if let Some(session_id) = session_id {
+            crate::recording_credentials::close_session(
+                session_id,
+                crate::recording_credentials::CloseReason::RecordingDeleted,
+            );
+        }
+    }
     if let Some(deletion) = deletion {
         for audio in deletion.audio {
             if let Some(store) = state.audio_stores.get(&audio.destination) {
@@ -1221,7 +1239,7 @@ pub(crate) async fn finalize_recording(
         .or_else(|| recorded_checksum.clone());
     let state = state.clone();
     let store = state.store.clone();
-    store
+    let jobs = store
         .finalize_session_with::<_, _, ApiError>(owner, record.session_id, move |chunks| {
             let state = state.clone();
             async move {
@@ -1275,7 +1293,12 @@ pub(crate) async fn finalize_recording(
                 Ok(computed_checksum)
             }
         })
-        .await
+        .await?;
+    crate::recording_credentials::close_session(
+        record.session_id,
+        crate::recording_credentials::CloseReason::SessionClosed,
+    );
+    Ok(jobs)
 }
 
 fn hex_digest(bytes: &[u8]) -> String {

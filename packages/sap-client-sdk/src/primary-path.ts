@@ -98,6 +98,7 @@ export class PrimaryPath {
   private readonly openWebSocket?: (url: string) => WebSocket;
 
   private accessToken: string;
+  private reconnectToken: string | null = null;
   private ws: WebSocket | null = null;
   private readonly queue = new Map<number, ArrayBuffer>();
   private retryDelayMs: number;
@@ -228,10 +229,8 @@ export class PrimaryPath {
     this.closeSocket();
   }
 
-  private buildUrl(ticket: string): string {
-    return `${this.primaryUrl}/v1/recordings/${this.sessionId}/stream?ticket=${encodeURIComponent(
-      ticket,
-    )}`;
+  private buildUrl(): string {
+    return `${this.primaryUrl}/v1/recordings/${this.sessionId}/stream`;
   }
 
   private async fetchTicket(): Promise<string | null> {
@@ -286,12 +285,21 @@ export class PrimaryPath {
 
   private async openOnce(): Promise<boolean> {
     this.closeSocket();
-    const ticket = await this.fetchTicket();
-    if (ticket === null || this.stopped) return false;
+    let authPayload: string;
+    if (this.reconnectToken !== null) {
+      authPayload = JSON.stringify({
+        type: "authenticate",
+        reconnect_token: this.reconnectToken,
+      });
+    } else {
+      const ticket = await this.fetchTicket();
+      if (ticket === null || this.stopped) return false;
+      authPayload = JSON.stringify({ type: "authenticate", ticket });
+    }
+    if (this.stopped) return false;
     let ws: WebSocket;
     try {
-      const url = this.buildUrl(ticket);
-      ws = this.openWebSocket ? this.openWebSocket(url) : new WebSocket(url);
+      ws = this.openWebSocket ? this.openWebSocket(this.buildUrl()) : new WebSocket(this.buildUrl());
     } catch {
       this.onError(
         new DeliveryError("primary websocket construction failed", "primary", "connect_failed", true),
@@ -337,6 +345,12 @@ export class PrimaryPath {
       timer = setTimeout(() => settle(false, true), this.connectTimeoutMs);
       ws.onopen = () => {
         this.retryDelayMs = this.backoffBaseMs;
+        try {
+          ws.send(authPayload);
+        } catch {
+          settle(false);
+          return;
+        }
         void this.flushQueue();
         settle(true);
       };
@@ -350,6 +364,9 @@ export class PrimaryPath {
         // Ignore stale sockets that have already been replaced.
         if (this.ws !== ws) return;
         this.ws = null;
+        if (event.code === CLOSE_CODE_AUTH_EXPIRED || event.code === 4403 || event.code === 4429) {
+          this.reconnectToken = null;
+        }
         const error = classifyClose(event);
         this.onError(error);
         if (!settled) {
@@ -381,6 +398,28 @@ export class PrimaryPath {
           ? rawChannel
           : 0;
       this.onAck(record.watermark, channel);
+      return;
+    }
+    if (record.type === "authenticated") {
+      if (typeof record.reconnect_token === "string" && record.reconnect_token.length > 0) {
+        this.reconnectToken = record.reconnect_token;
+      }
+      return;
+    }
+    if (record.type === "reconnect_token") {
+      if (typeof record.reconnect_token === "string" && record.reconnect_token.length > 0) {
+        this.reconnectToken = record.reconnect_token;
+      }
+      return;
+    }
+    if (
+      record.type === "error" &&
+      (record.code === "auth_failed" ||
+        record.code === "reconnect_expired" ||
+        record.code === "reconnect_reused")
+    ) {
+      this.reconnectToken = null;
+      this.onError(new DeliveryError("primary authentication failed", "primary", "auth_expired", true));
       return;
     }
     if (record.type === "error" && record.code === "auth_expired") {

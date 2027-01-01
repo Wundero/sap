@@ -38,6 +38,7 @@ pub mod oauth_registration;
 pub mod openapi;
 pub mod privacy;
 pub mod quotas;
+pub mod recording_credentials;
 pub mod recording_stream;
 pub mod recordings;
 pub mod reembedding;

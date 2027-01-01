@@ -256,6 +256,7 @@ export class RecordingObserver {
   private corrections = new Map<string, CorrectionEvent>();
   private readonly listeners = new Set<RecordingObserverSubscription>();
   private socket: WebSocket | null = null;
+  private reconnectToken: string | null = null;
   private closed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshPromise: Promise<void> | null = null;
@@ -323,6 +324,7 @@ export class RecordingObserver {
 
   public close(): void {
     this.closed = true;
+    this.reconnectToken = null;
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.socket?.close();
@@ -364,23 +366,37 @@ export class RecordingObserver {
 
   private async openSocket(): Promise<void> {
     if (this.closed) return;
-    let ticket: string;
-    try {
-      ticket = await this.fetchTicket();
-    } catch (error) {
-      this.update({ error: error instanceof Error ? error.message : String(error) });
-      this.scheduleReconnect();
-      throw error;
+    let authPayload: string;
+    if (this.reconnectToken !== null) {
+      authPayload = JSON.stringify({
+        type: "authenticate",
+        reconnect_token: this.reconnectToken,
+      });
+    } else {
+      let ticket: string;
+      try {
+        ticket = await this.fetchTicket();
+      } catch (error) {
+        this.update({ error: error instanceof Error ? error.message : String(error) });
+        this.scheduleReconnect();
+        throw error;
+      }
+      authPayload = JSON.stringify({ type: "authenticate", ticket });
     }
     if (this.closed) return;
-    const separator = "?after=";
-    const url = `${this.client.sdkTransport.webSocketBaseUrl}/v1/recordings/${encodeURIComponent(this.id)}/events/stream${separator}${this.state.cursor}&ticket=${encodeURIComponent(ticket)}`;
+    const url = `${this.client.sdkTransport.webSocketBaseUrl}/v1/recordings/${encodeURIComponent(this.id)}/events/stream?after=${this.state.cursor}`;
     const socket = this.client.sdkTransport.openWebSocket(url);
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
       let opened = false;
       socket.onopen = () => {
         opened = true;
+        try {
+          socket.send(authPayload);
+        } catch {
+          reject(new Error("recording event authentication failed"));
+          return;
+        }
         this.update({ connected: true, error: null });
         resolve();
       };
@@ -404,6 +420,21 @@ export class RecordingObserver {
     try {
       parsed = JSON.parse(data) as RecordingMessage;
     } catch {
+      return;
+    }
+    if (parsed.type === "authenticated" || parsed.type === "reconnect_token") {
+      const token = parsed.reconnect_token;
+      if (typeof token === "string" && token.length > 0) this.reconnectToken = token;
+      return;
+    }
+    if (
+      parsed.type === "error" &&
+      (parsed.code === "auth_failed" ||
+        parsed.code === "reconnect_expired" ||
+        parsed.code === "reconnect_reused")
+    ) {
+      this.reconnectToken = null;
+      this.update({ error: String(parsed.message ?? parsed.code) });
       return;
     }
     if (parsed.type === "snapshot") {

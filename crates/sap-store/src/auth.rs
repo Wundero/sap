@@ -247,7 +247,11 @@ impl Store {
         let Some(principal_id) = principal_id else {
             return Ok(false);
         };
-        sqlx::query("DELETE FROM live_tickets WHERE principal_id = $1 AND grant_id IS NULL")
+        sqlx::query("DELETE FROM live_tickets WHERE principal_id = $1")
+            .bind(principal_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM recording_reconnect_tokens WHERE principal_id = $1")
             .bind(principal_id)
             .execute(&mut *tx)
             .await?;

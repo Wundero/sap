@@ -515,6 +515,16 @@ pub async fn revoke_resource_grant_tx(
     .bind(owner.app_id.0)
     .execute(&mut **tx)
     .await?;
+    if result.rows_affected() == 1 {
+        sqlx::query("DELETE FROM live_tickets WHERE grant_id = $1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM recording_reconnect_tokens WHERE grant_id = $1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
     Ok(result.rows_affected() == 1)
 }
 

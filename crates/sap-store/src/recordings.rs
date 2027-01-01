@@ -1454,6 +1454,17 @@ pub(crate) async fn delete_recording_in_tx(
     let session_id: Uuid = row.try_get("session_id")?;
     let tenant_id: Uuid = row.try_get("tenant_id")?;
     let app_id: Uuid = row.try_get("app_id")?;
+    sqlx::query("DELETE FROM live_tickets WHERE resource_kind = 'recording' AND resource_id = $1")
+        .bind(id.0)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM recording_reconnect_tokens \
+         WHERE resource_kind = 'recording' AND resource_id = $1",
+    )
+    .bind(id.0)
+    .execute(&mut **tx)
+    .await?;
     let destination: String = sqlx::query_scalar(
         "SELECT destination FROM sessions \
          WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",

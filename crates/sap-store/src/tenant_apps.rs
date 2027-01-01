@@ -647,6 +647,10 @@ impl Store {
             .bind(principal_id)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM recording_reconnect_tokens WHERE principal_id = $1")
+            .bind(principal_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(true)
     }

@@ -302,7 +302,7 @@ use crate::wire::{ConversationTicketOperation, CreateLiveTicket, RecordingTicket
     path = "/v1/live-tickets",
     operation_id = "createLiveTicket",
     tag = "grants",
-    summary = "Create a single-use WebSocket ticket",
+    summary = "Create a short-lived recording capability ticket",
     params(crate::wire::IdempotencyKeyHeader),
     request_body = CreateLiveTicket,
     responses((status = 200, description = "Successful response", body = crate::wire::LiveTicket))
@@ -327,40 +327,45 @@ pub(crate) async fn create_live_ticket(
     .await?;
     let request: CreateLiveTicket = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let (action, path, operation, resource_kind, resource_id) = match request {
+    let (action, path, operation, resource_kind, resource_id, requested_user_ref) = match request {
         CreateLiveTicket::Recording {
             resource_id,
             operation,
+            user_ref,
         } => {
             let record = state
                 .store
                 .get_recording(owner, RecordingId(resource_id))
                 .await?
                 .ok_or_else(|| ApiError::NotFound("recording not found".into()))?;
-            let action = match record.source {
-                RecordingSource::Live => Action::LiveUse,
-                RecordingSource::Upload => Action::AudioWrite,
+            let operation = match operation {
+                RecordingTicketOperation::Stream => "stream",
+                RecordingTicketOperation::Events => "events",
+                RecordingTicketOperation::Upload => "upload",
+                RecordingTicketOperation::Download => "download",
             };
-            match operation {
-                RecordingTicketOperation::Stream => (
-                    action,
-                    format!("/v1/recordings/{resource_id}/stream"),
-                    "stream",
-                    ResourceKind::Recording,
-                    resource_id,
-                ),
-                RecordingTicketOperation::Events => (
-                    Action::JobsRead,
-                    format!("/v1/recordings/{resource_id}/events/stream"),
-                    "events",
-                    ResourceKind::Recording,
-                    resource_id,
-                ),
-            }
+            let action =
+                crate::recording_credentials::recording_operation_action(record.source, operation);
+            let path = match operation {
+                "stream" => format!("/v1/recordings/{resource_id}/stream"),
+                "events" => format!("/v1/recordings/{resource_id}/events/stream"),
+                "upload" => format!("/v1/recordings/{resource_id}/chunks"),
+                "download" => format!("/v1/recordings/{resource_id}/audio"),
+                _ => return Err(ApiError::BadRequest("unknown operation".into())),
+            };
+            (
+                action,
+                path,
+                operation,
+                ResourceKind::Recording,
+                resource_id,
+                user_ref,
+            )
         }
         CreateLiveTicket::Conversation {
             resource_id,
             operation: ConversationTicketOperation::Stream,
+            user_ref,
         } => {
             let conversation_id = sap_domain::ConversationId(resource_id);
             if state
@@ -377,8 +382,25 @@ pub(crate) async fn create_live_ticket(
                 "stream",
                 ResourceKind::Conversation,
                 resource_id,
+                user_ref,
             )
         }
+    };
+    if let Some(user_ref) = &requested_user_ref
+        && (user_ref.trim().is_empty() || user_ref.chars().count() > 512)
+    {
+        return Err(ApiError::BadRequest(
+            "user_ref must contain 1 to 512 characters".into(),
+        ));
+    }
+    let bound_user_ref = match (&requested_user_ref, caller.user_ref()) {
+        (Some(requested), Some(current)) if requested != current => {
+            return Err(ApiError::BadRequest(
+                "user_ref does not match the request user reference".into(),
+            ));
+        }
+        (Some(requested), _) => Some(requested.clone()),
+        (None, current) => current.map(str::to_owned),
     };
     if caller.grant().is_some() {
         caller.require_resource(action, resource_kind, resource_id)?;
@@ -392,10 +414,10 @@ pub(crate) async fn create_live_ticket(
     let ticket = generate_api_key("sapt_");
     let ticket_hash = hash_credential(&ticket);
     let id = Uuid::now_v7();
-    let url = format!("{path}?ticket={ticket}");
     let response = json!({
         "ticket": ticket,
-        "url": url,
+        "url": path,
+        "operation": operation,
         "expires_in_seconds": TICKET_TTL_SECONDS,
     });
     let Some(key) = key else {
@@ -432,7 +454,7 @@ pub(crate) async fn create_live_ticket(
                     if caller.grant().is_some() {
                         None
                     } else {
-                        caller.user_ref()
+                        bound_user_ref.as_deref()
                     },
                     TICKET_TTL_SECONDS,
                 )
@@ -451,7 +473,7 @@ pub(crate) async fn create_live_ticket(
     let ticket_user_ref = if grant.is_some() {
         None
     } else {
-        caller.user_ref().map(str::to_owned)
+        bound_user_ref
     };
     let result = state
         .store

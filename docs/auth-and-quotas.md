@@ -28,11 +28,14 @@ A **principal** is an authenticated caller:
    role, scopes, expiry, and revocation. Normal handlers reject grants; only explicit
    resource handlers opt in through `require_resource` (plus model reads and
    grant-aware live-ticket issuance).
-5. **Single-use live ticket** — short-lived `sapt_` credential minted with
+5. **Recording capability ticket** — short-lived `sapt_` credential minted with
    `POST /v1/live-tickets` by either an app credential or a matching grant. Tickets are
-   stored hashed, bound to principal/tenant/app/role/scopes/resource/operation/expiry, and
-   to the request `Origin` when one was supplied. Non-browser clients may omit `Origin`;
-   browser tickets are origin-bound.
+   stored hashed, bound to principal/tenant/app/user/reference/role/scopes/resource,
+   one operation (`stream`, `events`, `upload`, or `download`), expiry, and the request
+   `Origin` when one was supplied. HTTP uploads/downloads use `Authorization: Bearer` and
+   are not consumed on each request. WebSocket tickets are single-use per socket.
+   Download/playback always needs a separate `download` capability and cannot be obtained
+   from an upload or live connection credential.
 
 Every durable resource is scoped by `tenant_id` and `app_id`. Cross-app resource IDs behave
 as missing, while missing action scopes return `403`.
@@ -211,29 +214,55 @@ existing same-listener behavior is unchanged.
   [oauth-client-credentials.md](oauth-client-credentials.md) for all client
   types, rotation, rate limits, SSRF-safe key fetching, and examples.
 
+### HTTP recording credentials
+
+1. The tenant app authorizes its user and calls `POST /v1/live-tickets` with its app
+   credential (or a matching grant), `resource_kind`, `resource_id`, `operation`, and the
+   app user reference in the body or `Sap-User-Reference` header.
+2. Recording operations are `upload` (HTTP chunk/finalize), `stream` (WebSocket input),
+   `events` (recording event stream), and `download` (audio playback). Capabilities are
+   short-lived (90 seconds) and bound to tenant, app, user, recording, and operation.
+3. Browser HTTP uploads and downloads send `Authorization: Bearer sapt_...`. The token is
+   not consumed per chunk/request; it expires and becomes unusable on revocation,
+   suspension, or session closure. An upload/stream/events credential is rejected for
+   download, and a download credential is rejected for upload/finalize.
+
 ### WebSocket authentication
 
 Browsers cannot set an Authorization header on the WebSocket handshake:
 
-1. Client creates or references an owned recording/conversation.
-2. Client calls `POST /v1/live-tickets` with `resource_kind`, `resource_id`, and
-   `operation` (`stream` for recording/conversation input; `events` for recording event
-   streams). App API keys and grants with the appropriate scope/permission can mint
-   tickets for owned resources.
-3. Server returns a short-lived (90 second), single-use ticket bound to the caller identity,
-   tenant/app, resource, operation, expiry, and optional origin.
-4. Client opens `/v1/recordings/{id}/stream?ticket=...` or
-   `/v1/recordings/{id}/events/stream?ticket=...` or
-   `/v1/conversations/{id}/stream?ticket=...`.
-5. Middleware consumes the ticket transactionally before the handshake completes, counts the
-   handshake against `requests_per_minute`, and attaches the scoped caller. Reuse fails.
-6. Grant-backed connection lifetimes end when the grant expires. Reconnect requires a fresh
-   ticket.
+1. The app mints a per-socket single-use ticket with `POST /v1/live-tickets` for the exact
+   recording/conversation operation (`stream` or `events`).
+2. The client opens `/v1/recordings/{id}/stream`, `/v1/recordings/{id}/events/stream`, or
+   `/v1/conversations/{id}/stream` with no ticket in the URL.
+3. The connection stays pending until its first JSON message:
+   `{"type":"authenticate","ticket":"sapt_..."}`. The first frame must arrive within a
+   short deadline (3 seconds), is size-limited (2 KiB), and must be the only accepted frame
+   before authentication. No session resources or `ws_connections` reservation are
+   allocated before it succeeds, and the handshake counts against `requests_per_minute`
+   after authentication.
+4. The ticket is consumed transactionally on first authentication; replay fails. Tickets
+   are never accepted from URLs, cookies, query strings, or `Sec-WebSocket-Protocol`
+   headers and such attempts are rejected with `401`. Query credentials are also throttled
+   by the existing failed-auth counters.
+5. After authentication the server returns `{"type":"authenticated", ...,
+   "reconnect_token":"sapr_...", "resume":...}`. Reconnect tokens are stored hashed, bound
+   to the exact recording session and operation, rotate on every successful reconnect, and
+   expire 15 minutes after the last refresh. They are refreshed while the connection is
+   active. Reusing a consumed token closes the session's connections.
+6. Reconnection authenticates with `{"type":"authenticate","reconnect_token":"sapr_..."}`
+   on the same endpoint. Uploads resume from the acknowledged server position and
+   retransmitted frames are idempotent.
+7. Grant-backed connection lifetimes end when the grant expires. App key revocation, grant
+   revocation, tenant suspension, session finalization/stop, and recording deletion
+   invalidate all related tickets and reconnect tokens and close affected connections with
+   a fatal `error` frame before closing.
 
-Non-browser clients may send a bearer credential in the WebSocket `Authorization` header;
-long-lived credentials are still rejected in query strings. The SDK `RecordingObserver`
-mints a fresh events ticket per connection, and `RecordingUploader` mints stream tickets
-through the same credential provider seam.
+Non-browser clients may send a bearer credential in the WebSocket `Authorization` header.
+Pending/handshake rate limits cap unauthenticated handshakes per source per minute and cap
+concurrent pending sockets per source. The SDK `RecordingObserver` mints an events ticket
+per connection and reuses/rotates its reconnect token; `RecordingUploader` sends the
+first-message ticket authentication and reconnect token through the same seam.
 
 ## Resource authorization
 
@@ -303,8 +332,9 @@ Supported dimensions:
 - `processed_audio_seconds_month` is reserved before worker decode/model work, then settled
   inside the successful `complete_transcription` transaction. Failed attempts release their
   reservation and retries create a fresh one, so a job is charged once on success.
-- `requests_per_minute` applies to authenticated HTTP requests and ticket-authenticated
-  WebSocket handshakes.
+- `requests_per_minute` applies to authenticated HTTP requests and authenticated
+  WebSocket handshakes. Pending unauthenticated WebSockets have a separate per-source
+  handshake limit and pending-connection cap.
 
 Quota errors return `429 Too Many Requests` with
 `{"error":"quota_exceeded","dimension":"...","retry_at":"..."}` and `Retry-After` for
@@ -316,11 +346,13 @@ time-window limits; hard zero-limit denials return `403`. Rate limits return `42
 Failed authentication attempts are counted per fixed UTC minute in
 `auth_failure_counters` for both an independent source-IP bucket and the presented
 credential/ticket hash bucket. Exceeding 20 attempts blocks further attempts from that
-source or credential with `429 rate_limited`. Ticket handshakes go through the same
-middleware as HTTP requests, so ticket failures are throttled and successful ticket
-handshakes consume `requests_per_minute`. The normal binary serves with connect-info so the
-source is the socket address; test servers without connect-info share the `unknown` source
-key.
+source or credential with `429 rate_limited`. WebSocket first-message ticket/reconnect
+failures use the same buckets, and query/cookie/subprotocol credential attempts are
+rejected and counted. Successful authenticated WebSocket handshakes consume
+`requests_per_minute`; unauthenticated handshakes use the durable
+`ws_handshake_counters` per-source limit plus the in-process pending-connection cap. The
+normal binary serves with connect-info so the source is the socket address; test servers
+without connect-info share the `unknown` source key.
 
 ## Configuration and bootstrap
 
@@ -357,9 +389,9 @@ These are intentionally not implemented yet and are documented so behavior is ex
   intentionally refused. OAuth clients and AWS role mappings can be managed by
   sysadmins or, for their own apps, by `tenant_admin` credentials through the tenant API
   above.
-- WebSocket message-rate limits (chunks/drafts/control frames per second) and a dedicated
-  connections/minute rate dimension are not implemented. Concurrent connections are capped
-  by `ws_connections`, and HTTP plus ticket handshakes use `requests_per_minute`.
+- WebSocket message-rate limits (chunks/drafts/control frames per second) are not
+  implemented. Concurrent connections are capped by `ws_connections`, authenticated
+  handshakes use `requests_per_minute`, and pending handshakes have a per-source limit.
 - Model-level circuit breakers described in the platform design are not implemented; failed
   model calls fail the request/job directly or after worker retries.
 - Quota provider token counts are estimated rather than read from provider usage payloads.

@@ -308,6 +308,10 @@ impl Store {
                 .bind(id.0)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query("DELETE FROM recording_reconnect_tokens WHERE tenant_id = $1")
+                .bind(id.0)
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(tenant)
@@ -375,6 +379,10 @@ impl Store {
         let tenant = tenant_from_row(&row)?;
         if next != TenantState::Active {
             sqlx::query("DELETE FROM live_tickets WHERE tenant_id = $1")
+                .bind(id.0)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM recording_reconnect_tokens WHERE tenant_id = $1")
                 .bind(id.0)
                 .execute(&mut *tx)
                 .await?;
@@ -646,6 +654,10 @@ impl Store {
                 .bind(id.0)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query("DELETE FROM recording_reconnect_tokens WHERE tenant_id = $1")
+                .bind(id.0)
+                .execute(&mut *tx)
+                .await?;
         }
         let plan = tenant_deletion_plan_tx(&mut tx, id).await?;
         tx.commit().await?;
@@ -681,6 +693,7 @@ impl Store {
         }
         for statement in [
             "DELETE FROM live_tickets WHERE tenant_id = $1",
+            "DELETE FROM recording_reconnect_tokens WHERE tenant_id = $1",
             "DELETE FROM resource_grants WHERE tenant_id = $1",
             "DELETE FROM webhook_events WHERE tenant_id = $1",
             "DELETE FROM webhook_endpoints WHERE tenant_id = $1",

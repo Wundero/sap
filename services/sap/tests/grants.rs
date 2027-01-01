@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::{SinkExt, StreamExt};
+
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_domain::{ApiKeyId, AppId, TenantId};
 use sap_server::api;
 use sap_server::auth::{AuthMode, AuthService, all_scopes, generate_api_key, hash_credential};
 use sap_store::Store;
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
 
 #[tokio::test]
 async fn recording_grants_re_mint_revoke_and_mint_single_use_tickets() {
@@ -161,14 +164,38 @@ async fn recording_grants_re_mint_revoke_and_mint_single_use_tickets() {
         .json()
         .await
         .unwrap();
-    let ws_url = format!(
-        "ws://{address}/v1/recordings/{recording_id}/stream?ticket={}",
-        ticket_response["ticket"].as_str().unwrap()
-    );
+    let ws_url = format!("ws://{address}/v1/recordings/{recording_id}/stream");
+    let ticket = ticket_response["ticket"].as_str().unwrap();
     let (mut socket, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    socket
+        .send(Message::text(
+            json!({"type": "authenticate", "ticket": ticket}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Message::Text(text) if text.contains("authenticated")));
     socket.close(None).await.unwrap();
-    let replay = tokio_tungstenite::connect_async(&ws_url).await;
-    assert!(replay.is_err(), "a consumed ticket must not connect twice");
+    let (mut replay, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    replay
+        .send(Message::text(
+            json!({"type": "authenticate", "ticket": ticket}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let rejected = tokio::time::timeout(std::time::Duration::from_secs(2), replay.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(&rejected, Message::Text(text) if text.contains("auth_failed"))
+            || matches!(rejected, Message::Close(_))
+    );
 
     let conversation: Value = client
         .post(format!("{base}/v1/conversations"))

@@ -21,6 +21,10 @@ use tokio_tungstenite::tungstenite::Message;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+fn auth_message(ticket: &str) -> Message {
+    Message::text(json!({"type": "authenticate", "ticket": ticket}).to_string())
+}
+
 struct FakeEmbedder;
 
 #[async_trait]
@@ -643,11 +647,14 @@ async fn conversation_socket_reserves_tts_before_synthesis() {
         .await
         .unwrap();
     let ws_url = format!(
-        "ws://{}/v1/conversations/{id}/stream?ticket={}",
-        base.trim_start_matches("http://"),
-        ticket["ticket"].as_str().unwrap()
+        "ws://{}/v1/conversations/{id}/stream",
+        base.trim_start_matches("http://")
     );
     let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    socket
+        .send(auth_message(ticket["ticket"].as_str().unwrap()))
+        .await
+        .unwrap();
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav_bytes());
     socket.send(Message::binary(frame)).await.unwrap();
     let mut saw_assistant = false;
@@ -1036,11 +1043,14 @@ async fn upload_flow_app_key_tickets_and_events_ticket_work_against_real_server(
         .await
         .unwrap();
     let ws_url = format!(
-        "ws://{}/v1/recordings/{recording_id}/stream?ticket={}",
-        base.trim_start_matches("http://"),
-        ticket["ticket"].as_str().unwrap()
+        "ws://{}/v1/recordings/{recording_id}/stream",
+        base.trim_start_matches("http://")
     );
     let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    socket
+        .send(auth_message(ticket["ticket"].as_str().unwrap()))
+        .await
+        .unwrap();
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &payload);
     socket.send(Message::binary(frame)).await.unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -1104,11 +1114,14 @@ async fn upload_flow_app_key_tickets_and_events_ticket_work_against_real_server(
         .await
         .unwrap();
     let ws_url = format!(
-        "ws://{}/v1/recordings/{recording_id}/events/stream?ticket={}",
-        base.trim_start_matches("http://"),
-        events_ticket["ticket"].as_str().unwrap()
+        "ws://{}/v1/recordings/{recording_id}/events/stream",
+        base.trim_start_matches("http://")
     );
     let (mut events_socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    events_socket
+        .send(auth_message(events_ticket["ticket"].as_str().unwrap()))
+        .await
+        .unwrap();
     let mut saw_snapshot = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < deadline && !saw_snapshot {
@@ -1156,11 +1169,16 @@ async fn upload_flow_app_key_tickets_and_events_ticket_work_against_real_server(
         .await
         .unwrap();
     let ws_url = format!(
-        "ws://{}/v1/recordings/{recording_id}/events/stream?ticket={}",
-        base.trim_start_matches("http://"),
-        grant_events_ticket["ticket"].as_str().unwrap()
+        "ws://{}/v1/recordings/{recording_id}/events/stream",
+        base.trim_start_matches("http://")
     );
     let (mut grant_socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
+    grant_socket
+        .send(auth_message(
+            grant_events_ticket["ticket"].as_str().unwrap(),
+        ))
+        .await
+        .unwrap();
     let mut saw_snapshot = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < deadline && !saw_snapshot {
@@ -1573,32 +1591,34 @@ async fn grant_revocation_requires_management_scope_and_ticket_handshakes_are_ra
         .execute(store.pool())
         .await
         .unwrap();
-    let first = client
-        .get(format!(
-            "{base}/v1/recordings/{recording_id}/stream?ticket={}",
-            tickets[0]
-        ))
-        .header("Connection", "Upgrade")
-        .header("Upgrade", "websocket")
-        .header("Sec-WebSocket-Version", "13")
-        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .send()
+    let ws_url = format!(
+        "ws://{}/v1/recordings/{recording_id}/stream",
+        base.trim_start_matches("http://")
+    );
+    let (mut first, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    first.send(auth_message(&tickets[0])).await.unwrap();
+    let opened = tokio::time::timeout(Duration::from_secs(2), first.next())
         .await
+        .unwrap()
+        .unwrap()
         .unwrap();
-    assert_ne!(first.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
-    let second = client
-        .get(format!(
-            "{base}/v1/recordings/{recording_id}/stream?ticket={}",
-            tickets[1]
-        ))
-        .header("Connection", "Upgrade")
-        .header("Upgrade", "websocket")
-        .header("Sec-WebSocket-Version", "13")
-        .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(second.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert!(matches!(opened, Message::Text(text) if text.contains("authenticated")));
+    let (mut second, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
+    second.send(auth_message(&tickets[1])).await.unwrap();
+    let mut limited = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < deadline && !limited {
+        if let Some(Ok(Message::Text(text))) =
+            tokio::time::timeout(Duration::from_millis(250), second.next())
+                .await
+                .ok()
+                .flatten()
+            && text.contains("rate_limited")
+        {
+            limited = true;
+        }
+    }
+    assert!(limited);
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

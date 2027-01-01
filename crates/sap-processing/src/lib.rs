@@ -6787,10 +6787,15 @@ mod tests {
             language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            languages: Vec::new(),
             utterances: Vec::new(),
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         };
         append_keyterm_and_prompt_ignored_warnings(&mut transcript, "live streaming", &policy);
         append_keyterm_and_prompt_ignored_warnings(&mut transcript, "live streaming", &policy);

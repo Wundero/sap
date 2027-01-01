@@ -1,0 +1,767 @@
+//! Optional `transcribe-cpp` engine hosted inside the GPU child process.
+
+#[cfg(any(test, feature = "engine"))]
+use crate::protocol::ClipPolicy;
+#[cfg(any(test, feature = "engine"))]
+use sap_domain::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+#[cfg(any(test, feature = "engine"))]
+use uuid::Uuid;
+
+/// One segment row in engine-neutral form, used by pure transcript mapping tests.
+#[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SegmentRow {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+    pub speaker_id: i32,
+}
+
+/// One word row in engine-neutral form, used by pure transcript mapping tests.
+#[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WordRow {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub text: String,
+    pub seg_index: i32,
+    pub confidence: Option<f32>,
+}
+
+/// Engine-neutral transcript payload mapped into the canonical transcript.
+#[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EngineTranscript {
+    pub text: String,
+    pub language: Option<String>,
+    pub segments: Vec<SegmentRow>,
+    pub words: Vec<WordRow>,
+}
+
+/// Engine-neutral outcome variants for successful and degraded transcriptions.
+#[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum EngineError {
+    Aborted {
+        message: String,
+        partial: Option<Box<EngineTranscript>>,
+    },
+    OutputTruncated {
+        message: String,
+        partial: Option<Box<EngineTranscript>>,
+    },
+    OutputRepetition {
+        message: String,
+        partial: Option<Box<EngineTranscript>>,
+    },
+    InputTooShort(String),
+    Other(String),
+}
+
+/// Builds canonical vocabulary terms from keyterms and untrusted hints, preserving order.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn vocabulary(policy: &ClipPolicy) -> Vec<String> {
+    policy
+        .keyterms
+        .iter()
+        .chain(policy.hints.iter())
+        .filter(|term| !term.trim().is_empty())
+        .cloned()
+        .collect()
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn timestamp(value: i64) -> u64 {
+    u64::try_from(value.max(0)).unwrap_or(0)
+}
+
+/// Computes mean token confidence for a word, ignoring unavailable (NaN) values.
+///
+/// Returns `None` when the token range is invalid or every token probability is
+/// unavailable, so missing confidence is never coerced to `0.0` or `1.0`.
+#[cfg(any(test, feature = "engine"))]
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn word_confidence(token_probs: &[f32], first_token: i32, n_tokens: i32) -> Option<f32> {
+    let start = usize::try_from(first_token).ok()?;
+    let count = usize::try_from(n_tokens).ok()?;
+    if count == 0 {
+        return None;
+    }
+    let end = start.checked_add(count)?;
+    let probabilities = token_probs.get(start..end)?;
+    let mut sum = 0.0_f32;
+    let mut used = 0_usize;
+    for probability in probabilities {
+        if !probability.is_nan() {
+            sum += *probability;
+            used += 1;
+        }
+    }
+    (used > 0).then_some(sum / used as f32)
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn canonical_word(word: &WordRow) -> Word {
+    Word {
+        id: Uuid::new_v4(),
+        start_ms: timestamp(word.start_ms),
+        end_ms: timestamp(word.end_ms),
+        text: word.text.clone(),
+        confidence: word.confidence,
+        estimated: false,
+    }
+}
+
+/// Maps engine segments/words to the canonical transcript structure.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn build_transcript(
+    text: &str,
+    language: Option<String>,
+    fallback_language: Option<&str>,
+    segments: &[SegmentRow],
+    words: &[WordRow],
+) -> Transcript {
+    let mut utterances = Vec::new();
+    if segments.is_empty() {
+        if !text.is_empty() {
+            let start_ms = words
+                .iter()
+                .map(|word| timestamp(word.start_ms))
+                .min()
+                .unwrap_or(0);
+            let end_ms = words
+                .iter()
+                .map(|word| timestamp(word.end_ms))
+                .max()
+                .unwrap_or(start_ms);
+            utterances.push(Utterance {
+                id: Uuid::new_v4(),
+                start_ms,
+                end_ms,
+                text: text.to_owned(),
+                speaker: None,
+                words: words.iter().map(canonical_word).collect(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                echo: None,
+            });
+        }
+    } else {
+        for (index, segment) in segments.iter().enumerate() {
+            let speaker = (segment.speaker_id > 0).then(|| Speaker {
+                id: format!("speaker_{}", segment.speaker_id),
+                external_id: None,
+                name: None,
+            });
+            let segment_words = words
+                .iter()
+                .filter(|word| word.seg_index == i32::try_from(index).unwrap_or(i32::MAX))
+                .map(canonical_word)
+                .collect();
+            utterances.push(Utterance {
+                id: Uuid::new_v4(),
+                start_ms: timestamp(segment.start_ms),
+                end_ms: timestamp(segment.end_ms),
+                text: segment.text.clone(),
+                speaker,
+                words: segment_words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                echo: None,
+            });
+        }
+    }
+    Transcript {
+        status: TranscriptStatus::Final,
+        language: language.or_else(|| fallback_language.map(str::to_owned)),
+        utterances,
+        model_provenance: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn transcript_from_engine(data: EngineTranscript, fallback_language: Option<&str>) -> Transcript {
+    build_transcript(
+        &data.text,
+        data.language,
+        fallback_language,
+        &data.segments,
+        &data.words,
+    )
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn empty_transcript(fallback_language: Option<&str>) -> Transcript {
+    build_transcript("", None, fallback_language, &[], &[])
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn degraded_transcript(
+    partial: Option<Box<EngineTranscript>>,
+    fallback_language: Option<&str>,
+    warning: &str,
+) -> Transcript {
+    let mut transcript = partial.map_or_else(
+        || empty_transcript(fallback_language),
+        |data| transcript_from_engine(*data, fallback_language),
+    );
+    transcript.warnings.push(warning.to_owned());
+    transcript
+}
+
+/// Maps an engine-neutral transcription outcome to a canonical transcript.
+///
+/// Truncated and repetition-stopped decodes keep their partial transcript (when
+/// present) and succeed with a stable warning instead of failing or retrying
+/// the job. Too-short input is an empty transcript. Genuine failures and
+/// cancellation remain errors. Both single-clip and future batch paths should
+/// call this function so degraded outcomes are handled identically.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn map_transcribe_result(
+    result: Result<EngineTranscript, EngineError>,
+    fallback_language: Option<&str>,
+) -> Result<Transcript, String> {
+    match result {
+        Ok(data) => Ok(transcript_from_engine(data, fallback_language)),
+        Err(EngineError::OutputTruncated { partial, .. }) => Ok(degraded_transcript(
+            partial,
+            fallback_language,
+            "output_truncated",
+        )),
+        Err(EngineError::OutputRepetition { partial, .. }) => Ok(degraded_transcript(
+            partial,
+            fallback_language,
+            "output_repetition",
+        )),
+        Err(EngineError::InputTooShort(_)) => Ok(empty_transcript(fallback_language)),
+        Err(EngineError::Aborted { message, .. }) => {
+            Err(format!("transcription aborted: {message}"))
+        }
+        Err(EngineError::Other(message)) => Err(message),
+    }
+}
+
+#[cfg(feature = "engine")]
+mod native {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use super::{
+        EngineError, EngineTranscript, SegmentRow, WordRow, map_transcribe_result, vocabulary,
+        word_confidence,
+    };
+    use crate::child::{CancelHandle, Engine};
+    use crate::protocol::{Clip, LoadedModel, ModelSpec};
+    use sap_domain::Transcript;
+    use transcribe_cpp::{Backend, Device, ModelOptions, RunOptions, Session};
+
+    struct LoadedEngineModel {
+        session: Session,
+    }
+
+    /// `transcribe-cpp` engine. One session per loaded model; `transcribe-cpp`
+    /// 0.6.0 serializes compute per model and permits one active run at a time.
+    pub struct TranscribeCppEngine {
+        models: Mutex<BTreeMap<String, LoadedEngineModel>>,
+    }
+
+    impl Default for TranscribeCppEngine {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl TranscribeCppEngine {
+        /// Creates an empty engine; backends initialize on the first load.
+        #[must_use]
+        pub const fn new() -> Self {
+            Self {
+                models: Mutex::new(BTreeMap::new()),
+            }
+        }
+    }
+
+    fn parse_backend(value: &str) -> Result<Backend, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Backend::Auto),
+            "cpu" => Ok(Backend::Cpu),
+            "cpu_accel" | "cpu-accel" => Ok(Backend::CpuAccel),
+            "metal" => Ok(Backend::Metal),
+            "vulkan" => Ok(Backend::Vulkan),
+            "cuda" => Ok(Backend::Cuda),
+            "rocm" => Ok(Backend::Rocm),
+            other => Err(format!("unknown transcribe-cpp backend '{other}'")),
+        }
+    }
+
+    fn select_device(selector: &str) -> Result<Device, String> {
+        transcribe_cpp::init_backends_default()
+            .map_err(|error| format!("initialize transcribe-cpp backends: {error}"))?;
+        let devices = transcribe_cpp::devices();
+        devices
+            .into_iter()
+            .find(|device| {
+                device.name == selector
+                    || device.description == selector
+                    || device.device_id.as_deref() == Some(selector)
+                    || device.device_uuid.as_deref() == Some(selector)
+                    || device.index.is_some_and(|index| {
+                        format!("{}:{index}", device.kind) == selector
+                            || index.to_string() == selector
+                    })
+            })
+            .ok_or_else(|| format!("transcribe-cpp device '{selector}' was not found"))
+    }
+
+    fn engine_transcript(result: &transcribe_cpp::Transcript) -> EngineTranscript {
+        let token_probs: Vec<f32> = result.tokens.iter().map(|token| token.p).collect();
+        let segments = result
+            .segments
+            .iter()
+            .map(|segment| SegmentRow {
+                start_ms: segment.t0_ms,
+                end_ms: segment.t1_ms,
+                text: segment.text.clone(),
+                speaker_id: segment.speaker_id,
+            })
+            .collect();
+        let words = result
+            .words
+            .iter()
+            .map(|word| WordRow {
+                start_ms: word.t0_ms,
+                end_ms: word.t1_ms,
+                text: word.text.clone(),
+                seg_index: word.seg_index,
+                confidence: word_confidence(&token_probs, word.first_token, word.n_tokens),
+            })
+            .collect();
+        EngineTranscript {
+            text: result.text.clone(),
+            language: result.language.clone(),
+            segments,
+            words,
+        }
+    }
+
+    fn engine_error(model_id: &str, error: transcribe_cpp::Error) -> EngineError {
+        let prefix = format!("transcribe with '{model_id}': ");
+        match error {
+            transcribe_cpp::Error::Aborted { message, partial } => EngineError::Aborted {
+                message: format!("{prefix}{message}"),
+                partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
+            },
+            transcribe_cpp::Error::OutputTruncated { message, partial } => {
+                EngineError::OutputTruncated {
+                    message: format!("{prefix}{message}"),
+                    partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
+                }
+            }
+            transcribe_cpp::Error::OutputRepetition { message, partial } => {
+                EngineError::OutputRepetition {
+                    message: format!("{prefix}{message}"),
+                    partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
+                }
+            }
+            transcribe_cpp::Error::InputTooShort(message) => {
+                EngineError::InputTooShort(format!("{prefix}{message}"))
+            }
+            other => EngineError::Other(format!("{prefix}{other}")),
+        }
+    }
+
+    impl Engine for TranscribeCppEngine {
+        fn load(&self, spec: &ModelSpec) -> Result<LoadedModel, String> {
+            let mut backend = parse_backend(&spec.backend)?;
+            let device = match spec
+                .device
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Some(selector) => {
+                    let device = select_device(selector)?;
+                    if backend == Backend::Auto {
+                        backend = match device.kind.as_str() {
+                            "cpu" => Backend::Cpu,
+                            "cuda" => Backend::Cuda,
+                            "metal" => Backend::Metal,
+                            "vulkan" => Backend::Vulkan,
+                            "rocm" => Backend::Rocm,
+                            other => return Err(format!("unsupported device kind '{other}'")),
+                        };
+                    }
+                    Some(device)
+                }
+                None => None,
+            };
+            let options = ModelOptions {
+                backend,
+                device,
+                ..ModelOptions::default()
+            };
+            let model = transcribe_cpp::Model::load_with(&spec.weights_path, &options).map_err(
+                |error| {
+                    format!(
+                        "load model '{}' from {}: {error}",
+                        spec.id,
+                        spec.weights_path.display()
+                    )
+                },
+            )?;
+            let loaded = LoadedModel {
+                id: spec.id.clone(),
+                version: spec.version.clone(),
+                precision: spec.precision.clone(),
+                backend: Some(model.backend()),
+                device: model.device().ok().map(|device| {
+                    if device.description.is_empty() {
+                        device.name
+                    } else {
+                        device.description
+                    }
+                }),
+            };
+            let session = model
+                .session()
+                .map_err(|error| format!("open session for '{}': {error}", spec.id))?;
+            let mut models = self
+                .models
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            models.insert(spec.id.clone(), LoadedEngineModel { session });
+            drop(models);
+            Ok(loaded)
+        }
+
+        fn unload(&self, model_id: &str) -> Result<(), String> {
+            let mut models = self
+                .models
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            models
+                .remove(model_id)
+                .map(|_| ())
+                .ok_or_else(|| format!("model '{model_id}' is not loaded"))
+        }
+
+        fn transcribe(
+            &self,
+            model_id: &str,
+            clip: &Clip,
+            cancel: &CancelHandle,
+        ) -> Result<Transcript, String> {
+            if !clip.audio.len().is_multiple_of(4) {
+                return Err("clip PCM byte length is not a multiple of 4".into());
+            }
+            let pcm: Vec<f32> = clip
+                .audio
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|bytes| f32::from_le_bytes(*bytes))
+                .collect();
+            let options = RunOptions {
+                language: clip.policy.language.clone(),
+                prompt: clip.policy.prompt.clone(),
+                vocabulary: vocabulary(&clip.policy),
+                ..RunOptions::default()
+            };
+            let mut models = self
+                .models
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let loaded = models
+                .get_mut(model_id)
+                .ok_or_else(|| format!("model '{model_id}' is not loaded"))?;
+            loaded.session.set_cancel_token(cancel);
+            let outcome = loaded
+                .session
+                .run(&pcm, &options)
+                .map(|result| engine_transcript(&result))
+                .map_err(|error| engine_error(model_id, error));
+            loaded.session.clear_cancel_token();
+            drop(models);
+            map_transcribe_result(outcome, clip.policy.language.as_deref())
+        }
+    }
+}
+
+#[cfg(feature = "engine")]
+pub use native::TranscribeCppEngine;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PARTIAL_TEXT: &str = "partial";
+
+    fn partial_transcript() -> EngineTranscript {
+        EngineTranscript {
+            text: PARTIAL_TEXT.into(),
+            language: Some("en".into()),
+            segments: Vec::new(),
+            words: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn vocabulary_combines_keyterms_and_hints_without_blank_entries() {
+        let policy = ClipPolicy {
+            language: Some("en".into()),
+            prompt: Some("context".into()),
+            keyterms: vec!["CBT".into(), " ".into()],
+            hints: vec!["see BT".into()],
+        };
+        assert_eq!(vocabulary(&policy), vec!["CBT", "see BT"]);
+    }
+
+    #[test]
+    fn maps_segments_and_words_with_speaker_labels() {
+        let transcript = build_transcript(
+            "unused",
+            None,
+            Some("fr"),
+            &[
+                SegmentRow {
+                    start_ms: -5,
+                    end_ms: 1_200,
+                    text: "bonjour".into(),
+                    speaker_id: 2,
+                },
+                SegmentRow {
+                    start_ms: 1_200,
+                    end_ms: 2_000,
+                    text: "monde".into(),
+                    speaker_id: 0,
+                },
+            ],
+            &[
+                WordRow {
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: " bonjour".into(),
+                    seg_index: 0,
+                    confidence: Some(0.75),
+                },
+                WordRow {
+                    start_ms: 1_300,
+                    end_ms: 1_800,
+                    text: " monde".into(),
+                    seg_index: 1,
+                    confidence: None,
+                },
+            ],
+        );
+        assert_eq!(transcript.language.as_deref(), Some("fr"));
+        assert_eq!(transcript.utterances.len(), 2);
+        let utterance_ids: Vec<_> = transcript.utterances.iter().map(|u| u.id).collect();
+        assert!(utterance_ids.iter().all(|id| !id.is_nil()));
+        assert_ne!(utterance_ids[0], utterance_ids[1]);
+        let word_ids: Vec<_> = transcript
+            .utterances
+            .iter()
+            .flat_map(|utterance| utterance.words.iter().map(|word| word.id))
+            .collect();
+        assert_eq!(word_ids.len(), 2);
+        assert!(word_ids.iter().all(|id| !id.is_nil()));
+        assert_ne!(word_ids[0], word_ids[1]);
+        assert_eq!(transcript.utterances[0].start_ms, 0);
+        assert_eq!(
+            transcript.utterances[0].speaker.as_ref().unwrap().id,
+            "speaker_2"
+        );
+        assert_eq!(transcript.utterances[0].words.len(), 1);
+        assert_eq!(transcript.utterances[0].words[0].confidence, Some(0.75));
+        assert_eq!(transcript.utterances[1].words[0].text, " monde");
+        assert_eq!(transcript.utterances[1].words[0].confidence, None);
+        assert!(transcript.utterances[1].speaker.is_none());
+    }
+
+    #[test]
+    fn falls_back_to_one_utterance_when_segments_are_absent() {
+        let transcript = build_transcript(
+            "hello world",
+            Some("en".into()),
+            Some("fr"),
+            &[],
+            &[
+                WordRow {
+                    start_ms: 100,
+                    end_ms: 400,
+                    text: "hello".into(),
+                    seg_index: 0,
+                    confidence: None,
+                },
+                WordRow {
+                    start_ms: 400,
+                    end_ms: 900,
+                    text: "world".into(),
+                    seg_index: 0,
+                    confidence: None,
+                },
+            ],
+        );
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.utterances[0].text, "hello world");
+        assert_eq!(transcript.utterances[0].start_ms, 100);
+        assert_eq!(transcript.utterances[0].end_ms, 900);
+        assert_eq!(transcript.utterances[0].words.len(), 2);
+        assert!(!transcript.utterances[0].id.is_nil());
+        assert!(
+            transcript.utterances[0]
+                .words
+                .iter()
+                .all(|word| !word.id.is_nil())
+        );
+        assert_ne!(
+            transcript.utterances[0].words[0].id,
+            transcript.utterances[0].words[1].id
+        );
+    }
+
+    #[test]
+    fn empty_result_has_no_utterances() {
+        let transcript = build_transcript("", None, None, &[], &[]);
+        assert_eq!(transcript.utterances.len(), 0);
+        assert!(transcript.language.is_none());
+    }
+
+    #[test]
+    fn word_confidence_averages_available_token_probabilities() {
+        let probs = [0.2, f32::NAN, 0.8, f32::NAN];
+        let mean = word_confidence(&probs, 0, 3).unwrap();
+        assert!((mean - 0.5).abs() < 1e-6);
+        assert!((word_confidence(&probs, 2, 1).unwrap() - 0.8).abs() < 1e-6);
+        assert_eq!(word_confidence(&probs, 1, 1), None);
+        assert_eq!(word_confidence(&probs, 3, 1), None);
+        assert_eq!(word_confidence(&[], 0, 1), None);
+        assert_eq!(word_confidence(&probs, 0, 0), None);
+        assert_eq!(word_confidence(&probs, -1, 1), None);
+        assert_eq!(word_confidence(&probs, 0, 9), None);
+    }
+
+    #[test]
+    fn output_truncated_with_partial_returns_transcript_and_warning() {
+        let transcript = map_transcribe_result(
+            Err(EngineError::OutputTruncated {
+                message: "truncated".into(),
+                partial: Some(Box::new(partial_transcript())),
+            }),
+            Some("fr"),
+        )
+        .unwrap();
+        assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.utterances[0].text, PARTIAL_TEXT);
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert_eq!(transcript.warnings, vec!["output_truncated".to_owned()]);
+    }
+
+    #[test]
+    fn output_truncated_without_partial_returns_empty_transcript_and_warning() {
+        let transcript = map_transcribe_result(
+            Err(EngineError::OutputTruncated {
+                message: "truncated".into(),
+                partial: None,
+            }),
+            Some("fr"),
+        )
+        .unwrap();
+        assert_eq!(transcript.utterances.len(), 0);
+        assert_eq!(transcript.language.as_deref(), Some("fr"));
+        assert_eq!(transcript.warnings, vec!["output_truncated".to_owned()]);
+    }
+
+    #[test]
+    fn output_repetition_with_partial_returns_transcript_and_warning() {
+        let transcript = map_transcribe_result(
+            Err(EngineError::OutputRepetition {
+                message: "repeated".into(),
+                partial: Some(Box::new(partial_transcript())),
+            }),
+            None,
+        )
+        .unwrap();
+        assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.utterances[0].text, PARTIAL_TEXT);
+        assert_eq!(transcript.warnings, vec!["output_repetition".to_owned()]);
+    }
+
+    #[test]
+    fn output_repetition_without_partial_returns_empty_transcript_and_warning() {
+        let transcript = map_transcribe_result(
+            Err(EngineError::OutputRepetition {
+                message: "repeated".into(),
+                partial: None,
+            }),
+            Some("de"),
+        )
+        .unwrap();
+        assert_eq!(transcript.utterances.len(), 0);
+        assert_eq!(transcript.language.as_deref(), Some("de"));
+        assert_eq!(transcript.warnings, vec!["output_repetition".to_owned()]);
+    }
+
+    #[test]
+    fn input_too_short_returns_empty_transcript() {
+        let transcript = map_transcribe_result(
+            Err(EngineError::InputTooShort("too short".into())),
+            Some("en"),
+        )
+        .unwrap();
+        assert_eq!(transcript.utterances.len(), 0);
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert_eq!(transcript.warnings.len(), 0);
+    }
+
+    #[test]
+    fn aborted_and_genuine_errors_remain_errors() {
+        let aborted_partial = map_transcribe_result(
+            Err(EngineError::Aborted {
+                message: "cancelled".into(),
+                partial: Some(Box::new(partial_transcript())),
+            }),
+            None,
+        )
+        .unwrap_err();
+        assert!(aborted_partial.contains("aborted"), "{aborted_partial}");
+        let aborted = map_transcribe_result(
+            Err(EngineError::Aborted {
+                message: "cancelled".into(),
+                partial: None,
+            }),
+            None,
+        )
+        .unwrap_err();
+        assert!(aborted.contains("aborted"), "{aborted}");
+        let genuine =
+            map_transcribe_result(Err(EngineError::Other("boom".into())), None).unwrap_err();
+        assert_eq!(genuine, "boom");
+    }
+
+    #[test]
+    fn successful_result_without_token_confidence_keeps_none() {
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            segments: Vec::new(),
+            words: vec![WordRow {
+                start_ms: 0,
+                end_ms: 500,
+                text: " hello".into(),
+                seg_index: 0,
+                confidence: word_confidence(&[f32::NAN], 0, 1),
+            }],
+        };
+        let transcript = map_transcribe_result(Ok(data), None).unwrap();
+        assert_eq!(transcript.utterances[0].words[0].confidence, None);
+        assert_eq!(transcript.warnings.len(), 0);
+    }
+}

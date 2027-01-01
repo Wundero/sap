@@ -1,0 +1,42 @@
+[package]
+name = "sap-gpu-worker"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+edition = "2024"
+description = "Crash-isolated shared GPU speech model worker"
+repository = "https://github.com/Wundero/sap"
+keywords = ["transcription", "asr", "gpu"]
+categories = ["multimedia::audio"]
+
+[features]
+default = []
+engine = ["dep:transcribe-cpp"]
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+sap-domain = { path = "../sap-domain" }
+sap-processing = { path = "../sap-processing" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+transcribe-cpp = { version = "0.6.0", default-features = false, optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Mirrors [workspace.lints] without clippy's `cargo` group. That group checks metadata and
+# duplicate versions across the whole dependency graph, not just this crate, so CI's
+# `-Dwarnings` fails on packages this crate does not control.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_crate_dependencies = "warn"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+nursery = "warn"

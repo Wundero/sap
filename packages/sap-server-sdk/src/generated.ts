@@ -190,6 +190,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  confirmEmailVerification: {
+    operationId: "confirmEmailVerification",
+    method: "POST",
+    path: "/v1/email/verifications/confirm",
+    summary: "Verify an email address with a single-use token",
+    tag: "email",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   createApp: {
     operationId: "createApp",
     method: "POST",
@@ -263,6 +278,21 @@ export const operations = {
     requestContentType: "application/json",
     responseContentType: "application/json",
     successStatus: 200,
+    websocket: false,
+  },
+  createEmailContact: {
+    operationId: "createEmailContact",
+    method: "POST",
+    path: "/v1/contacts",
+    summary: "Add a tenant email contact",
+    tag: "email",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 201,
     websocket: false,
   },
   createJob: {
@@ -460,6 +490,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  deleteEmailContact: {
+    operationId: "deleteEmailContact",
+    method: "DELETE",
+    path: "/v1/contacts/{contact_id}",
+    summary: "Delete a tenant email contact",
+    tag: "email",
+    pathParams: ["contact_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   deleteRecording: {
     operationId: "deleteRecording",
     method: "DELETE",
@@ -602,6 +647,21 @@ export const operations = {
     summary: "Read an app OAuth client without secrets",
     tag: "apps",
     pathParams: ["app_id", "client_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getContactPreferences: {
+    operationId: "getContactPreferences",
+    method: "GET",
+    path: "/v1/contacts/{contact_id}/preferences",
+    summary: "Get tenant contact message preferences",
+    tag: "email",
+    pathParams: ["contact_id"],
     queryParams: [],
     headerParams: ["Sap-User-Reference"],
     hasRequestBody: false,
@@ -940,6 +1000,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listEmailContacts: {
+    operationId: "listEmailContacts",
+    method: "GET",
+    path: "/v1/contacts",
+    summary: "List tenant email contacts",
+    tag: "email",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listManagementHistory: {
     operationId: "listManagementHistory",
     method: "GET",
@@ -1180,6 +1255,21 @@ export const operations = {
     successStatus: 201,
     websocket: false,
   },
+  resendContactVerification: {
+    operationId: "resendContactVerification",
+    method: "POST",
+    path: "/v1/contacts/{contact_id}/verify",
+    summary: "Resend a contact verification link",
+    tag: "email",
+    pathParams: ["contact_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 202,
+    websocket: false,
+  },
   retranscribeRecording: {
     operationId: "retranscribeRecording",
     method: "POST",
@@ -1300,6 +1390,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  sendPanelEmailMessage: {
+    operationId: "sendPanelEmailMessage",
+    method: "POST",
+    path: "/v1/email/messages",
+    summary: "Send an allowlisted panel email message",
+    tag: "email",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 202,
+    websocket: false,
+  },
   stopConversation: {
     operationId: "stopConversation",
     method: "POST",
@@ -1375,6 +1480,21 @@ export const operations = {
     successStatus: 202,
     websocket: false,
   },
+  unsubscribeEmail: {
+    operationId: "unsubscribeEmail",
+    method: "POST",
+    path: "/v1/email/unsubscribe",
+    summary: "Unsubscribe from an optional email message",
+    tag: "email",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   updateApp: {
     operationId: "updateApp",
     method: "PATCH",
@@ -1397,6 +1517,21 @@ export const operations = {
     summary: "Lower an app or user limit within the tenant bound",
     tag: "limits",
     pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  updateContactPreferences: {
+    operationId: "updateContactPreferences",
+    method: "PUT",
+    path: "/v1/contacts/{contact_id}/preferences",
+    summary: "Update tenant contact message preferences",
+    tag: "email",
+    pathParams: ["contact_id"],
     queryParams: [],
     headerParams: ["Sap-User-Reference"],
     hasRequestBody: true,
@@ -1499,11 +1634,13 @@ export interface GeneratedClient {
   attachSessionStream(...args: OperationArgs<"attachSessionStream">): Promise<OperationResponse<"attachSessionStream">>;
   cancelTts(...args: OperationArgs<"cancelTts">): Promise<OperationResponse<"cancelTts">>;
   clusterMetrics(...args: OperationArgs<"clusterMetrics">): Promise<OperationResponse<"clusterMetrics">>;
+  confirmEmailVerification(...args: OperationArgs<"confirmEmailVerification">): Promise<OperationResponse<"confirmEmailVerification">>;
   createApp(...args: OperationArgs<"createApp">): Promise<OperationResponse<"createApp">>;
   createAppKey(...args: OperationArgs<"createAppKey">): Promise<OperationResponse<"createAppKey">>;
   createAppOAuthClient(...args: OperationArgs<"createAppOAuthClient">): Promise<OperationResponse<"createAppOAuthClient">>;
   createConversation(...args: OperationArgs<"createConversation">): Promise<OperationResponse<"createConversation">>;
   createConversationGrant(...args: OperationArgs<"createConversationGrant">): Promise<OperationResponse<"createConversationGrant">>;
+  createEmailContact(...args: OperationArgs<"createEmailContact">): Promise<OperationResponse<"createEmailContact">>;
   createJob(...args: OperationArgs<"createJob">): Promise<OperationResponse<"createJob">>;
   createLiveTicket(...args: OperationArgs<"createLiveTicket">): Promise<OperationResponse<"createLiveTicket">>;
   createRecording(...args: OperationArgs<"createRecording">): Promise<OperationResponse<"createRecording">>;
@@ -1517,6 +1654,7 @@ export interface GeneratedClient {
   createTurn(...args: OperationArgs<"createTurn">): Promise<OperationResponse<"createTurn">>;
   createWebhookEndpoint(...args: OperationArgs<"createWebhookEndpoint">): Promise<OperationResponse<"createWebhookEndpoint">>;
   deleteApp(...args: OperationArgs<"deleteApp">): Promise<OperationResponse<"deleteApp">>;
+  deleteEmailContact(...args: OperationArgs<"deleteEmailContact">): Promise<OperationResponse<"deleteEmailContact">>;
   deleteRecording(...args: OperationArgs<"deleteRecording">): Promise<OperationResponse<"deleteRecording">>;
   deleteRegisteredOAuthClient(...args: OperationArgs<"deleteRegisteredOAuthClient">): Promise<OperationResponse<"deleteRegisteredOAuthClient">>;
   deleteSpeaker(...args: OperationArgs<"deleteSpeaker">): Promise<OperationResponse<"deleteSpeaker">>;
@@ -1527,6 +1665,7 @@ export interface GeneratedClient {
   getAppDeletionImpact(...args: OperationArgs<"getAppDeletionImpact">): Promise<OperationResponse<"getAppDeletionImpact">>;
   getAppKey(...args: OperationArgs<"getAppKey">): Promise<OperationResponse<"getAppKey">>;
   getAppOAuthClient(...args: OperationArgs<"getAppOAuthClient">): Promise<OperationResponse<"getAppOAuthClient">>;
+  getContactPreferences(...args: OperationArgs<"getContactPreferences">): Promise<OperationResponse<"getContactPreferences">>;
   getConversation(...args: OperationArgs<"getConversation">): Promise<OperationResponse<"getConversation">>;
   getCosts(...args: OperationArgs<"getCosts">): Promise<OperationResponse<"getCosts">>;
   getJob(...args: OperationArgs<"getJob">): Promise<OperationResponse<"getJob">>;
@@ -1549,6 +1688,7 @@ export interface GeneratedClient {
   listApps(...args: OperationArgs<"listApps">): Promise<OperationResponse<"listApps">>;
   listAppSpeakerSources(...args: OperationArgs<"listAppSpeakerSources">): Promise<OperationResponse<"listAppSpeakerSources">>;
   listAuditRecords(...args: OperationArgs<"listAuditRecords">): Promise<OperationResponse<"listAuditRecords">>;
+  listEmailContacts(...args: OperationArgs<"listEmailContacts">): Promise<OperationResponse<"listEmailContacts">>;
   listManagementHistory(...args: OperationArgs<"listManagementHistory">): Promise<OperationResponse<"listManagementHistory">>;
   listModels(...args: OperationArgs<"listModels">): Promise<OperationResponse<"listModels">>;
   listRecordingEvents(...args: OperationArgs<"listRecordingEvents">): Promise<OperationResponse<"listRecordingEvents">>;
@@ -1565,6 +1705,7 @@ export interface GeneratedClient {
   ready(...args: OperationArgs<"ready">): Promise<OperationResponse<"ready">>;
   redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
   registerOAuthClient(...args: OperationArgs<"registerOAuthClient">): Promise<OperationResponse<"registerOAuthClient">>;
+  resendContactVerification(...args: OperationArgs<"resendContactVerification">): Promise<OperationResponse<"resendContactVerification">>;
   retranscribeRecording(...args: OperationArgs<"retranscribeRecording">): Promise<OperationResponse<"retranscribeRecording">>;
   revokeAppKey(...args: OperationArgs<"revokeAppKey">): Promise<OperationResponse<"revokeAppKey">>;
   revokeAppOAuthClient(...args: OperationArgs<"revokeAppOAuthClient">): Promise<OperationResponse<"revokeAppOAuthClient">>;
@@ -1573,13 +1714,16 @@ export interface GeneratedClient {
   rotateAppKey(...args: OperationArgs<"rotateAppKey">): Promise<OperationResponse<"rotateAppKey">>;
   rotateAppOAuthClient(...args: OperationArgs<"rotateAppOAuthClient">): Promise<OperationResponse<"rotateAppOAuthClient">>;
   rotateWebhookSecret(...args: OperationArgs<"rotateWebhookSecret">): Promise<OperationResponse<"rotateWebhookSecret">>;
+  sendPanelEmailMessage(...args: OperationArgs<"sendPanelEmailMessage">): Promise<OperationResponse<"sendPanelEmailMessage">>;
   stopConversation(...args: OperationArgs<"stopConversation">): Promise<OperationResponse<"stopConversation">>;
   streamExistingTts(...args: OperationArgs<"streamExistingTts">): Promise<OperationResponse<"streamExistingTts">>;
   streamRecordingEvents(...args: OperationArgs<"streamRecordingEvents">): Promise<OperationResponse<"streamRecordingEvents">>;
   streamRecordingInput(...args: OperationArgs<"streamRecordingInput">): Promise<OperationResponse<"streamRecordingInput">>;
   streamTts(...args: OperationArgs<"streamTts">): Promise<OperationResponse<"streamTts">>;
+  unsubscribeEmail(...args: OperationArgs<"unsubscribeEmail">): Promise<OperationResponse<"unsubscribeEmail">>;
   updateApp(...args: OperationArgs<"updateApp">): Promise<OperationResponse<"updateApp">>;
   updateAppLimit(...args: OperationArgs<"updateAppLimit">): Promise<OperationResponse<"updateAppLimit">>;
+  updateContactPreferences(...args: OperationArgs<"updateContactPreferences">): Promise<OperationResponse<"updateContactPreferences">>;
   updateRegisteredOAuthClient(...args: OperationArgs<"updateRegisteredOAuthClient">): Promise<OperationResponse<"updateRegisteredOAuthClient">>;
   uploadAudio(...args: OperationArgs<"uploadAudio">): Promise<OperationResponse<"uploadAudio">>;
   uploadRecordingChunk(...args: OperationArgs<"uploadRecordingChunk">): Promise<OperationResponse<"uploadRecordingChunk">>;
@@ -1675,11 +1819,13 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     attachSessionStream: (...args) => executeOperation(options, "attachSessionStream", ...args),
     cancelTts: (...args) => executeOperation(options, "cancelTts", ...args),
     clusterMetrics: (...args) => executeOperation(options, "clusterMetrics", ...args),
+    confirmEmailVerification: (...args) => executeOperation(options, "confirmEmailVerification", ...args),
     createApp: (...args) => executeOperation(options, "createApp", ...args),
     createAppKey: (...args) => executeOperation(options, "createAppKey", ...args),
     createAppOAuthClient: (...args) => executeOperation(options, "createAppOAuthClient", ...args),
     createConversation: (...args) => executeOperation(options, "createConversation", ...args),
     createConversationGrant: (...args) => executeOperation(options, "createConversationGrant", ...args),
+    createEmailContact: (...args) => executeOperation(options, "createEmailContact", ...args),
     createJob: (...args) => executeOperation(options, "createJob", ...args),
     createLiveTicket: (...args) => executeOperation(options, "createLiveTicket", ...args),
     createRecording: (...args) => executeOperation(options, "createRecording", ...args),
@@ -1693,6 +1839,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     createTurn: (...args) => executeOperation(options, "createTurn", ...args),
     createWebhookEndpoint: (...args) => executeOperation(options, "createWebhookEndpoint", ...args),
     deleteApp: (...args) => executeOperation(options, "deleteApp", ...args),
+    deleteEmailContact: (...args) => executeOperation(options, "deleteEmailContact", ...args),
     deleteRecording: (...args) => executeOperation(options, "deleteRecording", ...args),
     deleteRegisteredOAuthClient: (...args) => executeOperation(options, "deleteRegisteredOAuthClient", ...args),
     deleteSpeaker: (...args) => executeOperation(options, "deleteSpeaker", ...args),
@@ -1703,6 +1850,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getAppDeletionImpact: (...args) => executeOperation(options, "getAppDeletionImpact", ...args),
     getAppKey: (...args) => executeOperation(options, "getAppKey", ...args),
     getAppOAuthClient: (...args) => executeOperation(options, "getAppOAuthClient", ...args),
+    getContactPreferences: (...args) => executeOperation(options, "getContactPreferences", ...args),
     getConversation: (...args) => executeOperation(options, "getConversation", ...args),
     getCosts: (...args) => executeOperation(options, "getCosts", ...args),
     getJob: (...args) => executeOperation(options, "getJob", ...args),
@@ -1725,6 +1873,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listApps: (...args) => executeOperation(options, "listApps", ...args),
     listAppSpeakerSources: (...args) => executeOperation(options, "listAppSpeakerSources", ...args),
     listAuditRecords: (...args) => executeOperation(options, "listAuditRecords", ...args),
+    listEmailContacts: (...args) => executeOperation(options, "listEmailContacts", ...args),
     listManagementHistory: (...args) => executeOperation(options, "listManagementHistory", ...args),
     listModels: (...args) => executeOperation(options, "listModels", ...args),
     listRecordingEvents: (...args) => executeOperation(options, "listRecordingEvents", ...args),
@@ -1741,6 +1890,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     ready: (...args) => executeOperation(options, "ready", ...args),
     redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),
     registerOAuthClient: (...args) => executeOperation(options, "registerOAuthClient", ...args),
+    resendContactVerification: (...args) => executeOperation(options, "resendContactVerification", ...args),
     retranscribeRecording: (...args) => executeOperation(options, "retranscribeRecording", ...args),
     revokeAppKey: (...args) => executeOperation(options, "revokeAppKey", ...args),
     revokeAppOAuthClient: (...args) => executeOperation(options, "revokeAppOAuthClient", ...args),
@@ -1749,13 +1899,16 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     rotateAppKey: (...args) => executeOperation(options, "rotateAppKey", ...args),
     rotateAppOAuthClient: (...args) => executeOperation(options, "rotateAppOAuthClient", ...args),
     rotateWebhookSecret: (...args) => executeOperation(options, "rotateWebhookSecret", ...args),
+    sendPanelEmailMessage: (...args) => executeOperation(options, "sendPanelEmailMessage", ...args),
     stopConversation: (...args) => executeOperation(options, "stopConversation", ...args),
     streamExistingTts: (...args) => executeOperation(options, "streamExistingTts", ...args),
     streamRecordingEvents: (...args) => executeOperation(options, "streamRecordingEvents", ...args),
     streamRecordingInput: (...args) => executeOperation(options, "streamRecordingInput", ...args),
     streamTts: (...args) => executeOperation(options, "streamTts", ...args),
+    unsubscribeEmail: (...args) => executeOperation(options, "unsubscribeEmail", ...args),
     updateApp: (...args) => executeOperation(options, "updateApp", ...args),
     updateAppLimit: (...args) => executeOperation(options, "updateAppLimit", ...args),
+    updateContactPreferences: (...args) => executeOperation(options, "updateContactPreferences", ...args),
     updateRegisteredOAuthClient: (...args) => executeOperation(options, "updateRegisteredOAuthClient", ...args),
     uploadAudio: (...args) => executeOperation(options, "uploadAudio", ...args),
     uploadRecordingChunk: (...args) => executeOperation(options, "uploadRecordingChunk", ...args),

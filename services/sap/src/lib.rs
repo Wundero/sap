@@ -20,6 +20,7 @@ pub mod correction;
 pub mod costs;
 pub mod docs;
 pub mod email;
+pub mod email_messages;
 pub mod forward;
 pub mod gpu_bench;
 pub mod grants;

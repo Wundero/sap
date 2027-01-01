@@ -1009,3 +1009,67 @@ export interface RecordingCost {
   adjustments: RecordingCostAdjustment[];
   latest_recorded_at: string | null;
 }
+
+export type EmailContactPurpose = "billing" | "security" | "general";
+
+export interface EmailContactInfo {
+  id: string;
+  purpose: EmailContactPurpose;
+  address: string;
+  verified: boolean;
+  verified_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailContactList {
+  items: EmailContactInfo[];
+}
+
+export interface CreateEmailContactInput {
+  purpose: EmailContactPurpose;
+  address: string;
+}
+
+export interface ContactMessagePreferences {
+  contact_id: string;
+  address: string;
+  budget_alert: boolean;
+  credential_created: boolean;
+  credential_expiring: boolean;
+}
+
+export interface UpdateContactMessagePreferencesInput {
+  budget_alert?: boolean;
+  credential_created?: boolean;
+  credential_expiring?: boolean;
+}
+
+export interface EmailAccepted {
+  accepted: boolean;
+  expires_in_seconds: number | null;
+}
+
+export type PanelEmailMessageType =
+  | "verify_email"
+  | "tenant_invite"
+  | "signup_approved"
+  | "signup_rejected"
+  | "team_invite";
+
+export interface PanelEmailMessageInput {
+  message_type: PanelEmailMessageType;
+  recipient: string;
+  token?: string | null;
+}
+
+export interface EmailVerificationConfirmed {
+  verified: boolean;
+  purpose: "contact" | "signup";
+  tenant_id: string | null;
+  contact_id: string | null;
+}
+
+export interface EmailUnsubscribed {
+  unsubscribed: boolean;
+}

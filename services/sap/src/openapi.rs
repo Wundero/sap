@@ -106,7 +106,16 @@ use crate::auth::{Action, AuthCaller};
         crate::oauth_registration::register_oauth_client,
         crate::oauth_registration::get_registered_oauth_client,
         crate::oauth_registration::update_registered_oauth_client,
-        crate::oauth_registration::delete_registered_oauth_client
+        crate::oauth_registration::delete_registered_oauth_client,
+        crate::email_messages::list_contacts,
+        crate::email_messages::create_contact,
+        crate::email_messages::delete_contact,
+        crate::email_messages::resend_contact_verification,
+        crate::email_messages::get_contact_preferences,
+        crate::email_messages::update_contact_preferences,
+        crate::email_messages::send_panel_message,
+        crate::email_messages::confirm_email_verification,
+        crate::email_messages::unsubscribe_email
     ),
     components(schemas(
         crate::api::CreateJob,
@@ -253,7 +262,18 @@ use crate::auth::{Action, AuthCaller};
         crate::oauth_admin::CreatedOAuthClient,
         crate::oauth_admin::RotateOAuthClient,
         crate::oauth_admin::RotatedOAuthClient,
-        crate::oauth_admin::RevokedOAuthClient
+        crate::oauth_admin::RevokedOAuthClient,
+        crate::email_messages::EmailContactInfo,
+        crate::email_messages::EmailContactList,
+        crate::email_messages::CreateEmailContactRequest,
+        crate::email_messages::ContactMessagePreferences,
+        crate::email_messages::UpdateContactMessagePreferences,
+        crate::email_messages::EmailAccepted,
+        crate::email_messages::PanelEmailMessageRequest,
+        crate::email_messages::EmailVerificationConfirmRequest,
+        crate::email_messages::EmailVerificationConfirmed,
+        crate::email_messages::EmailUnsubscribeRequest,
+        crate::email_messages::EmailUnsubscribed
     )),
     modifiers(&ApiContract)
 )]

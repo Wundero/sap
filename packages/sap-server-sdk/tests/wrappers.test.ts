@@ -32,6 +32,91 @@ function capture(responder: (request: Captured) => Response | Promise<Response>)
 }
 
 describe("remaining public wrappers", () => {
+  test("manages email contacts, preferences, panel messages, and unsubscribe", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.endsWith("/v1/contacts") && request.method === "GET") {
+        return json(200, { items: [] });
+      }
+      if (request.url.endsWith("/v1/contacts") && request.method === "POST") {
+        return json(201, {
+          id: "contact-1",
+          purpose: "billing",
+          address: "billing@example.test",
+          verified: false,
+          verified_at: null,
+          created_at: "2026-12-31T00:00:00Z",
+          updated_at: "2026-12-31T00:00:00Z",
+        });
+      }
+      if (request.url.includes("/preferences")) {
+        return json(200, {
+          contact_id: "contact-1",
+          address: "billing@example.test",
+          budget_alert: false,
+          credential_created: true,
+          credential_expiring: true,
+        });
+      }
+      if (request.url.endsWith("/verify")) {
+        return json(202, { accepted: true, expires_in_seconds: 3600 });
+      }
+      if (request.url.endsWith("/v1/email/messages")) {
+        return json(202, { accepted: true, expires_in_seconds: null });
+      }
+      if (request.url.endsWith("/verifications/confirm")) {
+        return json(200, {
+          verified: true,
+          purpose: "contact",
+          tenant_id: "tenant-1",
+          contact_id: "contact-1",
+        });
+      }
+      if (request.url.endsWith("/unsubscribe")) {
+        return json(200, { unsubscribed: true });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com/",
+      credential: "sapk_test",
+      fetch,
+    });
+
+    const created = await client.contacts.create({
+      purpose: "billing",
+      address: "billing@example.test",
+    });
+    expect(created.id).toBe("contact-1");
+    expect((await client.contacts.list()).items).toEqual([]);
+    expect(
+      (await client.contacts.resendVerification("contact-1")).expires_in_seconds,
+    ).toBe(3600);
+    expect(
+      (await client.contacts.updatePreferences("contact-1", { budget_alert: false }))
+        .budget_alert,
+    ).toBe(false);
+    expect(
+      (await client.email.sendMessage({
+        message_type: "team_invite",
+        recipient: "invitee@example.test",
+        token: "invite-token",
+      })).accepted,
+    ).toBe(true);
+    expect((await client.email.confirmVerification("verify-token")).verified).toBe(true);
+    expect((await client.email.unsubscribe("unsubscribe-token")).unsubscribed).toBe(true);
+    await client.contacts.delete("contact-1");
+    expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+      "POST /v1/contacts",
+      "GET /v1/contacts",
+      "POST /v1/contacts/contact-1/verify",
+      "PUT /v1/contacts/contact-1/preferences",
+      "POST /v1/email/messages",
+      "POST /v1/email/verifications/confirm",
+      "POST /v1/email/unsubscribe",
+      "DELETE /v1/contacts/contact-1",
+    ]);
+  });
+
   test("lists and downloads model files with range and conditional headers", async () => {
     const { fetch, requests } = capture((request) => {
       if (request.url.endsWith("/v1/models")) {

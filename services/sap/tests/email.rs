@@ -757,6 +757,7 @@ fn ses_runtime_config(topic: Option<String>) -> EmailConfig {
         reply_to_address: None,
         rate_limit_per_second: 10,
         retention_seconds: 86_400,
+        messages: Default::default(),
     }
 }
 
@@ -1099,6 +1100,7 @@ async fn enqueue_email_tx_rolls_back_with_the_causing_event_and_test_mail_delive
             reply_to_address: None,
             rate_limit_per_second: 10,
             retention_seconds: 86_400,
+            messages: Default::default(),
         },
         Arc::new(NoopBackend),
         None,

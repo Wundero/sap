@@ -86,6 +86,21 @@ from_address = "sap@example.com"
 # reply_to_address = "support@example.com"
 # rate_limit_per_second = 1
 # retention_days = 30
+# brand_name = "SAP"
+# brand_logo_url = "https://static.example.com/logo.svg"
+# brand_primary_color = "#0f766e"
+# brand_background_color = "#f8fafc"
+# brand_text_color = "#111827"
+# panel_url = "https://panel.example.com" # required for email links
+# admin_url = "https://admin.example.com"
+# support_url = "https://support.example.com"
+# verification_ttl_seconds = 86400
+# verification_resend_seconds = 300
+# verification_resend_limit = 3
+# address_hourly_limit = 5
+# tenant_hourly_limit = 100
+# admin_addresses = ["ops@example.com"]
+# locale = "en"
 # [email.ses]
 # region = "us-east-1"
 # configuration_set = "sap-email"
@@ -481,8 +496,10 @@ audio_snippet_column = "audio"
   from `SAP_SMTP_PASSWORD`, `SAP_SMTP_PASSWORD_FILE`, or
   `SAP_SMTP_PASSWORD_COMMAND`; file/command secrets are re-read each send for
   rotation without downtime. `SAP_EMAIL_ENCRYPTION_KEY` (64 hex characters) encrypts
-  addresses at rest and `SAP_EMAIL_RETENTION_DAYS` controls retention. See
-  [email.md](email.md) for the minimal SES send policy, bounce/complaint
+  addresses at rest and `SAP_EMAIL_RETENTION_DAYS` controls retention. Fixed message
+  templates, per-deployment branding/links, tenant contacts and preferences, verification
+  tokens, unsubscribe links, panel send limits, and `sap email preview` are documented in
+  [email.md](email.md), along with the minimal SES send policy, bounce/complaint
   verification, Compose Mailpit catcher, admin stats scopes, and `sap email test`.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.

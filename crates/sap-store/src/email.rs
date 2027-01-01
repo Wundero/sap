@@ -363,7 +363,7 @@ impl Store {
         Ok(format!("v1:{}", encode_hex(&bytes)))
     }
 
-    fn decrypt_email_address(&self, value: &str) -> Result<String, StoreError> {
+    pub(crate) fn decrypt_email_address(&self, value: &str) -> Result<String, StoreError> {
         let Some(key) = self.email_key else {
             return Err(StoreError::Configuration(
                 "SAP_EMAIL_ENCRYPTION_KEY is required to read email addresses".into(),

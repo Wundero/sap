@@ -89,6 +89,7 @@ export type {
   LanguageSource,
   Transcript,
   TranscriptEchoInfo,
+  TranscriptSpeechDisagreement,
   TranscriptUtterance,
   TranscriptWord,
 } from "./transcript";

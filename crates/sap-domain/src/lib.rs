@@ -32,7 +32,7 @@ pub use speakers::{
 };
 pub use transcript::{
     ContestedSpan, EchoInfo, FlagReason, LanguageSource, ModelProvenance, ModelPurpose,
-    ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+    ModelStatus, Speaker, SpeechDisagreementRange, Transcript, TranscriptStatus, Utterance, Word,
 };
 
 use serde::{Deserialize, Serialize};

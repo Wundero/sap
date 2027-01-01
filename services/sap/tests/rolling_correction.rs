@@ -306,6 +306,9 @@ impl Transcriber for FixedCorrector {
             })
             .collect();
         Ok(Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -502,6 +505,9 @@ async fn late_correction_never_replaces_final_transcript() {
         .await
         .unwrap();
     let final_transcript = Transcript {
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
         status: TranscriptStatus::Final,
         language: Some("en".into()),
         utterances: vec![utterance(
@@ -649,6 +655,7 @@ async fn session_api_validates_and_exposes_rolling_correction() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = sap_server::api::router(sap_server::api::AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),

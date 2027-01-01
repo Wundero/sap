@@ -321,6 +321,9 @@ mod tests {
     async fn matching_sets_external_identity_and_display_name() {
         let wav = wav_bytes();
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             utterances: vec![Utterance {
@@ -388,6 +391,9 @@ mod tests {
     async fn skipped_matching_is_recorded() {
         let wav = wav_bytes();
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             utterances: Vec::new(),
@@ -422,6 +428,9 @@ mod tests {
     #[test]
     fn precomputed_embeddings_match_without_reembedding_audio() {
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             utterances: vec![Utterance {
@@ -486,6 +495,9 @@ mod tests {
     async fn speaker_labels_override_display_name_and_return_candidates() {
         let wav = wav_bytes();
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             utterances: vec![Utterance {
@@ -553,6 +565,9 @@ mod tests {
     async fn matching_webm_audio_sets_external_identity_and_display_name() {
         let webm = include_bytes!("../tests/fixtures/tone.webm");
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             utterances: vec![Utterance {

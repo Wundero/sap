@@ -4461,6 +4461,9 @@ mod tests {
             .complete_transcription(
                 &transcribe,
                 &Transcript {
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
@@ -4518,6 +4521,9 @@ mod tests {
             .complete_transcription(
                 &transcribe_again,
                 &Transcript {
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("new".into()),
                     utterances: Vec::new(),
@@ -4661,6 +4667,9 @@ mod tests {
             .complete_transcription(
                 &transcribe,
                 &Transcript {
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
@@ -4744,6 +4753,9 @@ mod tests {
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
         }
     }
 
@@ -4949,6 +4961,9 @@ mod tests {
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
         }
     }
 

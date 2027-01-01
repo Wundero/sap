@@ -287,7 +287,12 @@ export const ModelProvenanceSchema = z.object({
   version: z.string()
 }).loose();
 
-export const FlagReasonSchema = z.enum(["low_agreement","low_word_confidence","uncertain_language","repetition","implausible_text_length","unknown_word_confidence","truncated_output"]);
+export const TranscriptSpeechDisagreementSchema = z.object({
+  end_ms: z.number().int().min(0),
+  start_ms: z.number().int().min(0)
+}).loose();
+
+export const FlagReasonSchema = z.enum(["low_agreement","low_word_confidence","uncertain_language","repetition","implausible_text_length","unknown_word_confidence","truncated_output","uncertain_speech_detection"]);
 
 export const KeytermMatchSchema = z.object({
   confidence: z.number(),
@@ -355,7 +360,10 @@ export const TranscriptSchema = z.object({
   language: z.string().nullable(),
   languages: z.array(z.string()).optional(),
   model_provenance: z.array(ModelProvenanceSchema),
+  second_check_model_ms: z.number().int().min(0).nullable().optional(),
+  skipped_audio_ms: z.number().int().min(0).optional(),
   skipped_speaker_ids: z.array(z.string()).optional(),
+  speech_disagreements: z.array(TranscriptSpeechDisagreementSchema).optional(),
   status: z.enum(["provisional","final","superseded"]),
   utterances: z.array(TranscriptUtteranceSchema),
   warnings: z.array(z.string()).optional()

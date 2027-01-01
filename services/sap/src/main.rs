@@ -727,6 +727,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             acoustic_wake: acoustic_wake.clone(),
             models: None,
             compliance: runtime_compliance.clone(),
+            speech_second_check: config.speech_second_check.clone(),
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),
         });
@@ -747,6 +748,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             acoustic_wake: acoustic_wake.clone(),
             models,
             compliance: runtime_compliance,
+            speech_second_check: config.speech_second_check,
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),
         };
@@ -818,8 +820,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .with_confidence_config(config.confidence.clone()),
                 )
             };
-            let chunked: Box<dyn Transcriber> =
-                Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
+            let chunked: Box<dyn Transcriber> = Box::new(
+                ChunkedTranscriber::new(base, config.asr_window_ms)
+                    .with_second_check(config.speech_second_check),
+            );
             let pipeline: Box<dyn Transcriber> = match &diarization_backend {
                 Some(backend) => Box::new(ProcessingPipeline::new(
                     chunked,

@@ -40,6 +40,9 @@ impl Transcriber for FakeLive {
         _policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         Ok(sap_domain::Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![sap_domain::Utterance {
@@ -126,6 +129,7 @@ fn state_with(
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let mut state = api::AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
@@ -213,7 +217,26 @@ async fn quota_used_scope(
 }
 
 fn wav_bytes() -> Vec<u8> {
-    let data_len: u32 = 16000;
+    let samples = speech_like_samples(8_000);
+    encode_pcm16k_wav(&samples)
+}
+
+fn speech_like_samples(count: usize) -> Vec<i16> {
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / 16_000.0;
+            let env = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let sig = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            ((sig * env * 0.6).clamp(-1.0, 1.0) * 32_767.0) as i16
+        })
+        .collect()
+}
+
+fn encode_pcm16k_wav(samples: &[i16]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(44 + data_len as usize);
     bytes.extend_from_slice(b"RIFF");
     bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -227,10 +250,11 @@ fn wav_bytes() -> Vec<u8> {
     bytes.extend_from_slice(&16_u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_len.to_le_bytes());
-    bytes.resize(44 + data_len as usize, 0);
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
     bytes
 }
-
 fn files_under(path: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(path) else {
         return 0;

@@ -17,6 +17,7 @@ async fn router_routes_and_openapi_documents_stay_in_sync() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let state = AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),

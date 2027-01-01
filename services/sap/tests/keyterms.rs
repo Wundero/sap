@@ -54,6 +54,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_router = api::router(api::AppState {
+        speech_second_check: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),

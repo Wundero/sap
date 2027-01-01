@@ -80,12 +80,13 @@ impl ModelPipelineRuntime {
         } else {
             let weights = prepare_pipeline_weights(&pipeline, &cache).await?;
             let built = pipeline
-                .build_with_weights_and_confidence(
+                .build_with_weights_and_settings(
                     &backends,
                     internal_token.as_deref(),
                     config.window_ms,
                     &weights,
                     &config.confidence,
+                    &config.speech_second_check,
                 )
                 .await?;
             let supports_source = built.transcriber.supports_source();
@@ -270,12 +271,13 @@ impl ModelPipelineRuntime {
         weights: &BTreeMap<String, PathBuf>,
     ) -> Result<BuiltPipeline, ModelError> {
         pipeline
-            .build_with_weights_and_confidence(
+            .build_with_weights_and_settings(
                 &self.backends,
                 self.internal_token.as_deref(),
                 self.config.window_ms,
                 weights,
                 &self.config.confidence,
+                &self.config.speech_second_check,
             )
             .await
     }
@@ -489,12 +491,13 @@ async fn build_snapshot_with_pipeline(
 ) -> Result<BuiltPipeline, ModelError> {
     let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build_with_weights_and_confidence(
+        .build_with_weights_and_settings(
             backends,
             internal_token,
             config.window_ms,
             &weights,
             &config.confidence,
+            &config.speech_second_check,
         )
         .await
 }
@@ -971,6 +974,7 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
+            speech_second_check: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1138,6 +1142,7 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
+            speech_second_check: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1325,6 +1330,7 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
+            speech_second_check: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1553,6 +1559,7 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
+            speech_second_check: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1648,6 +1655,7 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
+            speech_second_check: Default::default(),
         };
         std::fs::remove_file(&manifest_path).unwrap();
 
@@ -1723,6 +1731,7 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
+            speech_second_check: Default::default(),
         };
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let runtime = ModelPipelineRuntime {

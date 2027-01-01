@@ -311,6 +311,12 @@ impl ReviewSample {
     }
 
     fn threshold_flagged(&self, threshold: f64) -> bool {
+        if self
+            .flag_reasons
+            .contains(&FlagReason::UncertainSpeechDetection)
+        {
+            return true;
+        }
         match self.confidence_score {
             Some(score) => score < threshold,
             None => self.confidence_flagged(),
@@ -586,6 +592,20 @@ mod tests {
         let agreement = flag_metrics(&refs, ReviewSample::agreement_flagged);
         assert_eq!(agreement.flagged_utterances, 0);
         assert_eq!(agreement.recall, 0.0);
+    }
+
+    #[test]
+    fn uncertain_speech_detection_is_flagged_at_every_threshold() {
+        let sample = sample(
+            "en",
+            0,
+            0.99,
+            true,
+            vec![FlagReason::UncertainSpeechDetection],
+        );
+        assert!(sample.confidence_flagged());
+        assert!(sample.threshold_flagged(0.1));
+        assert!(sample.threshold_flagged(0.9));
     }
 
     #[test]

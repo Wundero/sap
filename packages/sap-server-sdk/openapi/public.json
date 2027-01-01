@@ -1241,7 +1241,8 @@
           "repetition",
           "implausible_text_length",
           "unknown_word_confidence",
-          "truncated_output"
+          "truncated_output",
+          "uncertain_speech_detection"
         ],
         "type": "string"
       },
@@ -3105,10 +3106,32 @@
             },
             "type": "array"
           },
+          "second_check_model_ms": {
+            "description": "Extra model time spent transcribing audio kept only by the second check.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "skipped_audio_ms": {
+            "description": "Audio time in milliseconds not covered by retained transcription chunks.\n\nSilent windows and stock-phrase results dropped as invented count as skipped;\naudio sent to ASR and retained in the transcript does not.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "skipped_speaker_ids": {
             "description": "Speaker or user identifiers whose reference snippets were missing or undecodable.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "speech_disagreements": {
+            "description": "Ranges where earshot heard nothing but the loudness second check found speech.",
+            "items": {
+              "$ref": "#/components/schemas/TranscriptSpeechDisagreement"
             },
             "type": "array"
           },
@@ -3330,6 +3353,28 @@
           "id",
           "external_id",
           "name"
+        ],
+        "type": "object"
+      },
+      "TranscriptSpeechDisagreement": {
+        "description": "A range where earshot and the loudness second check disagreed.",
+        "properties": {
+          "end_ms": {
+            "description": "End offset in milliseconds from the start of the audio object.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_ms": {
+            "description": "Start offset in milliseconds from the start of the audio object.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_ms",
+          "end_ms"
         ],
         "type": "object"
       },

@@ -37,7 +37,8 @@ export type FlagReason =
   | "repetition"
   | "implausible_text_length"
   | "unknown_word_confidence"
-  | "truncated_output";
+  | "truncated_output"
+  | "uncertain_speech_detection";
 
 export interface TranscriptUtterance {
   id: string;
@@ -57,12 +58,20 @@ export interface TranscriptUtterance {
   language_source?: LanguageSource | null;
 }
 
+export interface TranscriptSpeechDisagreement {
+  start_ms: number;
+  end_ms: number;
+}
+
 export interface Transcript {
   status: "provisional" | "final" | "superseded" | string;
   language?: string | null;
   languages?: string[];
   utterances: TranscriptUtterance[];
   model_provenance?: ModelProvenance[];
+  skipped_audio_ms?: number;
+  speech_disagreements?: TranscriptSpeechDisagreement[];
+  second_check_model_ms?: number | null;
   warnings?: string[];
 }
 

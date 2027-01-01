@@ -34,6 +34,12 @@ Current defaults:
 - Truncation warnings: when a service reports an output token-limit stop (for example
   chat `finish_reason = "length"`), the transcript carries a truncation warning and
   single-model review flags the utterance with `truncated_output`.
+- Second-check speech: utterances kept only by the loudness second check after earshot
+  found no speech carry `uncertain_speech_detection` and are always review-flagged,
+  regardless of threshold; `review-report --thresholds` includes them as flagged samples.
+- Loudness second-check thresholds (`[worker.second_check]` / `SAP_SPEECH_SECOND_CHECK_*`)
+  start at Hex's defaults and are not calibrated yet; tune them only on `dev` data that
+  allows `tuning`, measuring earshot-missed speech before and after and extra model time.
 
 ## Collect a run
 
@@ -158,3 +164,21 @@ and were not run here:
   confidence catch rate, false-positive rate, and error-word capture by language.
 - Choose and apply per-model thresholds; re-run on `test` only for comparison.
 - Measure without cloud or extra dataset downloads; keep restricted run files private.
+
+### Loudness second-check tuning blocker
+
+The loudness second-check defaults (`raised_floor_db = -45.0`, `margin_db = 4.0`,
+`min_run_ms = 300`, `loud_frame_share = 0.75`) are safe starting points from Hex, not tuned
+values. A local 15-clip × 13-degradation pilot found synthetic false triggers 0/16 and no
+uncovered loudness runs on that grid (all loudness runs lay inside earshot chunks; low-floor
+quiet and low-SNR fan+quiet variants remain outside the raised-floor/SNR criteria). Treat
+this as a tuning blocker before changing defaults or claiming recall:
+
+- On `dev` items that allow `tuning`, measure quiet, distant, and noisy speech retained
+  before vs after the second check (utterances caught, missed speech time, and false
+  transcriptions on steady noise, typing, knocks, and stock-phrase hallucinations).
+- Measure extra model time (`second_check_model_ms`) and skipped audio (`skipped_audio_ms`)
+  distributions.
+- Choose only conservative thresholds from those dev results, set `[worker.second_check]`
+  or `SAP_SPEECH_SECOND_CHECK_*`, rerun `test` for comparison only, and record the manual
+  run outside this repository's automated tests.

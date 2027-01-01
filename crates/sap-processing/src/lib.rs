@@ -15,6 +15,7 @@ mod provenance;
 pub mod qa;
 pub mod rewrite;
 mod rover;
+mod speech_check;
 pub mod text;
 
 pub use aligner::{
@@ -41,6 +42,11 @@ pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offse
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
     rover_vote_hypotheses, rover_vote_hypotheses_with_review, rover_vote_hypotheses_with_threshold,
+};
+pub use sap_audio::loudness::{LoudnessConfig, LoudnessSpeechDetector};
+pub use speech_check::{
+    ABSOLUTE_SILENCE_DB, PcmSpeech, check_pcm_speech, is_below_silence_floor, is_stock_phrase,
+    mark_uncertain, pcm_level_db,
 };
 
 use rover::{language_supported, normalize_language};
@@ -95,12 +101,13 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use async_trait::async_trait;
+use sap_audio::loudness::StreamingLoudnessDetector;
 use sap_audio::vad::StreamingVadDetector;
 use sap_domain::{
     ContestedSpan, FindReplaceEntry, KeytermEntry, LanguageSource, MAX_CHANNEL_SPEAKERS,
-    ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance,
-    Word, validate_find_replace, validate_keyterms, validate_prompt, validate_speaker_ids,
-    validate_speaker_labels,
+    ModelProvenance, ModelPurpose, ModelStatus, Speaker, SpeechDisagreementRange, Transcript,
+    TranscriptStatus, Utterance, Word, validate_find_replace, validate_keyterms, validate_prompt,
+    validate_speaker_ids, validate_speaker_labels,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -573,7 +580,7 @@ const QUIET_SEARCH_MS: u64 = 4_000;
 const OVERLAP_MAX_MS: u64 = 2_000;
 const QUIET_RELATIVE_RATIO: f64 = 0.15;
 const QUIET_ABSOLUTE_RMS: f64 = 0.01;
-const SEGMENTATION_VERSION: u64 = 3;
+const SEGMENTATION_VERSION: u64 = 5;
 const ASR_SEGMENT_STAGE: &str = "asr_segment";
 
 const fn samples_to_ms(samples: u64) -> u64 {
@@ -1092,13 +1099,15 @@ fn boundary_identity(boundaries_ms: &[u64]) -> String {
 
 /// Splits audio into speech detection chunks and invokes a transcriber per chunk.
 ///
-/// Speech is found with the earshot VAD and split at speaker boundaries when
-/// supplied. Each 3-10 second detection chunk is saved as an `asr_segment`
+/// Speech is found with the earshot VAD and supplemented by the loudness second
+/// check over regions earshot did not cover, then split at speaker boundaries
+/// when supplied. Each 3-10 second detection chunk is saved as an `asr_segment`
 /// result, then neighbours in the same language are joined into utterances up
 /// to `window_ms` (30 seconds by default).
 pub struct ChunkedTranscriber {
     inner: Box<dyn Transcriber>,
     window_ms: u64,
+    second_check: LoudnessConfig,
 }
 
 impl ChunkedTranscriber {
@@ -1108,7 +1117,15 @@ impl ChunkedTranscriber {
         Self {
             inner,
             window_ms: window_ms.max(1000),
+            second_check: LoudnessConfig::default(),
         }
+    }
+
+    /// Sets thresholds for the loudness second check used when earshot finds no speech.
+    #[must_use]
+    pub fn with_second_check(mut self, second_check: LoudnessConfig) -> Self {
+        self.second_check = second_check;
+        self
     }
 
     async fn process(
@@ -1135,74 +1152,167 @@ impl ChunkedTranscriber {
         let models = json!({
             "asr": self.model_identity(),
             "speaker_boundaries": boundary_identity(speaker_boundaries_ms),
+            "second_check": loudness_identity(&self.second_check),
         });
         let mut decoder = StreamingAudioDecoder::new()?;
         let mut segmenter = SpeechSegmenter::new(segmentation_max_ms, speaker_boundaries_ms);
+        let mut loudness = StreamingLoudnessDetector::new(self.second_check);
         let mut chunks = Vec::new();
         let mut provenance = Vec::new();
         let mut warnings = Vec::new();
+        let mut kept_ranges = Vec::new();
         let mut index = 0_i64;
+        let mut total_samples = 0_u64;
         for encoded in audio.bytes.chunks(64 * 1024) {
             decoder.push(encoded).await?;
             let pcm = decoder.drain(std::time::Duration::from_millis(2)).await?;
+            total_samples = total_samples.saturating_add(pcm.len() as u64);
+            push_loudness_pcm(&mut loudness, &pcm);
             for chunk in segmenter.push(&pcm) {
-                let transcript = transcribe_detection_chunk(
+                transcribe_and_collect(
                     self.inner.as_ref(),
                     &chunk,
                     policy,
-                    index,
+                    &mut index,
                     stages,
                     &models,
                     &mut provenance,
                     &mut warnings,
+                    &mut chunks,
+                    &mut kept_ranges,
+                    false,
+                    &mut 0,
                 )
                 .await?;
-                chunks.push(ChunkResult {
-                    start_ms: chunk.start_ms,
-                    end_ms: chunk.end_ms,
-                    transcript,
-                });
-                index += 1;
             }
         }
         let tail = decoder.finish().await?;
+        total_samples = total_samples.saturating_add(tail.len() as u64);
+        push_loudness_pcm(&mut loudness, &tail);
         for chunk in segmenter.push(&tail) {
-            let transcript = transcribe_detection_chunk(
+            transcribe_and_collect(
                 self.inner.as_ref(),
                 &chunk,
                 policy,
-                index,
+                &mut index,
                 stages,
                 &models,
                 &mut provenance,
                 &mut warnings,
+                &mut chunks,
+                &mut kept_ranges,
+                false,
+                &mut 0,
             )
             .await?;
-            chunks.push(ChunkResult {
-                start_ms: chunk.start_ms,
-                end_ms: chunk.end_ms,
-                transcript,
-            });
-            index += 1;
         }
         for chunk in segmenter.finish() {
-            let transcript = transcribe_detection_chunk(
+            transcribe_and_collect(
                 self.inner.as_ref(),
                 &chunk,
                 policy,
-                index,
+                &mut index,
                 stages,
                 &models,
                 &mut provenance,
                 &mut warnings,
+                &mut chunks,
+                &mut kept_ranges,
+                false,
+                &mut 0,
             )
             .await?;
-            chunks.push(ChunkResult {
-                start_ms: chunk.start_ms,
-                end_ms: chunk.end_ms,
-                transcript,
-            });
-            index += 1;
+        }
+        let mut second_check_model_ms = None;
+        let segments = loudness.finish();
+        let uncovered = uncovered_second_check_segments(
+            &segments,
+            &kept_ranges,
+            total_samples,
+            ms_to_samples(self.second_check.min_run_ms),
+        );
+        let total_ms = samples_to_ms(total_samples);
+        let (planned, disagreements) = plan_second_check_segments(
+            &uncovered,
+            total_samples,
+            speaker_boundaries_ms,
+            detection_max_ms,
+        );
+        if !planned.is_empty() {
+            let earshot_chunks = chunks.len();
+            let mut extra_model_ms = 0_u64;
+            let mut extractor = SecondCheckChunkExtractor::new(planned);
+            let mut decoder = StreamingAudioDecoder::new()?;
+            for encoded in audio.bytes.chunks(64 * 1024) {
+                decoder.push(encoded).await?;
+                let pcm = decoder.drain(std::time::Duration::from_millis(2)).await?;
+                let mut extracted = Vec::new();
+                extractor.push(&pcm, &mut extracted);
+                for chunk in extracted {
+                    transcribe_and_collect(
+                        self.inner.as_ref(),
+                        &chunk,
+                        policy,
+                        &mut index,
+                        stages,
+                        &models,
+                        &mut provenance,
+                        &mut warnings,
+                        &mut chunks,
+                        &mut kept_ranges,
+                        true,
+                        &mut extra_model_ms,
+                    )
+                    .await?;
+                }
+            }
+            let tail = decoder.finish().await?;
+            let mut extracted = Vec::new();
+            extractor.push(&tail, &mut extracted);
+            for chunk in extracted {
+                transcribe_and_collect(
+                    self.inner.as_ref(),
+                    &chunk,
+                    policy,
+                    &mut index,
+                    stages,
+                    &models,
+                    &mut provenance,
+                    &mut warnings,
+                    &mut chunks,
+                    &mut kept_ranges,
+                    true,
+                    &mut extra_model_ms,
+                )
+                .await?;
+            }
+            let mut extracted = Vec::new();
+            extractor.finish(&mut extracted);
+            for chunk in extracted {
+                transcribe_and_collect(
+                    self.inner.as_ref(),
+                    &chunk,
+                    policy,
+                    &mut index,
+                    stages,
+                    &models,
+                    &mut provenance,
+                    &mut warnings,
+                    &mut chunks,
+                    &mut kept_ranges,
+                    true,
+                    &mut extra_model_ms,
+                )
+                .await?;
+            }
+            second_check_model_ms = Some(extra_model_ms);
+            tracing::info!(
+                audio_ms = total_ms,
+                earshot_chunks,
+                second_check_model_ms = extra_model_ms,
+                disagreement_ranges = disagreements.len(),
+                "loudness second check supplemented speech earshot missed"
+            );
         }
         let assignments = resolve_chunk_languages(&chunks, policy, detection_min_ms);
         let max_segment_ms = self.window_ms.max(1000);
@@ -1238,6 +1348,8 @@ impl ChunkedTranscriber {
         if !segment.is_empty() {
             finalize_segment(&mut chunks, &assignments, &segment, &mut utterances);
         }
+        let total_ms = samples_to_ms(total_samples);
+        let transcribed_ms = union_duration_ms(kept_ranges, total_ms);
         let mut transcript = Transcript {
             status: TranscriptStatus::Final,
             language: None,
@@ -1246,6 +1358,9 @@ impl ChunkedTranscriber {
             model_provenance: provenance,
             skipped_speaker_ids: Vec::new(),
             warnings,
+            skipped_audio_ms: total_ms.saturating_sub(transcribed_ms),
+            speech_disagreements: disagreements,
+            second_check_model_ms,
         };
         transcript.update_language_summary();
         if transcript.model_provenance.is_empty() {
@@ -1301,6 +1416,7 @@ impl Transcriber for ChunkedTranscriber {
             "version": SEGMENTATION_VERSION,
             "inner": self.inner.model_identity(),
             "window_ms": self.window_ms,
+            "second_check": loudness_identity(&self.second_check),
         })
     }
 
@@ -1570,6 +1686,318 @@ fn merge_segment_utterances(utterances: Vec<Utterance>) -> Option<Utterance> {
         }
     }
     Some(merged)
+}
+
+fn loudness_identity(config: &LoudnessConfig) -> Value {
+    json!({
+        "raised_floor_db": config.raised_floor_db,
+        "margin_db": config.margin_db,
+        "min_run_ms": config.min_run_ms,
+        "loud_frame_share": config.loud_frame_share,
+    })
+}
+
+fn push_loudness_pcm(detector: &mut StreamingLoudnessDetector, pcm: &[i16]) {
+    let floats: Vec<f32> = pcm
+        .iter()
+        .map(|sample| f32::from(*sample) / 32_768.0)
+        .collect();
+    detector.push(&floats);
+}
+
+fn union_duration_ms(mut ranges: Vec<(u64, u64)>, total_ms: u64) -> u64 {
+    ranges.retain(|(start, end)| end > start);
+    ranges.sort_unstable();
+    let mut covered = 0_u64;
+    let mut current: Option<(u64, u64)> = None;
+    for (start, end) in ranges {
+        let start = start.min(total_ms);
+        let end = end.min(total_ms);
+        if end <= start {
+            continue;
+        }
+        match current {
+            Some((current_start, current_end)) if start <= current_end => {
+                current = Some((current_start, current_end.max(end)));
+            }
+            Some((current_start, current_end)) => {
+                covered = covered.saturating_add(current_end.saturating_sub(current_start));
+                current = Some((start, end));
+            }
+            None => current = Some((start, end)),
+        }
+    }
+    if let Some((start, end)) = current {
+        covered = covered.saturating_add(end.saturating_sub(start));
+    }
+    covered
+}
+
+struct PlannedSecondCheckChunk {
+    start_ms: u64,
+    end_ms: u64,
+    start_sample: u64,
+    end_sample: u64,
+}
+
+fn uncovered_second_check_segments(
+    segments: &[sap_audio::vad::SpeechSegment],
+    covered_ms: &[(u64, u64)],
+    total_samples: u64,
+    min_samples: u64,
+) -> Vec<sap_audio::vad::SpeechSegment> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let mut covered: Vec<(u64, u64)> = covered_ms
+        .iter()
+        .filter_map(|(start, end)| {
+            let start = ms_to_samples(*start).min(total_samples);
+            let end = ms_to_samples(*end).min(total_samples);
+            (end > start).then_some((start, end))
+        })
+        .collect();
+    covered.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in covered {
+        if let Some(previous) = merged.last_mut()
+            && start <= previous.1
+        {
+            previous.1 = previous.1.max(end);
+            continue;
+        }
+        merged.push((start, end));
+    }
+    let mut out = Vec::new();
+    for segment in segments {
+        let mut start = seconds_to_sample(segment.start).min(total_samples);
+        let end = seconds_to_sample(segment.end).min(total_samples);
+        if end <= start {
+            continue;
+        }
+        for (covered_start, covered_end) in &merged {
+            if *covered_end <= start {
+                continue;
+            }
+            if *covered_start >= end {
+                break;
+            }
+            if *covered_start > start {
+                let piece_end = (*covered_start).min(end);
+                if piece_end.saturating_sub(start) >= min_samples {
+                    out.push(sap_audio::vad::SpeechSegment {
+                        start: start as f64 / 16_000.0,
+                        end: piece_end as f64 / 16_000.0,
+                    });
+                }
+            }
+            start = start.max(*covered_end);
+            if start >= end {
+                break;
+            }
+        }
+        if end.saturating_sub(start) >= min_samples {
+            out.push(sap_audio::vad::SpeechSegment {
+                start: start as f64 / 16_000.0,
+                end: end as f64 / 16_000.0,
+            });
+        }
+    }
+    out
+}
+
+fn plan_second_check_segments(
+    segments: &[sap_audio::vad::SpeechSegment],
+    total_samples: u64,
+    speaker_boundaries_ms: &[u64],
+    max_chunk_ms: u64,
+) -> (Vec<PlannedSecondCheckChunk>, Vec<SpeechDisagreementRange>) {
+    let max_samples = ms_to_samples(max_chunk_ms.max(1));
+    let mut boundaries: Vec<u64> = speaker_boundaries_ms
+        .iter()
+        .map(|boundary| ms_to_samples(*boundary))
+        .filter(|boundary| *boundary > 0)
+        .collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut planned = Vec::new();
+    let mut disagreements = Vec::new();
+    for segment in segments {
+        let start = seconds_to_sample(segment.start).min(total_samples);
+        let end = seconds_to_sample(segment.end).min(total_samples);
+        if end <= start {
+            continue;
+        }
+        disagreements.push(SpeechDisagreementRange {
+            start_ms: samples_to_ms(start),
+            end_ms: samples_to_ms(end),
+        });
+        let mut cuts = vec![start];
+        let first = boundaries.partition_point(|boundary| *boundary <= start);
+        for boundary in &boundaries[first..] {
+            if *boundary >= end {
+                break;
+            }
+            cuts.push(*boundary);
+        }
+        cuts.push(end);
+        for pair in cuts.windows(2) {
+            let mut cursor = pair[0];
+            while cursor < pair[1] {
+                let piece_end = cursor.saturating_add(max_samples).min(pair[1]);
+                if piece_end > cursor {
+                    planned.push(PlannedSecondCheckChunk {
+                        start_ms: samples_to_ms(cursor),
+                        end_ms: samples_to_ms(piece_end),
+                        start_sample: cursor,
+                        end_sample: piece_end,
+                    });
+                }
+                cursor = piece_end;
+            }
+        }
+    }
+    (planned, merge_disagreement_ranges(disagreements))
+}
+
+fn merge_disagreement_ranges(
+    mut ranges: Vec<SpeechDisagreementRange>,
+) -> Vec<SpeechDisagreementRange> {
+    ranges.retain(|range| range.end_ms > range.start_ms);
+    ranges.sort_unstable_by_key(|range| (range.start_ms, range.end_ms));
+    let mut merged: Vec<SpeechDisagreementRange> = Vec::new();
+    for range in ranges {
+        if let Some(previous) = merged.last_mut()
+            && range.start_ms <= previous.end_ms
+        {
+            previous.end_ms = previous.end_ms.max(range.end_ms);
+            continue;
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+struct SecondCheckChunkExtractor {
+    chunks: std::collections::VecDeque<PlannedSecondCheckChunk>,
+    buffer: Vec<i16>,
+    buffer_start_sample: u64,
+    stream_samples: u64,
+}
+
+impl SecondCheckChunkExtractor {
+    fn new(chunks: Vec<PlannedSecondCheckChunk>) -> Self {
+        Self {
+            chunks: chunks.into(),
+            buffer: Vec::new(),
+            buffer_start_sample: 0,
+            stream_samples: 0,
+        }
+    }
+
+    fn push(&mut self, pcm: &[i16], out: &mut Vec<DetectionChunk>) {
+        self.buffer.extend_from_slice(pcm);
+        self.stream_samples = self.stream_samples.saturating_add(pcm.len() as u64);
+        self.emit(out);
+    }
+
+    fn finish(mut self, out: &mut Vec<DetectionChunk>) {
+        self.emit(out);
+    }
+
+    fn emit(&mut self, out: &mut Vec<DetectionChunk>) {
+        while self
+            .chunks
+            .front()
+            .is_some_and(|chunk| chunk.end_sample <= self.stream_samples)
+        {
+            let Some(chunk) = self.chunks.pop_front() else {
+                break;
+            };
+            let start = chunk.start_sample.saturating_sub(self.buffer_start_sample);
+            let end = chunk.end_sample.saturating_sub(self.buffer_start_sample);
+            let start = usize::try_from(start)
+                .unwrap_or(usize::MAX)
+                .min(self.buffer.len());
+            let end = usize::try_from(end)
+                .unwrap_or(usize::MAX)
+                .min(self.buffer.len());
+            if end > start {
+                out.push(DetectionChunk {
+                    start_ms: chunk.start_ms,
+                    end_ms: chunk.end_ms,
+                    pcm: self.buffer[start..end].to_vec(),
+                });
+            }
+        }
+        let keep = self.chunks.front().map_or(self.stream_samples, |chunk| {
+            chunk.start_sample.max(self.buffer_start_sample)
+        });
+        let keep = keep.min(self.stream_samples);
+        let drop = keep.saturating_sub(self.buffer_start_sample);
+        if drop > 0 {
+            let drop = usize::try_from(drop)
+                .unwrap_or(usize::MAX)
+                .min(self.buffer.len());
+            self.buffer.drain(..drop);
+            self.buffer_start_sample = self.buffer_start_sample.saturating_add(drop as u64);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transcribe_and_collect(
+    inner: &dyn Transcriber,
+    chunk: &DetectionChunk,
+    policy: &TranscribePolicy,
+    index: &mut i64,
+    stages: Option<&dyn StageStore>,
+    models: &Value,
+    provenance: &mut Vec<ModelProvenance>,
+    warnings: &mut Vec<String>,
+    chunks: &mut Vec<ChunkResult>,
+    kept_ranges: &mut Vec<(u64, u64)>,
+    second_check: bool,
+    extra_model_ms: &mut u64,
+) -> Result<(), TranscribeError> {
+    let chunk_index = *index;
+    *index += 1;
+    let started = second_check.then(std::time::Instant::now);
+    let mut transcript = transcribe_detection_chunk(
+        inner,
+        chunk,
+        policy,
+        chunk_index,
+        stages,
+        models,
+        provenance,
+        warnings,
+    )
+    .await?;
+    if let Some(started) = started {
+        *extra_model_ms = extra_model_ms
+            .saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+    }
+    if second_check {
+        let whole = transcript
+            .utterances
+            .iter()
+            .map(|utterance| utterance.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if is_stock_phrase(&whole) {
+            return Ok(());
+        }
+        mark_uncertain(&mut transcript);
+    }
+    chunks.push(ChunkResult {
+        start_ms: chunk.start_ms,
+        end_ms: chunk.end_ms,
+        transcript,
+    });
+    kept_ranges.push((chunk.start_ms, chunk.end_ms));
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1911,6 +2339,9 @@ impl ReviewFlagTranscriber {
                     word.confidence = None;
                 }
             }
+            let uncertain_detection = utterance
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::UncertainSpeechDetection);
             let review = score_single_model_utterance(
                 utterance,
                 &model,
@@ -1920,8 +2351,14 @@ impl ReviewFlagTranscriber {
                 policy.qa_flag_threshold,
             );
             utterance.confidence_score = review.confidence_score;
-            utterance.flagged_for_review = review.flagged;
-            utterance.flag_reasons = review.reasons;
+            utterance.flagged_for_review = review.flagged || uncertain_detection;
+            let mut reasons = review.reasons;
+            if uncertain_detection
+                && !reasons.contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+            {
+                reasons.push(sap_domain::FlagReason::UncertainSpeechDetection);
+            }
+            utterance.flag_reasons = reasons;
             utterance.contested_spans = review
                 .spans
                 .iter()
@@ -3416,6 +3853,9 @@ impl Transcriber for PrimaryHttpTranscriber {
             .collect::<Vec<_>>();
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language,
             utterances: vec![Utterance {
@@ -3716,6 +4156,9 @@ impl Transcriber for SecondaryHttpTranscriber {
         let language = response_language(&parsed.language);
         let language_source = language.as_ref().map(|_| LanguageSource::Detected);
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: language.clone(),
             utterances: vec![Utterance {
@@ -3790,6 +4233,9 @@ impl Transcriber for SecondaryHttpTranscriber {
         let language = response_language(&parsed.language);
         let language_source = language.as_ref().map(|_| LanguageSource::Detected);
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: language.clone(),
             utterances: vec![Utterance {
@@ -4176,6 +4622,9 @@ mod tests {
                 .text
                 .ok_or_else(|| TranscribeError::new("model unavailable"))?;
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -5473,6 +5922,9 @@ mod tests {
         ) -> Result<Transcript, TranscribeError> {
             *self.0.lock().unwrap() = Some((audio.bytes.to_vec(), audio.media_type.to_owned()));
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -5690,6 +6142,9 @@ mod tests {
                 return Err(TranscribeError("asr window failed".into()));
             }
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -5842,6 +6297,9 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -6048,6 +6506,9 @@ mod tests {
                 })
                 .collect();
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: self.language.map(str::to_owned),
                 utterances: vec![Utterance {
@@ -6227,6 +6688,374 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
+    fn noise_pcm(ms: usize, level_db: f32, seed: &mut u32) -> Vec<i16> {
+        let count = ms * 16;
+        let rms = 10_f32.powf(level_db / 20.0);
+        let scale = rms * 3_f32.sqrt() * 32_767.0;
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 17;
+            *seed ^= *seed << 5;
+            let unit = (*seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            out.push(
+                (unit * scale)
+                    .round()
+                    .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16,
+            );
+        }
+        out
+    }
+
+    fn noisy_phrase_pcm(ms: usize) -> Vec<i16> {
+        let mut seed = 41;
+        let mut pcm = noise_pcm(600, -35.0, &mut seed);
+        pcm.extend(noise_pcm(ms, -30.0, &mut seed));
+        pcm.extend(noise_pcm(600, -35.0, &mut seed));
+        pcm
+    }
+
+    #[tokio::test]
+    async fn second_check_transcribes_noisy_speech_and_marks_uncertain() {
+        let pcm = noisy_phrase_pcm(400);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(result.utterances.len(), 1);
+        assert_eq!(result.utterances[0].text, "hello");
+        assert!(result.utterances[0].flagged_for_review);
+        assert!(
+            result.utterances[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+        );
+        assert!(result.skipped_audio_ms > 0);
+        assert!(result.skipped_audio_ms < 1_600);
+        assert_eq!(result.speech_disagreements.len(), 1);
+        let range = result.speech_disagreements[0];
+        assert!(range.start_ms >= 500 && range.start_ms <= 800, "{range:?}");
+        assert!(range.end_ms - range.start_ms >= 300, "{range:?}");
+        assert!(result.second_check_model_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn second_check_recovers_quiet_gap_after_earshot_speech() {
+        let mut pcm = speech_pcm(1);
+        pcm.extend(noise_pcm(500, -35.0, &mut 43));
+        pcm.extend(noise_pcm(400, -30.0, &mut 43));
+        pcm.extend(noise_pcm(500, -35.0, &mut 43));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(!result.utterances.is_empty());
+        assert!(result.utterances.iter().any(|utterance| {
+            utterance.flagged_for_review
+                && utterance
+                    .flag_reasons
+                    .contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+        }));
+        assert_eq!(result.speech_disagreements.len(), 1);
+        assert!(result.speech_disagreements[0].start_ms >= 1_000);
+        assert!(result.second_check_model_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn second_check_recovers_short_reply_in_gap_after_earshot_speech() {
+        let mut pcm = speech_pcm(1);
+        pcm.extend(noise_pcm(500, -35.0, &mut 45));
+        pcm.extend(noise_pcm(400, -30.0, &mut 45));
+        pcm.extend(noise_pcm(500, -35.0, &mut 45));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["yes"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            result
+                .utterances
+                .iter()
+                .any(|utterance| utterance.text.contains("yes"))
+        );
+    }
+
+    #[tokio::test]
+    async fn second_check_does_not_duplicate_fully_earshot_covered_speech() {
+        let wav = pcm16k_to_wav(&speech_pcm(1)).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(result.utterances.len(), 1);
+        assert!(!result.utterances[0].flagged_for_review);
+        assert!(result.speech_disagreements.is_empty());
+        assert_eq!(result.second_check_model_ms, None);
+    }
+
+    #[tokio::test]
+    async fn second_check_drops_stock_phrase_only_when_earshot_heard_nothing() {
+        let pcm = noisy_phrase_pcm(400);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["Thank", "you."], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(result.utterances.is_empty());
+        assert!(result.skipped_audio_ms >= 1_500);
+        assert_eq!(result.speech_disagreements.len(), 1);
+        assert!(result.second_check_model_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn second_check_keeps_plausible_okay_reply_and_flags_it() {
+        let pcm = noisy_phrase_pcm(400);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["Okay."], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(result.utterances.len(), 1);
+        assert_eq!(result.utterances[0].text, "Okay.");
+        assert!(result.utterances[0].flagged_for_review);
+        assert!(
+            result.utterances[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+        );
+    }
+
+    #[tokio::test]
+    async fn earshot_speech_keeps_stock_phrase_and_unchanged_flags() {
+        let wav = pcm16k_to_wav(&speech_pcm(1)).unwrap();
+        let (inner, calls) = stub(vec!["Thank", "you."], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(result.utterances.len(), 1);
+        assert_eq!(result.utterances[0].text, "Thank you.");
+        assert!(!result.utterances[0].flagged_for_review);
+        assert!(
+            !result.utterances[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+        );
+        assert!(result.speech_disagreements.is_empty());
+        assert_eq!(result.second_check_model_ms, None);
+    }
+
+    #[tokio::test]
+    async fn second_check_rejects_noise_typing_and_knocks() {
+        let mut seed = 43;
+        let steady = noise_pcm(2_000, -35.0, &mut seed);
+        let mut typing = noise_pcm(500, -35.0, &mut seed);
+        for _ in 0..30 {
+            typing.extend(noise_pcm(40, -10.0, &mut seed));
+            typing.extend(noise_pcm(60, -35.0, &mut seed));
+        }
+        typing.extend(noise_pcm(500, -35.0, &mut seed));
+        let mut knock = noise_pcm(600, -35.0, &mut seed);
+        knock.extend(noise_pcm(150, -30.0, &mut seed));
+        knock.extend(noise_pcm(600, -35.0, &mut seed));
+        let mut quiet = noise_pcm(800, -62.0, &mut seed);
+        quiet.extend(noise_pcm(600, -20.0, &mut seed));
+        quiet.extend(noise_pcm(800, -62.0, &mut seed));
+        for (label, pcm) in [
+            ("steady", steady),
+            ("typing", typing),
+            ("knock", knock),
+            ("quiet", quiet),
+        ] {
+            let wav = pcm16k_to_wav(&pcm).unwrap();
+            let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+            let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+                .transcribe(
+                    AudioInput {
+                        bytes: &wav,
+                        media_type: "audio/wav",
+                    },
+                    &TranscribePolicy::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "{label} should not be transcribed"
+            );
+            assert!(result.utterances.is_empty(), "{label}");
+            assert!(result.speech_disagreements.is_empty(), "{label}");
+            assert!(result.skipped_audio_ms >= 1_300, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn second_check_keeps_short_yes_and_no_replies() {
+        for text in ["yes", "no"] {
+            let pcm = noisy_phrase_pcm(400);
+            let wav = pcm16k_to_wav(&pcm).unwrap();
+            let (inner, calls) = stub(vec![text], Some("en"), Some(QWEN3_LANGUAGES));
+            let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+                .transcribe(
+                    AudioInput {
+                        bytes: &wav,
+                        media_type: "audio/wav",
+                    },
+                    &TranscribePolicy::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{text}");
+            assert_eq!(result.utterances.len(), 1, "{text}");
+            assert_eq!(result.utterances[0].text, text);
+        }
+    }
+
+    #[tokio::test]
+    async fn second_check_thresholds_are_configurable() {
+        let mut seed = 47;
+        let mut pcm = noise_pcm(800, -60.0, &mut seed);
+        pcm.extend(noise_pcm(400, -55.0, &mut seed));
+        pcm.extend(noise_pcm(800, -60.0, &mut seed));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let default = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(default.utterances.is_empty());
+
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let configured = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .with_second_check(LoudnessConfig {
+                raised_floor_db: -70.0,
+                ..Default::default()
+            })
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(configured.utterances.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn review_flag_wrapper_preserves_uncertain_speech_detection() {
+        let pcm = noisy_phrase_pcm(400);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let transcriber = ReviewFlagTranscriber::new(
+            Box::new(ChunkedTranscriber::new(Box::new(inner), 30_000)),
+            ConfidenceConfig::default(),
+        );
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        let utterance = &result.utterances[0];
+        assert!(utterance.flagged_for_review);
+        assert!(
+            utterance
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+        );
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_reports_skipped_silence_around_earshot_speech() {
+        let mut pcm = silence_pcm(1);
+        pcm.extend(speech_pcm(1));
+        pcm.extend(silence_pcm(1));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            result.skipped_audio_ms >= 1_500,
+            "{}",
+            result.skipped_audio_ms
+        );
+        assert!(result.speech_disagreements.is_empty());
+        assert_eq!(result.second_check_model_ms, None);
+    }
+
     #[test]
     fn clients_declare_supported_languages() {
         assert_eq!(
@@ -6253,6 +7082,9 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -6541,6 +7373,9 @@ mod tests {
             let language = self.languages.get(call).copied().flatten();
             let language = language.map(str::to_owned);
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: language.clone(),
                 languages: language.clone().into_iter().collect(),
@@ -6778,6 +7613,9 @@ mod tests {
     async fn old_asr_window_results_are_not_reused() {
         let stages = MemoryStageStore::default();
         let old = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             languages: vec!["en".into()],
@@ -6896,6 +7734,9 @@ mod tests {
             let language = self.languages.get(call).copied().flatten();
             let language = language.map(str::to_owned);
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: language.clone(),
                 languages: language.clone().into_iter().collect(),
@@ -7313,6 +8154,9 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ");
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 languages: vec!["en".into()],

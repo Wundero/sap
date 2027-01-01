@@ -2922,6 +2922,9 @@ mod tests {
 
     fn transcript(language: Option<&str>, utterances: Vec<(&str, u64, u64)>) -> Transcript {
         Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: language.map(str::to_owned),
             utterances: utterances
@@ -2967,6 +2970,9 @@ mod tests {
         assert_eq!(failure.stage, E2eStage::Timing);
 
         let words_past_end = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {

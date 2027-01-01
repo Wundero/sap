@@ -22,6 +22,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         .unwrap();
     let stores = std::collections::HashMap::new();
     let app = api::router(api::AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),

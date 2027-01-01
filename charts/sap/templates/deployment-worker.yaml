@@ -30,10 +30,9 @@ spec:
         {{- with .Values.worker.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      {{- if .Values.worker.podAnnotations }}
+      {{ $podAnnotations := mergeOverwrite (dict "prometheus.io/scrape" "true" "prometheus.io/path" "/metrics" "prometheus.io/port" (.Values.worker.healthPort | default 8081 | toString)) (deepCopy (.Values.worker.podAnnotations | default dict)) }}
       annotations:
-        {{- toYaml .Values.worker.podAnnotations | nindent 8 }}
-      {{- end }}
+        {{- toYaml $podAnnotations | nindent 8 }}
     spec:
       serviceAccountName: {{ include "sap.serviceAccountName" . }}
       terminationGracePeriodSeconds: {{ default .Values.shutdown.terminationGracePeriodSeconds .Values.worker.terminationGracePeriodSeconds }}
@@ -68,6 +67,10 @@ spec:
         - name: worker
           image: {{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag | default .Chart.AppVersion }}
           imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          ports:
+            - name: health
+              containerPort: {{ .Values.worker.healthPort | default 8081 }}
+              protocol: TCP
           env:
             {{- range $name := keys $env | sortAlpha }}
             - name: {{ $name }}

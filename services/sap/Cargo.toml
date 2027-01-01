@@ -6,6 +6,7 @@ edition = "2024"
 
 [features]
 acoustic-wake = ["sap-wake/sherpa"]
+gpu-transcribe = ["sap-gpu-worker/engine"]
 
 [[bin]]
 name = "sap"
@@ -36,6 +37,7 @@ sap-cluster = { path = "../../crates/sap-cluster" }
 sap-tinyasr = { path = "../../crates/sap-tinyasr" }
 sap-cpu = { path = "../../crates/sap-cpu" }
 sap-domain = { path = "../../crates/sap-domain" }
+sap-gpu-worker = { path = "../../crates/sap-gpu-worker" }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-store = { path = "../../crates/sap-store" }
 sap-telemetry = { path = "../../crates/sap-telemetry" }
@@ -60,6 +62,7 @@ utoipa = { version = "5", features = ["uuid", "chrono"] }
 
 [dev-dependencies]
 hyper = { version = "1", features = ["server", "http1"] }
+tower = { workspace = true, features = ["util"] }
 hyper-util = { version = "0.1", features = ["server", "service", "tokio"] }
 rustls = "0.23"
 tokio-rustls = "0.26"

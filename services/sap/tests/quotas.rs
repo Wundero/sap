@@ -136,6 +136,7 @@ async fn quotas_reserve_atomically_and_request_rate_limit_is_durable() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

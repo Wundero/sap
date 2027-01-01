@@ -1,0 +1,11 @@
+{{- if and .Values.gpuWorker.enabled .Values.gpuWorker.config.create .Values.gpuWorker.config.toml (not .Values.gpuWorker.config.existingConfigMap) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sap.gpuWorkerConfigMapName" . }}
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+data:
+  gpu-worker.toml: |
+    {{- .Values.gpuWorker.config.toml | nindent 4 }}
+{{- end }}

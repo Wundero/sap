@@ -38,13 +38,6 @@ versioned_files = ["services/onnx-parakeet/Cargo.toml", "Cargo.lock"]
 changelog = "services/onnx-parakeet/CHANGELOG.md"
 
 # Python model service containers
-[packages.vllm-qwen3-asr]
-versioned_files = [
-  "services/vllm-qwen3-asr/pyproject.toml",
-  { path = "services/vllm-qwen3-asr/uv.lock", regex = '\[\[package\]\]\nname = "vllm-qwen3-asr"\nversion = "(?<version>[^"]+)"' },
-]
-changelog = "services/vllm-qwen3-asr/CHANGELOG.md"
-
 [packages.vllm-qwen3-tts]
 versioned_files = [
   "services/vllm-qwen3-tts/pyproject.toml",

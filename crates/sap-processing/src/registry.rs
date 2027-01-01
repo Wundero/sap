@@ -60,6 +60,8 @@ pub enum BackendKind {
     Onnx,
     /// HTTP model service running beside SAP.
     Sidecar,
+    /// GPU speech model hosted by the crash-isolated `sap-gpu-worker` child.
+    TranscribeCpp,
     /// Vendor-provided runtime adapter.
     Vendor,
 }
@@ -72,6 +74,7 @@ impl BackendKind {
             Self::Native => "native",
             Self::Onnx => "onnx",
             Self::Sidecar => "sidecar",
+            Self::TranscribeCpp => "transcribe_cpp",
             Self::Vendor => "vendor",
         }
     }
@@ -213,6 +216,9 @@ pub struct ModelManifest {
     /// Optional architecture label used by model discovery and evaluation.
     #[serde(default)]
     pub architecture: Option<String>,
+    /// Optional quantization/precision label (for example `bf16`, `q4_k_m`).
+    #[serde(default)]
+    pub precision: Option<String>,
     /// Optional runtime host memory requirement in MiB for cluster placement.
     #[serde(default)]
     pub memory_mb: Option<u64>,
@@ -245,6 +251,9 @@ pub struct ModelBinding {
     /// Optional architecture label used by in-process backends.
     #[serde(default)]
     pub architecture: Option<String>,
+    /// Optional quantization/precision label.
+    #[serde(default)]
+    pub precision: Option<String>,
     /// Optional runtime host memory requirement in MiB for cluster placement.
     #[serde(default)]
     pub memory_mb: Option<u64>,
@@ -275,6 +284,7 @@ impl From<&ModelManifest> for ModelBinding {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
             architecture: manifest.architecture.clone(),
+            precision: manifest.precision.clone(),
             memory_mb: manifest.memory_mb,
             gpu_memory_mb: manifest.gpu_memory_mb,
             checksum: manifest.weights.sha256.clone(),
@@ -489,6 +499,35 @@ impl ModelManifest {
                 "model '{}' version '{}' must be a non-empty safe version string",
                 self.id, self.version
             )));
+        }
+        if let Some(precision) = &self.precision
+            && !is_safe_component(precision)
+        {
+            return Err(invalid(format!(
+                "model '{}' version '{}' precision must be a non-empty safe label",
+                self.id, self.version
+            )));
+        }
+        if self.backend == BackendKind::TranscribeCpp {
+            if self.precision.is_none() {
+                return Err(invalid(format!(
+                    "model '{}' version '{}' uses the transcribe_cpp backend and must declare precision (for example bf16 or q4_k_m)",
+                    self.id, self.version
+                )));
+            }
+            let filename = self.weights.filename();
+            if !filename.to_ascii_lowercase().ends_with(".gguf") {
+                return Err(invalid(format!(
+                    "model '{}' version '{}' uses the transcribe_cpp backend and requires a .gguf weight file, got '{filename}'",
+                    self.id, self.version
+                )));
+            }
+            if !matches!(self.gpu_memory_mb, Some(mb) if mb > 0) {
+                return Err(invalid(format!(
+                    "model '{}' version '{}' uses the transcribe_cpp backend and must declare gpu_memory_mb greater than zero",
+                    self.id, self.version
+                )));
+            }
         }
         if self.capabilities.stages.is_empty() {
             return Err(invalid(format!(
@@ -880,5 +919,61 @@ size_bytes = 12
         assert_eq!(refreshed.get("model").unwrap().version, "1.1.0");
         assert_eq!(registry.get("model").unwrap().version, "1.0.0");
         let _ = std::fs::remove_dir_all(directory);
+    }
+    #[test]
+    fn transcribe_cpp_manifest_requires_precision_gguf_and_gpu_memory() {
+        let valid = r#"
+schema = 1
+id = "qwen3-asr"
+version = "1.7.0"
+name = "Qwen3-ASR 1.7B"
+architecture = "qwen3_asr"
+precision = "q4_k_m"
+gpu_memory_mb = 8192
+backend = "transcribe_cpp"
+
+[capabilities]
+stages = ["asr"]
+languages = ["en"]
+word_timestamps = false
+
+[license]
+spdx = "Apache-2.0"
+commercial_use = "allowed"
+
+[compliance]
+level = "local"
+zero_retention = true
+foreign_residency = false
+
+[weights]
+uri = "s3://sap-models/qwen3-asr/1.7.0/model.gguf"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+size_bytes = 1024
+"#;
+        let manifest = ModelManifest::parse(valid).unwrap();
+        let binding = manifest.binding();
+        assert_eq!(binding.backend, BackendKind::TranscribeCpp);
+        assert_eq!(binding.precision.as_deref(), Some("q4_k_m"));
+
+        let missing_precision = valid.replace("precision = \"q4_k_m\"\n", "");
+        let error = ModelManifest::parse(&missing_precision)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("must declare precision"), "{error}");
+
+        let non_gguf = valid.replace("model.gguf", "model.bin");
+        let error = ModelManifest::parse(&non_gguf).unwrap_err().to_string();
+        assert!(error.contains(".gguf"), "{error}");
+
+        let missing_memory = valid.replace("gpu_memory_mb = 8192\n", "");
+        let error = ModelManifest::parse(&missing_memory)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("gpu_memory_mb"), "{error}");
+
+        let legacy = manifest_toml("legacy", "1.0.0", &"c".repeat(64));
+        let legacy = ModelManifest::parse(&legacy).unwrap();
+        assert!(legacy.precision.is_none());
     }
 }

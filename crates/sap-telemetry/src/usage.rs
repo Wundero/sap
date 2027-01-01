@@ -413,6 +413,7 @@ pub struct UsageTicket {
     weight: f64,
     queue_seconds: f64,
     thread_cpu_start: Option<f64>,
+    cpu_seconds: f64,
     started: Instant,
     max_batch_size: u32,
     max_total_weight: f64,
@@ -433,6 +434,7 @@ struct ActiveRequest {
 #[derive(Debug, Default)]
 struct TrackerState {
     last_tick: Option<Instant>,
+    last_process_cpu: Option<f64>,
     next_id: u64,
     active: HashMap<u64, ActiveRequest>,
     idle_seconds: f64,
@@ -539,6 +541,7 @@ impl UsageTracker {
             weight,
             queue_seconds: finite_non_negative(queue_seconds),
             thread_cpu_start: thread_cpu_seconds(),
+            cpu_seconds: 0.0,
             started: now,
             max_batch_size: batch_size,
             max_total_weight: total_weight,
@@ -568,6 +571,12 @@ impl UsageTracker {
         }
         let elapsed = now.duration_since(last).as_secs_f64();
         state.last_tick = Some(now);
+        let process_cpu = process_cpu_seconds();
+        let process_cpu_delta = state
+            .last_process_cpu
+            .zip(process_cpu)
+            .map(|(previous, current)| (current - previous).max(0.0));
+        state.last_process_cpu = process_cpu;
         if state.active.is_empty() {
             state.idle_seconds += elapsed;
             state.idle_model_ram_gb_seconds += elapsed * self.model_ram_gb;
@@ -603,6 +612,9 @@ impl UsageTracker {
             if let Some(ticket) = state.tickets.get_mut(&id) {
                 let weight = state.active.get(&id).map_or(1.0, |active| active.weight);
                 let share = weight / total_weight;
+                if let Some(cpu_delta) = process_cpu_delta {
+                    ticket.cpu_seconds += cpu_delta * share;
+                }
                 ticket.gpu_seconds += gpu_per_weight * weight;
                 ticket.gpu_memory_gb_seconds += gpu_mem_per_weight * weight;
                 ticket.ram_gb_seconds += ram_per_weight * weight;
@@ -669,22 +681,21 @@ impl UsageTracker {
         let cpu_delta = thread_cpu_seconds()
             .zip(ticket.thread_cpu_start)
             .map(|(end, start)| (end - start).max(0.0));
-        let cpu_seconds = match cpu_delta {
-            Some(value) => value,
-            None => ticket.active_seconds.max(0.0),
+        let cpu_seconds = if ticket.cpu_seconds > 0.0 {
+            ticket.cpu_seconds
+        } else {
+            match cpu_delta {
+                Some(value) if value > 0.0 => value,
+                _ => ticket.active_seconds.max(0.0),
+            }
         };
         if !self.uses_gpu {
             ticket.machine_seconds = cpu_seconds / cpu_count().max(1) as f64;
         }
         let rss_gb = process_rss_gb();
         let extra_ram_gb = (rss_gb - self.model_ram_gb).max(0.0);
-        let denominator = if ticket.active_seconds > 0.0 {
-            ticket.share_weighted_seconds / ticket.active_seconds
-        } else {
-            1.0
-        };
-        let extra_ram_share = if denominator > 0.0 {
-            extra_ram_gb * (ticket.active_seconds / denominator.max(f64::EPSILON))
+        let extra_ram_share = if ticket.active_seconds > 0.0 {
+            extra_ram_gb * ticket.share_weighted_seconds
         } else {
             extra_ram_gb * elapsed
         };
@@ -728,7 +739,7 @@ impl UsageTracker {
         };
         report.mark_measured("gpu_seconds");
         report.mark_measured("gpu_memory_gb_seconds");
-        if cpu_delta.is_some() {
+        if ticket.cpu_seconds > 0.0 || cpu_delta.is_some() {
             report.mark_measured("cpu_seconds");
         } else {
             report.mark_estimated("cpu_seconds");
@@ -738,7 +749,7 @@ impl UsageTracker {
         } else {
             report.mark_estimated("ram_gb_seconds");
         }
-        if self.uses_gpu || cpu_delta.is_some() {
+        if self.uses_gpu || ticket.cpu_seconds > 0.0 || cpu_delta.is_some() {
             report.mark_measured("machine_seconds");
         } else {
             report.mark_estimated("machine_seconds");

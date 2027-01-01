@@ -332,13 +332,13 @@ pub struct RenderedEmail {
 fn link_path(kind: EmailMessageKind) -> &'static str {
     match kind {
         EmailMessageKind::VerifyEmail => "/verify-email",
-        EmailMessageKind::TenantInvite => "/invite",
-        EmailMessageKind::SignupApproved | EmailMessageKind::SignupRejected => "/login",
+        EmailMessageKind::TenantInvite => "/sign-up",
+        EmailMessageKind::SignupApproved | EmailMessageKind::SignupRejected => "/sign-in",
         EmailMessageKind::TeamInvite => "/team/invites",
-        EmailMessageKind::BudgetAlert | EmailMessageKind::SpendLimitReached => "/billing",
+        EmailMessageKind::BudgetAlert | EmailMessageKind::SpendLimitReached => "/",
         EmailMessageKind::TenantSuspended | EmailMessageKind::TenantDeleting => "/",
-        EmailMessageKind::CredentialCreated | EmailMessageKind::CredentialExpiring => "/security",
-        EmailMessageKind::AdminSignupWaiting => "/signups",
+        EmailMessageKind::CredentialCreated | EmailMessageKind::CredentialExpiring => "/",
+        EmailMessageKind::AdminSignupWaiting => "/tenants",
         EmailMessageKind::AdminEmailFailing => "/email",
     }
 }
@@ -705,11 +705,11 @@ mod tests {
         );
         assert_eq!(
             action_link(&config, EmailMessageKind::TenantInvite, None).unwrap(),
-            "https://panel.example.test/invite"
+            "https://panel.example.test/sign-up"
         );
         assert_eq!(
             action_link(&config, EmailMessageKind::AdminSignupWaiting, None).unwrap(),
-            "https://admin.example.test/signups"
+            "https://admin.example.test/tenants"
         );
         assert_eq!(
             unsubscribe_link(&config, EmailMessageKind::BudgetAlert, "unsubscribe-token").unwrap(),

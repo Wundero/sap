@@ -1382,7 +1382,7 @@ export interface components {
          * @description The processing stage a model contributed to.
          * @enum {string}
          */
-        ModelPurpose: "asr" | "diarization" | "embedding";
+        ModelPurpose: "asr" | "diarization" | "embedding" | "alignment";
         /**
          * @description Outcome of one model for a transcript.
          * @enum {string}
@@ -1414,6 +1414,8 @@ export interface components {
             draft_hints?: boolean;
             /** @default false */
             filter_filler_words?: boolean;
+            /** @description Run optional forced word alignment for estimated word timings; default true. */
+            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1444,6 +1446,8 @@ export interface components {
             draft_hints?: boolean;
             /** @default false */
             filter_filler_words?: boolean;
+            /** @description Run optional forced word alignment for estimated word timings; default true. */
+            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1734,6 +1738,8 @@ export interface components {
             draft_hints?: boolean;
             /** @default false */
             filter_filler_words?: boolean;
+            /** @description Run optional forced word alignment for estimated word timings; default true. */
+            align_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;

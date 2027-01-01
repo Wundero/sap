@@ -139,6 +139,19 @@ pub(crate) fn records_for_bindings(
             job_id,
         ));
     }
+    for alignment in &bindings.alignment {
+        records.push(record_for_binding(
+            &alignment.model,
+            "alignment",
+            None,
+            None,
+            requirements,
+            policy,
+            subject_ref,
+            session_id,
+            job_id,
+        ));
+    }
     if let Some(diarization) = &bindings.diarization {
         if let Some(model) = &diarization.model {
             records.push(record_for_binding(
@@ -846,6 +859,24 @@ shadow = [{ model = "shadow-asr", weight = 0.5, url = "http://127.0.0.1:10" }]
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    struct AnyStageFactory;
+
+    #[async_trait::async_trait]
+    impl sap_processing::BackendFactory for AnyStageFactory {
+        fn kind(&self) -> sap_processing::BackendKind {
+            sap_processing::BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &sap_processing::ModelBinding,
+            _stage: sap_processing::StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), sap_processing::ModelError> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn tinyasr_native_manifest_has_local_compliance_and_audit_entry() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -877,6 +908,71 @@ shadow = [{ model = "shadow-asr", weight = 0.5, url = "http://127.0.0.1:10" }]
         assert_eq!(records[0].compliance_level, "local");
         assert_eq!(records[0].parameters["language"], "uz-Cyrl");
         assert_eq!(records[0].parameters["window_ms"], 30_000);
+    }
+
+    #[test]
+    fn alignment_models_are_included_in_audit_records_with_checksum() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-audit-align-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let asr_path = directory.join("asr.toml");
+        let aligner_path = directory.join("aligner.toml");
+        let aligner_es_path = directory.join("aligner-es.toml");
+        std::fs::write(&asr_path, manifest_toml("asr", "\"asr\"", "private")).unwrap();
+        std::fs::write(
+            &aligner_path,
+            manifest_toml("aligner-en", "\"alignment\"", "private")
+                .replace("backend = \"sidecar\"", "backend = \"native\""),
+        )
+        .unwrap();
+        std::fs::write(
+            &aligner_es_path,
+            manifest_toml("aligner-es", "\"alignment\"", "private")
+                .replace("backend = \"sidecar\"", "backend = \"native\""),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load_paths(
+            &[asr_path, aligner_path, aligner_es_path],
+            CompliancePolicy::default(),
+        )
+        .unwrap();
+        let mut backends = BackendRegistry::with_sidecar();
+        backends.register(std::sync::Arc::new(AnyStageFactory));
+        let spec: PipelineSpec = toml::from_str(
+            r#"
+asr = [{ model = "asr", weight = 1.0, url = "http://127.0.0.1:9" }]
+
+[[alignment]]
+model = "aligner-en"
+
+[[alignment]]
+model = "aligner-es"
+"#,
+        )
+        .unwrap();
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Private);
+        let records = records_for_bindings(
+            &pipeline,
+            Some(30_000),
+            &requirements,
+            &json!({"align_words": true}),
+            &None,
+            None,
+            None,
+        );
+        let purposes: Vec<_> = records
+            .iter()
+            .map(|record| record.purpose.as_str())
+            .collect();
+        assert_eq!(purposes, vec!["asr", "alignment", "alignment"]);
+        assert_eq!(records[1].model_id, "aligner-en");
+        assert_eq!(records[2].model_id, "aligner-es");
+        assert_eq!(
+            records[1].model_checksum,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

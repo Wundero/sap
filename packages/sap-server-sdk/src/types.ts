@@ -206,7 +206,7 @@ export interface CreatedConversation {
   grant?: CreatedRecordingGrant;
 }
 
-export type ModelPurpose = "asr" | "diarization" | "embedding";
+export type ModelPurpose = "asr" | "diarization" | "embedding" | "alignment";
 export type ModelStatus = "succeeded" | "failed" | "skipped";
 
 export interface ModelProvenance {

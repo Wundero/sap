@@ -65,6 +65,13 @@ test("generated API types match the server SDK copy", () => {
   const clientTypes = readFileSync(`${sdkRoot}/src/api-types.ts`, "utf8");
   expect(clientTypes).toBe(serverTypes);
 });
+test("alignment schema fields are generated", () => {
+  expect(generatedZod.ModelPurposeSchema.safeParse("alignment").success).toBe(true);
+  expect(
+    generatedZod.TranscribePolicySchema.safeParse({ align_words: false }).success,
+  ).toBe(true);
+});
+
 test("TranscriptSchema parses legacy and language-tagged transcripts", () => {
   const base = {
     status: "final",

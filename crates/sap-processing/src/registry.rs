@@ -25,6 +25,8 @@ pub enum StageKind {
     SpeakerEmbedding,
     /// Diarization clustering.
     Clustering,
+    /// Forced word alignment.
+    Alignment,
 }
 
 impl StageKind {
@@ -37,6 +39,7 @@ impl StageKind {
             Self::Segmentation => "segmentation",
             Self::SpeakerEmbedding => "speaker_embedding",
             Self::Clustering => "clustering",
+            Self::Alignment => "alignment",
         }
     }
 }
@@ -825,6 +828,14 @@ size_bytes = 12
                 "expected invalid weight URI for {bad_key:?}"
             );
         }
+    }
+
+    #[test]
+    fn alignment_stage_manifest_parses() {
+        let source = manifest_toml("aligner", "1.0.0", &"a".repeat(64))
+            .replace("stages = [\"asr\"]", "stages = [\"alignment\"]");
+        let manifest = ModelManifest::parse(&source).unwrap();
+        assert!(manifest.capabilities.stages.contains(&StageKind::Alignment));
     }
 
     #[test]

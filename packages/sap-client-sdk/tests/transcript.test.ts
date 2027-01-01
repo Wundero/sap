@@ -4,6 +4,7 @@ import type { RecordingsClient } from "../src/recordings";
 import {
   applyCorrection,
   type CorrectionEvent,
+  type ModelProvenance,
   type Transcript,
 } from "../src/transcript";
 
@@ -352,5 +353,16 @@ test("language metadata is preserved through rolling corrections", () => {
   expect(updated.utterances[0]?.language).toBe("en");
   expect(updated.utterances[0]?.language_confidence).toBe(0.9);
   expect(updated.utterances[0]?.language_source).toBe("detected");
+});
+test("alignment provenance is part of transcript types", () => {
+  const provenance: ModelProvenance = {
+    model: "aligner",
+    version: "1",
+    purpose: "alignment",
+    status: "failed",
+    error: "forced alignment failed for 1 utterances",
+    manifest_id: "aligner-manifest",
+  };
+  expect(provenance.purpose).toBe("alignment");
 });
 

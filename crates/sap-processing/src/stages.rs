@@ -12,8 +12,9 @@ use sap_domain::{ModelProvenance, ModelPurpose, ModelStatus};
 use crate::provenance::ModelInfo;
 use crate::registry::{BackendKind, ModelBinding, ModelError, SidecarProtocol, StageKind};
 use crate::{
-    AudioInput, DiarizationTurn, Diarizer, HttpDiarizer, PrimaryHttpTranscriber,
-    SecondaryHttpTranscriber, StreamingSession, TranscribeError, TranscribePolicy, Transcriber,
+    AlignedTiming, Aligner, AudioInput, DiarizationTurn, Diarizer, HttpDiarizer,
+    PrimaryHttpTranscriber, SecondaryHttpTranscriber, StreamingSession, TranscribeError,
+    TranscribePolicy, Transcriber,
 };
 
 /// Metadata identifying the immutable model behind a stage.
@@ -31,6 +32,11 @@ impl<T: Transcriber + StageIdentity + ?Sized> AsrStage for T {}
 pub trait DiarizationStage: Diarizer + StageIdentity {}
 
 impl<T: Diarizer + StageIdentity + ?Sized> DiarizationStage for T {}
+
+/// Contract for a forced word alignment stage.
+pub trait AlignerStage: Aligner + StageIdentity {}
+
+impl<T: Aligner + StageIdentity + ?Sized> AlignerStage for T {}
 
 /// One contiguous speech region produced by a segmentation sub-stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +179,56 @@ impl Transcriber for BoundAsr {
         language: Option<&str>,
     ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
         self.inner.open_stream(language).await
+    }
+}
+
+/// Wraps an aligner with its immutable model binding.
+pub struct BoundAligner {
+    binding: ModelBinding,
+    inner: Box<dyn Aligner>,
+}
+
+impl BoundAligner {
+    /// Binds an aligner implementation to a model manifest identity.
+    #[must_use]
+    pub fn new(binding: ModelBinding, inner: Box<dyn Aligner>) -> Self {
+        Self { binding, inner }
+    }
+}
+
+impl StageIdentity for BoundAligner {
+    fn model_binding(&self) -> &ModelBinding {
+        &self.binding
+    }
+}
+
+#[async_trait]
+impl Aligner for BoundAligner {
+    async fn align(
+        &self,
+        audio: AudioInput<'_>,
+        language: &str,
+        text: &str,
+    ) -> Result<Vec<AlignedTiming>, TranscribeError> {
+        self.inner.align(audio, language, text).await
+    }
+
+    fn model(&self) -> ModelInfo {
+        ModelInfo::new(self.binding.id.clone(), self.binding.version.clone())
+    }
+
+    fn supported_languages(&self) -> &'static [&'static str] {
+        self.inner.supported_languages()
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "bound_aligner",
+            "model": self.binding.id,
+            "version": self.binding.version,
+            "backend": self.binding.backend.as_str(),
+            "checksum": self.binding.checksum,
+        })
     }
 }
 
@@ -534,6 +590,16 @@ pub trait BackendFactory: Send + Sync {
     ) -> Result<Box<dyn ClusteringStage>, ModelError> {
         let _ = options;
         Err(unsupported(self.kind(), StageKind::Clustering, &binding))
+    }
+
+    /// Builds a forced word alignment stage.
+    async fn build_aligner(
+        &self,
+        binding: ModelBinding,
+        options: &BackendOptions,
+    ) -> Result<Box<dyn AlignerStage>, ModelError> {
+        let _ = options;
+        Err(unsupported(self.kind(), StageKind::Alignment, &binding))
     }
 }
 

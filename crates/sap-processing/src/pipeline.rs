@@ -12,8 +12,9 @@ use crate::registry::{ModelBinding, ModelError, ModelRegistry, StageKind};
 use crate::stages::{BackendOptions, BackendRegistry, DiarizationPipeline};
 use crate::weights::ModelCache;
 use crate::{
-    AudioInput, ChunkedTranscriber, ConfidenceConfig, Diarizer, MultiModelTranscriber,
-    ProcessingPipeline, TranscribeError, TranscribePolicy, Transcriber,
+    AlignedTranscriber, Aligner, AlignerRouter, AudioInput, ChunkedTranscriber, ConfidenceConfig,
+    Diarizer, MultiModelTranscriber, ProcessingPipeline, TranscribeError, TranscribePolicy,
+    Transcriber,
 };
 
 /// Raw pipeline configuration parsed from TOML.
@@ -29,6 +30,9 @@ pub struct PipelineSpec {
     /// Optional shadow evaluation ASR models recorded and filtered for compliance.
     #[serde(default, alias = "shadow_models")]
     pub shadow: Vec<AsrSlotSpec>,
+    /// Optional forced word alignment stages ordered by language routing priority.
+    #[serde(default)]
+    pub alignment: Vec<SubstageSpec>,
 }
 
 /// One ASR model entry in pipeline configuration.
@@ -128,6 +132,8 @@ pub struct ValidatedPipeline {
     pub diarization: Option<ValidatedDiarization>,
     /// Validated shadow evaluation models.
     pub shadow: Vec<ValidatedAsrSlot>,
+    /// Validated forced word alignment stages ordered by language routing priority.
+    pub alignment: Vec<ValidatedSubstage>,
 }
 
 impl PipelineSpec {
@@ -219,10 +225,20 @@ impl ValidatedPipeline {
                 share,
             });
         }
+        let mut alignment = Vec::with_capacity(spec.alignment.len());
+        for slot in &spec.alignment {
+            let binding = resolve(registry, &slot.model, StageKind::Alignment)?;
+            backends.validate_stage(&binding, StageKind::Alignment, slot.url.as_deref())?;
+            alignment.push(ValidatedSubstage {
+                model: binding,
+                url: slot.url.clone(),
+            });
+        }
         Ok(Self {
             asr,
             diarization,
             shadow,
+            alignment,
         })
     }
 
@@ -262,10 +278,17 @@ impl ValidatedPipeline {
             .filter(|slot| requirements.permits(&slot.model.compliance).is_ok())
             .cloned()
             .collect();
+        let alignment = self
+            .alignment
+            .iter()
+            .filter(|alignment| requirements.permits(&alignment.model.compliance).is_ok())
+            .cloned()
+            .collect();
         Ok(Self {
             asr,
             diarization,
             shadow,
+            alignment,
         })
     }
 
@@ -306,6 +329,7 @@ impl ValidatedPipeline {
             }
         }
         bindings.extend(self.shadow.iter().map(|slot| &slot.model));
+        bindings.extend(self.alignment.iter().map(|alignment| &alignment.model));
         bindings
     }
 
@@ -348,6 +372,23 @@ impl ValidatedPipeline {
         confidence: &ConfidenceConfig,
     ) -> Result<BuiltPipeline, ModelError> {
         confidence.validate().map_err(ModelError::InvalidPipeline)?;
+        let mut aligners: Vec<Arc<dyn Aligner>> = Vec::with_capacity(self.alignment.len());
+        for slot in &self.alignment {
+            let factory = bindings_factory(backends, &slot.model, StageKind::Alignment)?;
+            let options = BackendOptions {
+                internal_token: internal_token.map(str::to_owned),
+                base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
+            };
+            let stage = factory.build_aligner(slot.model.clone(), &options).await?;
+            let stage: Box<dyn Aligner> = stage;
+            aligners.push(Arc::from(stage));
+        }
+        let aligner_router: Option<Arc<AlignerRouter>> = if aligners.is_empty() {
+            None
+        } else {
+            Some(Arc::new(AlignerRouter::new(aligners)))
+        };
         let mut asr_models = Vec::with_capacity(self.asr.len());
         for slot in &self.asr {
             let factory = bindings_factory(backends, &slot.model, StageKind::Asr)?;
@@ -358,6 +399,10 @@ impl ValidatedPipeline {
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
             let stage: Box<dyn Transcriber> = stage;
+            let stage: Box<dyn Transcriber> = match &aligner_router {
+                Some(router) => Box::new(AlignedTranscriber::with_router(stage, router.clone())),
+                None => stage,
+            };
             let transcriber: Arc<dyn Transcriber> = Arc::from(stage);
             asr_models.push((transcriber, slot.weight));
         }
@@ -856,6 +901,7 @@ sha256 = "{checksum}"
             ),
             ("native-asr", "native", None, &["asr"]),
             ("seg", "native", None, &["segmentation"]),
+            ("aligner", "sidecar", Some("onnx_asr"), &["alignment"]),
         ]);
         let backends = BackendRegistry::with_sidecar();
 
@@ -903,6 +949,14 @@ sha256 = "{checksum}"
                 "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\n[diarization]\nmodel = \"diar\"\nurl = \"http://diar\"\nsegmentation = { model = \"seg\" }",
                 "cannot set both",
             ),
+            (
+                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\n[[alignment]]\nmodel = \"aligner\"",
+                "require a service url",
+            ),
+            (
+                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\n[[alignment]]\nmodel = \"aligner\"\nurl = \"http://aligner\"",
+                "supports only",
+            ),
         ];
         for (source, expected) in cases {
             let error =
@@ -926,6 +980,48 @@ sha256 = "{checksum}"
                 "[compliance]\nlevel = \"{level}\"\nzero_retention = {zero_retention}\nforeign_residency = {foreign_residency}\n\n[weights]"
             ),
         )
+    }
+
+    #[test]
+    fn compliance_filtering_drops_unpermitted_optional_alignment() {
+        let manifests = vec![
+            ModelManifest::parse(&manifest_with_compliance("clean", "private", true, false))
+                .unwrap(),
+            ModelManifest::parse(
+                &manifest_with_compliance("open-aligner", "open", false, true)
+                    .replace("stages = [\"asr\"]", "stages = [\"alignment\"]")
+                    .replace("backend = \"sidecar\"", "backend = \"native\""),
+            )
+            .unwrap(),
+        ];
+        let registry =
+            ModelRegistry::from_manifests(manifests, CompliancePolicy::default()).unwrap();
+        let mut backends = BackendRegistry::with_sidecar();
+        backends.register(Arc::new(AlignmentFactory {
+            bindings: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }));
+        let pipeline = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"clean\", url = \"http://clean\" }]\n[[alignment]]\nmodel = \"open-aligner\"",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+        assert_eq!(pipeline.alignment.len(), 1);
+        assert!(
+            pipeline
+                .model_bindings()
+                .iter()
+                .any(|binding| binding.id == "open-aligner")
+        );
+        let private = pipeline
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
+            .unwrap();
+        assert!(private.alignment.is_empty());
+        assert_eq!(private.asr.len(), 1);
+        let open = pipeline
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Open))
+            .unwrap();
+        assert_eq!(open.alignment.len(), 1);
     }
 
     #[test]
@@ -1562,6 +1658,200 @@ asr = [
         let mut called = calls.lock().unwrap().clone();
         called.sort();
         assert_eq!(called, vec!["first".to_owned(), "second".to_owned()]);
+    }
+
+    struct AlignmentAsr;
+
+    #[async_trait]
+    impl Transcriber for AlignmentAsr {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![sap_domain::Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: 1_000,
+                        text: "hello".into(),
+                        confidence: Some(0.9),
+                        estimated: true,
+                    }],
+                    agreement_score: None,
+                    confidence_score: None,
+                    flagged_for_review: false,
+                    flag_reasons: Vec::new(),
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    echo: None,
+                    language: Some("en".into()),
+                    language_confidence: Some(1.0),
+                    language_source: Some(sap_domain::LanguageSource::Detected),
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: vec!["en".into()],
+            })
+        }
+    }
+
+    struct FakeAligner(ModelBinding);
+
+    impl StageIdentity for FakeAligner {
+        fn model_binding(&self) -> &ModelBinding {
+            &self.0
+        }
+    }
+
+    #[async_trait]
+    impl crate::Aligner for FakeAligner {
+        async fn align(
+            &self,
+            _audio: AudioInput<'_>,
+            _language: &str,
+            text: &str,
+        ) -> Result<Vec<crate::AlignedTiming>, TranscribeError> {
+            Ok(vec![crate::AlignedTiming {
+                text: text.to_owned(),
+                start_ms: 120,
+                end_ms: 460,
+            }])
+        }
+
+        fn model(&self) -> crate::ModelInfo {
+            crate::ModelInfo::new(self.0.id.clone(), self.0.version.clone())
+        }
+
+        fn supported_languages(&self) -> &'static [&'static str] {
+            if self.0.id.ends_with("-es") {
+                &["es"]
+            } else {
+                &["en"]
+            }
+        }
+    }
+
+    struct AlignmentFactory {
+        bindings: Arc<std::sync::Mutex<Vec<ModelBinding>>>,
+    }
+
+    #[async_trait]
+    impl BackendFactory for AlignmentFactory {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &ModelBinding,
+            _stage: StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn build_asr(
+            &self,
+            binding: ModelBinding,
+            _options: &BackendOptions,
+        ) -> Result<Box<dyn AsrStage>, ModelError> {
+            self.bindings.lock().unwrap().push(binding.clone());
+            Ok(Box::new(crate::BoundAsr::new(
+                binding,
+                Box::new(AlignmentAsr),
+            )))
+        }
+
+        async fn build_aligner(
+            &self,
+            binding: ModelBinding,
+            _options: &BackendOptions,
+        ) -> Result<Box<dyn crate::AlignerStage>, ModelError> {
+            self.bindings.lock().unwrap().push(binding.clone());
+            Ok(Box::new(FakeAligner(binding)))
+        }
+    }
+
+    #[tokio::test]
+    async fn alignment_stage_builds_and_times_estimated_asr_words() {
+        let registry = registry(&[
+            ("native-asr", "native", None, &["asr"]),
+            ("native-aligner-en", "native", None, &["alignment"]),
+            ("native-aligner-es", "native", None, &["alignment"]),
+        ]);
+        let bindings = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut backends = BackendRegistry::new();
+        backends.register(Arc::new(AlignmentFactory {
+            bindings: bindings.clone(),
+        }));
+        let source = r#"
+asr = [{ model = "native-asr" }]
+
+[[alignment]]
+model = "native-aligner-en"
+
+[[alignment]]
+model = "native-aligner-es"
+"#;
+        let validated = ValidatedPipeline::from_toml(source, &registry, &backends).unwrap();
+        assert_eq!(validated.alignment.len(), 2);
+        assert!(
+            validated
+                .model_bindings()
+                .iter()
+                .any(|binding| binding.id == "native-aligner-en")
+        );
+        assert!(
+            validated
+                .model_bindings()
+                .iter()
+                .any(|binding| binding.id == "native-aligner-es")
+        );
+        let built = validated.build(&backends, None, 30_000).await.unwrap();
+        let aligner_builds = bindings
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|binding| binding.id.starts_with("native-aligner"))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(aligner_builds.len(), 2);
+        let samples: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        let wav = crate::pcm16k_to_wav(&samples).unwrap();
+        let transcript = built
+            .transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        let word = &transcript.utterances[0].words[0];
+        assert_eq!((word.start_ms, word.end_ms), (120, 460));
+        assert!(!word.estimated);
+        assert!(
+            transcript
+                .model_provenance
+                .iter()
+                .any(|entry| entry.purpose == sap_domain::ModelPurpose::Alignment
+                    && entry.model == "native-aligner-en")
+        );
     }
 
     #[test]

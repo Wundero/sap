@@ -29,6 +29,9 @@ type _CreateJobBody = Assert<Equal<RequestBodyFor<"createJob">, components["sche
 type _TranscribePolicyDraftHintsOptional = Assert<
   Equal<components["schemas"]["TranscribePolicy"]["draft_hints"], boolean | undefined>
 >;
+type _TranscribePolicyAlignWordsOptional = Assert<
+  Equal<components["schemas"]["TranscribePolicy"]["align_words"], boolean | undefined>
+>;
 type _CreateJobResponse = Assert<
   Equal<OperationResponse<"createJob">, components["schemas"]["CreatedJob"]>
 >;
@@ -345,10 +348,14 @@ describe("generated Zod contracts", () => {
         ],
         mode: "legal",
         filter_filler_words: true,
+        align_words: false,
       }).success,
     ).toBe(true);
     expect(
       generatedZod.TranscribePolicySchema.safeParse({ filter_filler_words: "yes" }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ align_words: "yes" }).success,
     ).toBe(false);
     expect(
       generatedZod.TranscribePolicySchema.safeParse({ prompt: "x".repeat(513) }).success,
@@ -494,6 +501,21 @@ describe("generated Zod contracts", () => {
       ],
     });
     expect(parsed.success).toBe(true);
+    const withAlignment = generatedZod.TranscriptSchema.safeParse({
+      ...base,
+      model_provenance: [
+        {
+          model: "aligner",
+          version: "1",
+          purpose: "alignment",
+          status: "failed",
+          error: "forced alignment failed for 1 utterances",
+          manifest_id: "aligner-manifest",
+        },
+      ],
+    });
+    expect(withAlignment.success).toBe(true);
+    expect(generatedZod.ModelPurposeSchema.safeParse("alignment").success).toBe(true);
   });
 
   test("transcript schema accepts legacy transcripts without language metadata", () => {

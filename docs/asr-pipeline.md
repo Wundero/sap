@@ -173,6 +173,34 @@ instead of defaulting it to `1.0`. Confidence breaks equal-weight voting ties wh
 model weights remain the primary ranking signal because confidence calibration differs
 between model families.
 
+## Forced word alignment foundation
+
+The processing crate defines the model-agnostic alignment contract (`Aligner`), a
+language-routing/concurrency-limited `AlignerRouter`, and `AlignedTranscriber`, which wraps
+ASR slots inside `ChunkedTranscriber` before voting and chunk joining. The wrapper only
+calls an aligner when an utterance has `estimated: true` words in a language some configured
+aligner declares; timed models make no alignment requests. Aligned units are matched to
+existing word IDs by normalized text (character-level units combine into a word span),
+clamped inside the utterance, and made monotonic; post-processing applies the same
+normalization after find/replace and filler removal.
+
+`[[pipeline.alignment]]` accepts one or more model manifests with the `alignment` stage and
+routes each utterance to the first slot whose manifest/factory declares the language, so
+per-language or multi-model adapters can be added without redesign. Alignment manifest
+slots participate in checksum verification, compliance filtering (an unpermitted slot is
+dropped and estimated times remain), and model audit records with purpose `alignment`.
+No concrete aligner adapter ships on this branch: Qwen/Cohere aligner support is blocked
+until #141/#146 add alignment-capable shared worker support, so Qwen segments continue to
+carry `estimated: true` today.
+
+`align_words: false` in a job, session, or recording policy disables alignment for that
+caller. Failures or timing/text mismatches keep the original estimated times, add a
+generic sanitized transcript warning (distinguishing partial from total failure), and
+record failed alignment provenance without echoing internal errors or caller text.
+Aligners run under a shared semaphore so future external adapters cannot execute
+unbounded concurrent inference. Storage-source transcription is disabled while an aligner
+is configured because alignment needs local audio bytes.
+
 ## Agreement scores and review flags
 
 Each utterance carries `agreement_score`, `confidence_score`, `flagged_for_review`,
@@ -253,6 +281,7 @@ domain and language. See [eval/README.md](../eval/README.md) for the manifest an
 
 - ROVER aligns space-delimited text by word and no-space scripts by character; it does not
   do phoneme or lattice voting or use a language model tokenizer.
-- Primary-only words and transcripts still carry estimated timings; there is no forced
-  aligner to refine them against the audio.
+- Primary-only words and transcripts still carry estimated timings; concrete forced
+  aligner adapters are not implemented on this branch (blocked on #141/#146 shared worker
+  alignment support). No timing-accuracy, latency, or GPU-memory measurements exist here.
 - Model failures are best-effort; there is no per-model circuit breaker yet.

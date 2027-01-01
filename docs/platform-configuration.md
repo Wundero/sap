@@ -219,6 +219,10 @@ audio_snippet_column = "audio"
   ROVER only merges hypotheses in the consensus detected language and skips or ignores
   models whose declared supported languages exclude it (Qwen3-ASR: 30 languages,
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
+  `policy.align_words = false` disables optional forced word alignment per request; there
+  is no legacy aligner URL switch. Manifest-based deployments configure
+  `[[pipeline.alignment]]` (see [model-registry.md](model-registry.md)); concrete aligner
+  adapters remain blocked on #141/#146.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds the maximum transcription segment (default 30000 ms); without a caller language, speech detection chunks are 3–10 seconds and same-language transcript results are merged up to this bound. Model weights tune ROVER.
 - `SAP_QA_FLAG_THRESHOLD` or `worker.qa_flag_threshold` sets the default review threshold

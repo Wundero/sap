@@ -1,5 +1,6 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+pub mod aligner;
 mod correction;
 pub mod diarization;
 pub mod echo;
@@ -16,6 +17,10 @@ pub mod rewrite;
 mod rover;
 pub mod text;
 
+pub use aligner::{
+    AlignedTiming, AlignedTranscriber, Aligner, AlignerRouter, apply_alignment,
+    normalize_word_times,
+};
 pub use correction::diff_fast_vs_accurate;
 pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
@@ -65,9 +70,10 @@ pub use registry::{
     WeightArtifact,
 };
 pub use stages::{
-    AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAsr, BoundDiarizer,
-    ClusteringStage, DiarizationPipeline, DiarizationStage, FaultIsolatedTranscriber,
-    SegmentationStage, SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
+    AlignerStage, AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAligner,
+    BoundAsr, BoundDiarizer, ClusteringStage, DiarizationPipeline, DiarizationStage,
+    FaultIsolatedTranscriber, SegmentationStage, SidecarBackendFactory, SpeakerEmbeddingStage,
+    SpeechSegment, StageIdentity,
 };
 pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 
@@ -170,6 +176,9 @@ pub struct TranscribePolicy {
     /// Whether final transcript text removes filler words such as "um" and "uh".
     #[serde(default)]
     pub filter_filler_words: bool,
+    /// Whether to run optional forced word alignment for estimated word timings.
+    #[serde(default = "default_true")]
+    pub align_words: bool,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
@@ -224,6 +233,7 @@ impl Default for TranscribePolicy {
             find_replace: None,
             mode: None,
             filter_filler_words: false,
+            align_words: true,
             hints: Vec::new(),
             compliance: None,
         }
@@ -4002,15 +4012,18 @@ mod tests {
     fn policy_defaults_replace_names_on_and_parses_new_fields() {
         let policy: TranscribePolicy = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(policy.replace_labels_in_transcript);
+        assert!(policy.align_words);
         assert!(policy.speaker_labels.is_none());
         assert!(policy.channel_speakers.is_none());
 
         let policy: TranscribePolicy = serde_json::from_value(serde_json::json!({
             "speaker_labels": {"alice": "Clinician"},
-            "replace_labels_in_transcript": false
+            "replace_labels_in_transcript": false,
+            "align_words": false
         }))
         .unwrap();
         assert!(!policy.replace_labels_in_transcript);
+        assert!(!policy.align_words);
         assert_eq!(
             policy
                 .speaker_labels

@@ -17,7 +17,14 @@ or both, and may reference the audio object it describes.
   timestamps consistent, and transcripts may carry `warnings` when a configured model
   does not support requested biasing. When `filter_filler_words` is enabled, standalone
   disfluencies are removed after find/replace processing and keyterm/find-replace offsets
-  are remapped into the final text.
+  are remapped into the final text. Word timings stay ordered, non-overlapping, and inside
+  each utterance after find/replace, filler removal, and forced alignment.
+- Policies accept `align_words` (boolean, default `true`) to disable optional forced word
+  alignment for callers that do not need word timings. When an alignment-capable backend is
+  configured and supports the utterance language, estimated words receive real times with
+  `estimated: false`; unsupported languages, disabled alignment, or alignment failures keep
+  `estimated: true`. Failures add a generic transcript warning (partial vs total failure)
+  and a failed `alignment` provenance entry instead of failing transcription.
 
 A matched speaker's `external_id` and `name` come from the speaker store; request
 `speaker_labels` override the display name, and optional in-transcript replacement rewrites
@@ -65,7 +72,7 @@ contested spans.
 ## Model provenance
 
 Every final and provisional transcript carries `model_provenance`, a list of `ModelProvenance`
-records with `model`, `version`, `purpose` (`asr`, `diarization`, or `embedding`), `status`
+records with `model`, `version`, `purpose` (`asr`, `alignment`, `diarization`, or `embedding`), `status`
 (`succeeded`, `failed`, or `skipped`), an optional `error`, and an optional `manifest_id` for
 model registry manifests. Multi-model consensus keeps failed model entries alongside the
 winning models, and diarization or speaker-matching stages record their models or the reason

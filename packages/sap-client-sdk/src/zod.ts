@@ -111,6 +111,7 @@ export const SpeakerSourceSelectionSchema = z.object({
 }).loose();
 
 export const TranscribePolicySchema = z.object({
+  align_words: z.boolean().optional(),
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
@@ -251,6 +252,7 @@ export const DraftAnnotationSchema = z.object({
 }).loose();
 
 export const PolicySchema = z.object({
+  align_words: z.boolean().optional(),
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicySchema.optional(),
@@ -272,7 +274,7 @@ export const PolicySchema = z.object({
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
-export const ModelPurposeSchema = z.enum(["asr","diarization","embedding"]);
+export const ModelPurposeSchema = z.enum(["asr","diarization","embedding","alignment"]);
 
 export const ModelStatusSchema = z.enum(["succeeded","failed","skipped"]);
 
@@ -525,6 +527,7 @@ export const ModelManifestSchema = z.object({
 export const OpenApiDocumentSchema = z.record(z.string(), z.unknown());
 
 export const PolicyInputSchema = z.object({
+  align_words: z.boolean().optional(),
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),

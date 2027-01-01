@@ -20,7 +20,7 @@ protocol = "qwen_chat" # sidecar only: qwen_chat | onnx_asr | onnx_diarization
 # gpu_memory_mb = 8192 # optional accelerator requirement; absent/0 means CPU-capable
 
 [capabilities]
-stages = ["asr"] # asr, diarization, segmentation, speaker_embedding, clustering
+stages = ["asr"] # asr, diarization, segmentation, speaker_embedding, clustering, alignment
 languages = ["en", "fr", "es"]
 streaming = false
 word_timestamps = true
@@ -126,6 +126,12 @@ url = "http://onnx-diarization:8082"
 
 # Optional shadow evaluation models (audited, compliance-checked, never affect output):
 # shadow = [{ model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084", share = 0.25 }]
+
+# Optional forced word alignment stages. Multiple entries are tried in order and the
+# first whose manifest declares the utterance language is used. Concrete aligner
+# backends are not built in on this branch; they require shared worker support (#141/#146).
+# [[pipeline.alignment]]
+# model = "alignment-model"
 ```
 
 At load, SAP checks that:
@@ -136,7 +142,13 @@ At load, SAP checks that:
 - diarization sets either one combined model or all three sub-stages, never both;
 - the selected backend is registered in this build and can serve that stage (for sidecar
   models this includes a valid HTTP(S) URL and a compatible wire protocol);
-- selected licences permit this deployment's commercial-use setting.
+- selected licences permit this deployment's commercial-use setting;
+- each optional `[[pipeline.alignment]]` model declares the `alignment` stage and a
+  registered backend factory that can build it. Alignment is optional and dropped by
+  compliance filtering when a session forbids its manifest profile; permitted aligners are
+  included in weight preparation and model audit records (`purpose = "alignment"`). No
+  built-in sidecar/native aligner adapter exists yet; concrete adapters are blocked on
+  #141/#146 shared worker support.
 
 The first ASR slot is also used alone for live previews; the remaining ASR models
 participate in worker chunk transcription and ROVER voting. The legacy `[worker]` ASR URL
@@ -145,7 +157,11 @@ fields remain supported when `[pipeline]` is omitted.
 ## Stage and backend contracts
 
 - `AsrStage` sits on the shared `Transcriber` contract plus a `StageIdentity` model
-  binding.
+  binding. `AlignerStage` / `Aligner` is the cross-model forced alignment contract
+  (`align(audio, language, text) -> timed units`), with `AlignerRouter` routing by declared
+  language support and bounding concurrent calls; `AlignedTranscriber` applies results and
+  keeps estimated timings on failure. Concrete adapters (for example Qwen or Cohere Nano)
+  are not included on this branch.
 - `DiarizationStage` sits on `Diarizer`; a diarization pipeline may also be composed from
   `SegmentationStage`, `SpeakerEmbeddingStage`, and `ClusteringStage`.
 - `native`, `onnx`, `sidecar`, and `vendor` are `BackendKind` values created through the

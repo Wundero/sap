@@ -1,6 +1,6 @@
 /** Transcript values and application of durable rolling correction spans. */
 
-export type ModelPurpose = "asr" | "diarization" | "embedding";
+export type ModelPurpose = "asr" | "diarization" | "embedding" | "alignment";
 export type ModelStatus = "succeeded" | "failed" | "skipped";
 
 export interface ModelProvenance {

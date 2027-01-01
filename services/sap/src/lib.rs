@@ -16,7 +16,9 @@ pub mod conversations;
 pub mod correction;
 pub mod docs;
 pub mod forward;
+pub mod gpu_bench;
 pub mod grants;
+pub mod health;
 pub mod idempotency;
 pub mod lid;
 pub mod model_lifecycle;
@@ -29,6 +31,7 @@ pub mod recordings;
 pub mod reembedding;
 pub mod retention;
 pub mod rolling;
+pub mod scheduling;
 pub mod session;
 pub mod shutdown;
 pub mod snippets;
@@ -39,3 +42,30 @@ pub mod wake;
 pub mod webhooks;
 pub mod wire;
 pub mod worker;
+
+/// Scopes batched transcription requests to the owning tenant and application.
+pub(crate) fn apply_tenant_batch_isolation(
+    policy: &mut sap_processing::TranscribePolicy,
+    owner: sap_domain::ResourceOwner,
+) {
+    policy.batch_isolation_key = Some(format!("{}:{}", owner.tenant_id.0, owner.app_id.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_batch_isolation_uses_tenant_and_app() {
+        let owner = sap_domain::ResourceOwner {
+            tenant_id: sap_domain::TenantId::new(),
+            app_id: sap_domain::AppId::new(),
+        };
+        let mut policy = sap_processing::TranscribePolicy::default();
+        apply_tenant_batch_isolation(&mut policy, owner);
+        assert_eq!(
+            policy.batch_isolation_key,
+            Some(format!("{}:{}", owner.tenant_id.0, owner.app_id.0))
+        );
+    }
+}

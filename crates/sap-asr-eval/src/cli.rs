@@ -1243,7 +1243,10 @@ mod tests {
             excluded_by_allowed_uses: Vec::new(),
             systems: BTreeMap::from([("qwen3".into(), systems)]),
             e2e_failed_items: BTreeSet::new(),
+            e2e_failed_conditions: BTreeMap::new(),
             diarization: BTreeMap::new(),
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         }
     }
 

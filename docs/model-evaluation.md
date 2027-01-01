@@ -77,7 +77,7 @@ primary slots on a configurable share of sessions:
 
 ```toml
 [pipeline]
-asr = [{ model = "qwen3-asr", weight = 1.0, url = "http://vllm-qwen3-asr:8000" }]
+asr = [{ model = "qwen3-asr", weight = 1.0 }] # manifest backend = "transcribe_cpp"
 shadow = [
   { model = "parakeet-tdt-v3", url = "http://onnx-parakeet:8084", share = 0.25 },
 ]

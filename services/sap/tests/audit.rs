@@ -107,6 +107,7 @@ fn router(store: Store, root: &std::path::Path, audit: AuditConfig) -> axum::Rou
             ..RuntimeCompliance::default()
         },
         audit,
+        scheduling: Default::default(),
         shutdown: Default::default(),
         cluster: None,
         speaker_sources: Default::default(),
@@ -349,6 +350,7 @@ async fn session_does_not_start_when_audit_write_fails() {
         acoustic_wake: None,
         models: None,
         compliance,
+        scheduling: Default::default(),
         audit: AuditConfig::default(),
         shutdown: Default::default(),
         cluster: None,

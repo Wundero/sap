@@ -56,6 +56,7 @@ async fn state(store: &Store, auth: AuthService) -> api::AppState {
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     }
 }
 

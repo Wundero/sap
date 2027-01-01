@@ -142,7 +142,7 @@ export function canManageCredentials(role: PanelRole): boolean {
   return hasScope(role, "full");
 }
 
-/** Full-only capability for loosening compliance or shortening audit retention. */
+/** Full-only capability for loosening compliance or shortening audit retention. The admin API enforces this; panels use it only to explain the permission difference. */
 export function canDangerousSettings(role: PanelRole): boolean {
   return hasScope(role, "full");
 }

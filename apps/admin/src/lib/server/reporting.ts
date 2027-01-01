@@ -34,6 +34,30 @@ export async function loadReport<T>(loader: () => Promise<T>): Promise<Loaded<T>
   }
 }
 
+export async function loadAllReport<
+  P extends { next_cursor?: string | null },
+  T,
+>(
+  load: (cursor: string | undefined) => Promise<P>,
+  pick: (page: P) => T[],
+): Promise<Loaded<T[]>> {
+  try {
+    const items: T[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 1000; page += 1) {
+      const result = await load(cursor);
+      items.push(...pick(result));
+      const next = result.next_cursor ?? null;
+      if (!next) return { ok: true, data: items };
+      if (next === cursor) throw new Error("Pagination cursor did not advance");
+      cursor = next;
+    }
+    throw new Error("Too many result pages");
+  } catch (error) {
+    return { ok: false, error: describeAdminError(error) };
+  }
+}
+
 /**
  * Download CSV through the same role-scoped credential and reported actor as
  * the generated admin client. The generated JSON client cannot parse text/csv.

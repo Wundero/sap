@@ -102,6 +102,7 @@ async fn setup_with_agent(
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

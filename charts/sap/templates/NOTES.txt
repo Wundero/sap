@@ -3,6 +3,7 @@ SAP {{ .Chart.Version }} has been installed as release "{{ .Release.Name }}" in 
 Components:
 - API Deployment: {{ include "sap.fullname" . }}-api (Service {{ include "sap.fullname" . }}-api:{{ .Values.api.service.port }})
 - Worker Deployment: {{ include "sap.fullname" . }}-worker (enabled={{ .Values.worker.enabled }})
+- GPU Worker Deployment: {{ include "sap.fullname" . }}-gpu-worker (enabled={{ .Values.gpuWorker.enabled }})
 - Model services enabled: {{- range $name, $svc := .Values.modelServices }}{{- if $svc.enabled }} {{ $name }}{{- end }}{{- end }}
 - NetworkPolicy protecting model services: {{ .Values.networkPolicy.enabled }}
 
@@ -15,8 +16,10 @@ Next steps:
    set secrets.data.workerKey (or secrets.existingSecret) and upgrade.
 
 3. If models are enabled, make model weights available under /models in each model pod
-   (for example an EFS ReadWriteMany PVC via modelServiceDefaults.volumes/volumeMounts)
-   and install the NVIDIA device plugin/GPU Operator together with Karpenter GPU nodes.
+   and GPU worker pod (for example an EFS ReadWriteMany PVC via
+   modelServiceDefaults/gpuWorker volumes/volumeMounts), configure GPU manifests in
+   sapConfig [pipeline], and install the NVIDIA device plugin/GPU Operator together with
+   Karpenter GPU nodes.
    See docs/platform-kubernetes.md for EKS/Karpenter setup, S3 workload identity, and
    private model networking.
 

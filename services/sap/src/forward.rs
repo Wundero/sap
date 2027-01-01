@@ -341,6 +341,21 @@ impl ForwardHandler for SessionForwardHandler {
                     .await;
                     return Ok(());
                 }
+                let live_permit = match crate::recording_stream::admit_server_live(
+                    &state,
+                    record.source,
+                    session.draft_mode,
+                ) {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        let _ = crate::session::send(
+                            &mut socket,
+                            json!({"type": "error", "code": "unavailable", "message": error.to_string(), "fatal": true}),
+                        )
+                        .await;
+                        return Ok(());
+                    }
+                };
                 crate::recording_stream::serve_stream(
                     &mut socket,
                     state,
@@ -349,6 +364,7 @@ impl ForwardHandler for SessionForwardHandler {
                     record,
                     header.after,
                     expires_at,
+                    live_permit,
                 )
                 .await;
             }
@@ -398,6 +414,21 @@ impl ForwardHandler for SessionForwardHandler {
                     .await;
                     return Ok(());
                 }
+                let live_permit = match crate::recording_stream::admit_server_live(
+                    &state,
+                    record.source,
+                    session.draft_mode,
+                ) {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        let _ = crate::session::send(
+                            &mut socket,
+                            json!({"type": "error", "code": "unavailable", "message": error.to_string(), "fatal": true}),
+                        )
+                        .await;
+                        return Ok(());
+                    }
+                };
                 crate::recording_stream::serve_stream(
                     &mut socket,
                     state,
@@ -406,6 +437,7 @@ impl ForwardHandler for SessionForwardHandler {
                     record,
                     header.after,
                     expires_at,
+                    live_permit,
                 )
                 .await;
             }

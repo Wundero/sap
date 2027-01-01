@@ -1,7 +1,7 @@
 """Smoke tests for torch-chatterbox (FastAPI TestClient, mocks chatterbox).
 
 Chatterbox is never imported: model-loading is patched and synthesis is
-mocked. Mirrors vllm-qwen3-asr/tests/test_smoke.py.
+mocked.
 """
 import os
 import struct

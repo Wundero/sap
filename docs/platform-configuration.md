@@ -6,7 +6,7 @@ file. Environment variables override file values.
 ```toml
 [server]
 bind = "0.0.0.0:8080"
-roles = ["api", "worker"]
+roles = ["api", "live", "correction", "recordings"] # default all four; legacy "worker" = correction+recordings
 shutdown_timeout_seconds = 25 # handler drain grace before workers release work
 
 [database]
@@ -80,18 +80,40 @@ relay = "default" # or "disabled" for private networks
 
 [live]
 # Live streaming models are configured separately from worker final-pass models.
+max_sessions = 64 # per-process live WebSocket limit (SAP_LIVE_MAX_SESSIONS; 0 = unlimited)
 fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallback
 [live.fast_languages]
 en = "ws://asr-live-fast-en:8080/stream"
 # es = "ws://asr-live-fast-es:8080/stream"
 
+[gpu_worker]
+backend = "auto" # auto | cpu | cuda | vulkan | metal | rocm
+# device = "cuda:0"
+isolation = "shared" # shared one child for all models, or per_model
+load_timeout_seconds = 300
+transcribe_timeout_seconds = 120
+max_consecutive_crashes = 3
+max_clip_crashes = 2
+restart_backoff_ms = 100
+# gpu_memory_mb = 24576 # override detected GPU memory for startup fit checks
+
+[recordings]
+concurrency = 2 # recordings/final-pass workers (SAP_RECORDINGS_CONCURRENCY; fallback SAP_WORKER_CONCURRENCY)
+queues = ["recordings", "live-final", "default"] # SAP_RECORDINGS_QUEUES
+
+[correction]
+concurrency = 1 # SAP_CORRECTION_CONCURRENCY (fallback SAP_ROLLING_CORRECTION_CONCURRENCY)
+max_pending = 64 # skip new correction windows when this many are pending/leased (0 = unlimited)
+max_age_ms = 30000 # skip correction windows older than this before calling the model (0 = no age limit)
+
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
-asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
-qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1
-echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
+asr_batch_size = 4 # max clips per model batch (SAP_ASR_BATCH_SIZE, 1..=64)
+asr_batch_wait_ms = 20 # max wait to fill a batch (SAP_ASR_BATCH_WAIT_MS, <=10000)
+asr_max_parallel_segments = 8 # in-flight segments per recording (SAP_ASR_MAX_PARALLEL_SEGMENTS)
+qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
 echo_max_level_db = -10.0 # echo must be at least this much quieter than remote
 echo_max_residual_ratio = 0.25 # max local energy left unexplained by delayed remote audio
 echo_min_envelope_correlation = 0.7 # min centered log-envelope correlation
@@ -153,8 +175,25 @@ user_id_column = "user_id"
 audio_snippet_column = "audio"
 ```
 
-- `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
-  the same binary twice.
+- `roles` is any combination of `api`, `api-only`, `live`, `correction`, and
+  `recordings`; omitted means all four roles (including live) in one process for local
+  use. Legacy `worker` expands to `correction,recordings`, and legacy `api` still implies
+  live processing; use `api-only` (or `api-only,live`) when splitting live onto its own
+  machines so API pods do not transcribe. `api`/`api-only` and `live` serve HTTP/WebSocket
+  endpoints so a split deployment can give live its own Service; live provisional
+  transcription only runs when the `live` role is enabled. A local process can run
+  everything; production can deploy each role on its own machines. GPU speech models (`backend = "transcribe_cpp"` in manifests) run
+  in a child process started from the same `sap` binary as `sap gpu-child`; the worker
+  parent never calls the C++ library. Child crashes are retried clip-by-clip (a clip that
+  crashes twice fails without another retry), repeated crashes open a circuit breaker and
+  mark the node unhealthy, and a timeout kills a hung child. `[gpu_worker]` configures the
+  backend/device, `shared` or `per_model` isolation, timeouts, crash limits, and optional
+  GPU-memory override; `SAP_GPU_BACKEND`, `SAP_GPU_DEVICE`, `SAP_GPU_ISOLATION`,
+  `SAP_GPU_LOAD_TIMEOUT_SECONDS`, `SAP_GPU_TRANSCRIBE_TIMEOUT_SECONDS`,
+  `SAP_GPU_MAX_CONSECUTIVE_CRASHES`, `SAP_GPU_MAX_CLIP_CRASHES`,
+  `SAP_GPU_RESTART_BACKOFF_MS`, and `SAP_GPU_MEMORY_MB` override the matching file values.
+- Builds containing `gpu-transcribe` include the `transcribe-cpp` engine and `sap
+  gpu-child` mode. GPU release images are x86-only; CPU builds keep working without CUDA.
 - `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
   manifests (immutable version, checksum, capabilities, licence, backend). `backend =
   "native"` runs supported models in-process through Candle (`architecture = "whisper"`)
@@ -226,6 +265,15 @@ audio_snippet_column = "audio"
   adapters remain blocked on #141/#146.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds the maximum transcription segment (default 30000 ms); without a caller language, speech detection chunks are 3–10 seconds and same-language transcript results are merged up to this bound. Model weights tune ROVER.
+- `worker.asr_batch_size`/`SAP_ASR_BATCH_SIZE` (1..=64), `worker.asr_batch_wait_ms`/
+  `SAP_ASR_BATCH_WAIT_MS` (0..=10000; 0 dispatches immediately), and
+  `worker.asr_max_parallel_segments`/`SAP_ASR_MAX_PARALLEL_SEGMENTS` (1..=256) configure
+  mixed-recording segment batching. Batches group by tenant/app isolation key, identical
+  policy and similar length, rotate fairly across groups, adapt down on out-of-memory
+  errors and recover after successful full batches, and keep queued audio and in-flight
+  segment bytes bounded. The GPU supervisor splits child requests under the protocol
+  frame cap. Keep GPU worker concurrency above 1 (Helm default 4) so concurrent
+  recordings can share batches; Helm uses null checks so a configured `0` wait is kept.
 - Loudness second-check thresholds default to Hex's starting points (`raised_floor_db = -45.0`,
   `margin_db = 4.0`, `min_run_ms = 300`, `loud_frame_share = 0.75`) and can be set with
   `SAP_SPEECH_SECOND_CHECK_RAISED_FLOOR_DB`, `SAP_SPEECH_SECOND_CHECK_MARGIN_DB`,
@@ -243,8 +291,7 @@ audio_snippet_column = "audio"
   `capabilities.word_confidence` (or direct client model metadata), not the model name;
   unavailable confidence produces `confidence_score: null` and reason
   `unknown_word_confidence` without flagging on its own. Defaults are starting points and
-  require corpus calibration; see [qa-calibration.md](qa-calibration.md).
-- `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
+  require corpus calibration; see [qa-calibration.md](qa-calibration.md).- `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
   `-10`, range `-60..=0`), `SAP_ECHO_MAX_RESIDUAL_RATIO` (default `0.25`, range `0..=1`),
   `SAP_ECHO_MIN_ENVELOPE_CORRELATION` (default `0.7`, range `0..=1`),
   `SAP_ECHO_MIN_TEXT_SIMILARITY` (default `0.8`, range `0..=1`), and
@@ -268,11 +315,30 @@ audio_snippet_column = "audio"
 - `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
   downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
   `models.commercial_use`.
-- `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
-  or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
-  re-transcription workers, bounding continuous background GPU load; default 1. Rolling
-  correction uses `SAP_ASR_PRIMARY_URL` when configured, otherwise the live transcriber.
-- `SAP_WORKER_QUEUES` selects queue partitions.
+- `SAP_CORRECTION_CONCURRENCY` (fallback `SAP_ROLLING_CORRECTION_CONCURRENCY` / alias
+  `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`, or `correction.concurrency` /
+  `worker.rolling_correction_concurrency`) caps concurrent rolling-correction workers;
+  default 1. `SAP_CORRECTION_MAX_PENDING` (or `correction.max_pending`, default 64, 0 =
+  unlimited) skips new windows once that many correction windows are pending/active for
+  the same tenant+app, so one tenant's backlog cannot starve another, and
+  `SAP_CORRECTION_MAX_AGE_MS` (or `correction.max_age_ms`, default 30000, 0 disables)
+  skips too-late windows before decoding or calling the model. Corrections run in their
+  own role pool and use the configured model pipeline, `SAP_ASR_PRIMARY_URL`, or the live
+  transcriber.
+- `SAP_RECORDINGS_CONCURRENCY` (fallback `SAP_WORKER_CONCURRENCY`) and
+  `SAP_RECORDINGS_QUEUES` (fallback `SAP_WORKER_QUEUES`) configure the recordings worker
+  role. Default queues are `recordings,live-final,default`; uploaded recordings use
+  `recordings` priority 0 and the final pass after a live session uses `live-final`
+  priority 2. Explicit `SAP_RECORDINGS_QUEUES`/`recordings.queues` are used as given;
+  legacy `SAP_WORKER_QUEUES`/`worker.queues` are expanded to also include `recordings`
+  and `live-final` so old queue overrides keep processing new work. Queue names must be
+  1-64 characters from letters, digits, `.`, `_`, or `-`.
+- `SAP_LIVE_MAX_SESSIONS` (or `[live] max_sessions`, default 64, 0 = unlimited) caps
+  active live WebSocket sessions per process; over-limit creation/attach returns `503`
+  with `live capacity is full` instead of slowing existing sessions. Sessions already
+  streaming keep their permit until disconnect/finalize.
+- `SAP_WORKER_QUEUES` selects legacy/recordings queue partitions; `SAP_RECORDINGS_QUEUES`
+  takes precedence for the recordings role.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
@@ -334,19 +400,35 @@ audio_snippet_column = "audio"
   `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording
   policy to allow bounded client draft text as best-effort final ASR hints. Policies also
   accept `prompt` (up to 512 characters) and `keyterms` (plain strings or `{ "keys": [...] }`
-  groups, up to 128 entries, 128 characters per spelling, 2048 characters total) for primary
-  model contextual biasing; unsupported models are reported in transcript `warnings`.
-  Policies also accept `find_replace` rules (`{key, value, replace, keys?}`, up to 128 rules,
-  128 characters per key or alternate spelling, 128 alternates per rule, 512 characters per
-  value, 2048 characters total) and premade `mode` names (`pharmaceutical`, `legal`) that
-  bundle prompt, keyterms, and replacements.
+  groups, up to 128 entries, 128 characters per spelling, 2048 characters total) for
+  vocabulary biasing on Qwen3-ASR, GPU-fork Whisper, and GPU-fork Parakeet; unsupported
+  models (including Cohere 2, ONNX HTTP sidecars, native Candle Whisper, and stateful
+  live streaming; windowed live sessions use the configured model path) are reported in
+  transcript `warnings`. Parakeet applies terms against the
+  audio and uses sounds-like replacements only from `find_replace` rules with
+  `replace: true` that map a spelling to a configured keyterm; `replace: false` rules stay
+  annotation-only. Policies also accept `find_replace` rules (`{key, value, replace, keys?}`,
+  up to 128 rules, 128 characters per key or alternate spelling, 128 alternates per rule,
+  512 characters per value, 2048 characters total) and premade `mode` names
+  (`pharmaceutical`, `legal`) that bundle prompt, keyterms, and replacements.
 
 ## Authentication and application ownership
 
 - `GET /health` is the liveness probe and stays `200 ok`. `GET /ready` is the readiness
-  probe; it returns `200 ready` normally and `503 draining` as soon as shutdown starts.
-- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` and `/ready` requires an
-  `Authorization: Bearer` credential. `disabled` is accepted only with
+  probe; it returns `200 ready` normally, `503 draining` as soon as shutdown starts, and
+  `503 gpu worker unhealthy` when the GPU child circuit breaker is open. `GET /metrics`
+  (public, no bearer token) exposes Prometheus metrics including `sap_gpu_healthy`,
+  `sap_gpu_model_ready{model,version,precision,backend}`, crash/restart counters, request
+  batch counters (`sap_gpu_batch_requests_total`, `sap_gpu_clips_total`,
+  `sap_gpu_batch_max_clips`), and the last measured child restart duration. Set
+  `SAP_HEALTH_BIND` (or
+  `server.health_bind`) on worker-only processes to expose the same `/health`, `/ready`,
+  and `/metrics` endpoints without the API role.
+- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health`,
+  `/ready`, and `/metrics` requires an `Authorization: Bearer` credential. `/metrics` is
+  public like the probes (it exposes per-model names/versions/precision, restart/crash
+  counters, and request counts), so restrict it with network policy/ingress if that
+  metadata must not be exposed. `disabled` is accepted only with
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
@@ -365,7 +447,8 @@ audio_snippet_column = "audio"
 - Model services must be reachable only on a trusted internal network. Do not publish
   their ports publicly; use network policy or a gateway that authenticates service calls. Set the same
   non-empty `SAP_INTERNAL_TOKEN` on SAP and every model service to require and send a
-  shared bearer token; unset keeps local development and tests open. `/health` stays open.
+  shared bearer token; unset keeps local development and tests open. `/health`, `/ready`,
+  and `/metrics` stay open.
 - Include a `grant` object (`user_ref`, optional `role`, `scopes`, and `ttl_seconds`) when
   creating a recording, conversation, speaker, or TTS request to receive a resource-bound
   `sapg_` credential. Re-mint with `POST /v1/recordings/{id}/grants` or

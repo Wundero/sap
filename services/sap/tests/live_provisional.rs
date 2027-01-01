@@ -26,6 +26,7 @@ impl Transcriber for FakeLiveTranscriber {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -70,6 +71,7 @@ impl Transcriber for FixedLiveTranscriber {
         _policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         Ok(Transcript {
+            language_evidence: None,
             invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
@@ -123,6 +125,7 @@ impl Transcriber for CapturingLiveTranscriber {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -149,6 +152,231 @@ impl Transcriber for CapturingLiveTranscriber {
             languages: Vec::new(),
         })
     }
+}
+
+struct WindowEvidenceTranscriber {
+    policies: Arc<std::sync::Mutex<Vec<TranscribePolicy>>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait]
+impl Transcriber for WindowEvidenceTranscriber {
+    async fn transcribe(
+        &self,
+        _audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.policies.lock().unwrap().push(policy.clone());
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let (mass, low_score) = if call == 1 {
+            (0.75, false)
+        } else {
+            (0.25, true)
+        };
+        Ok(Transcript {
+            language_evidence: Some(sap_domain::LanguageEvidence {
+                allowed_mass: Some(mass),
+                fallback_used: false,
+                low_score,
+            }),
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            languages: Vec::new(),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 500,
+                text: format!("window {call}"),
+                speaker: None,
+                words: Vec::new(),
+                agreement_score: None,
+                confidence_score: None,
+                flagged_for_review: false,
+                flag_reasons: Vec::new(),
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
+            }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
+        })
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![ModelInfo::new("fake-window", "1")]
+    }
+}
+
+async fn create_session_with_policy(
+    store: &Store,
+    policy: serde_json::Value,
+) -> sap_domain::SessionId {
+    store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/webm",
+            policy,
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn live_multi_window_keeps_expected_languages_and_merges_evidence() {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let mut db_lock = store.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(424242)")
+        .execute(&mut *db_lock)
+        .await
+        .unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("sap-live-expected-{}", uuid::Uuid::new_v4()));
+    let local = Arc::new(LocalAudioStore::new(&root));
+    let stores: HashMap<String, Arc<dyn AudioStore>> =
+        HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
+    let session = create_session_with_policy(
+        &store,
+        json!({"expected_languages": ["iw", "EN-us", "es_MX", "he"]}),
+    )
+    .await;
+    let policies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
+        store: store.clone(),
+        auth: auth.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
+        embedder: None,
+        live_transcriber: Some(Arc::new(WindowEvidenceTranscriber {
+            policies: policies.clone(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        })),
+        pipeline: None,
+        tts: None,
+        agent: None,
+        acoustic_wake: None,
+        models: None,
+        compliance: Default::default(),
+        speech_second_check: Default::default(),
+        filter_invented_text: true,
+        scheduling: Default::default(),
+        audit: Default::default(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/v1/sessions/{session}/stream"))
+            .await
+            .unwrap();
+    let compressed =
+        include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
+    let split = compressed.len() / 2;
+    socket
+        .send(Message::binary(sap_server::upload::encode_chunk(
+            0,
+            0,
+            0,
+            &compressed[..split],
+        )))
+        .await
+        .unwrap();
+    let mut first = None;
+    while first.is_none() {
+        let message = next_json(&mut socket).await;
+        if message["type"] == "transcript" {
+            first = Some(message["transcript"].clone());
+        }
+    }
+    assert_eq!(first.as_ref().unwrap()["utterances"][0]["text"], "window 1");
+    assert_eq!(
+        first.as_ref().unwrap()["language_evidence"]["allowed_mass"],
+        0.75
+    );
+    assert_eq!(
+        first.as_ref().unwrap()["language_evidence"]["low_score"],
+        false
+    );
+    assert_eq!(
+        first.as_ref().unwrap()["utterances"][0]["flagged_for_review"],
+        false
+    );
+
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    socket
+        .send(Message::binary(sap_server::upload::encode_chunk(
+            0,
+            0,
+            1,
+            &compressed[split..],
+        )))
+        .await
+        .unwrap();
+    let mut second = None;
+    while second.is_none() {
+        let message = next_json(&mut socket).await;
+        if message["type"] == "transcript" {
+            second = Some(message["transcript"].clone());
+        }
+    }
+    assert_eq!(
+        second.as_ref().unwrap()["utterances"][1]["text"],
+        "window 2"
+    );
+    assert_eq!(
+        second.as_ref().unwrap()["language_evidence"]["allowed_mass"],
+        0.25
+    );
+    assert_eq!(
+        second.as_ref().unwrap()["language_evidence"]["low_score"],
+        true
+    );
+    for utterance in second.as_ref().unwrap()["utterances"].as_array().unwrap() {
+        assert_eq!(utterance["flagged_for_review"], true, "{utterance}");
+    }
+    let captured = policies.lock().unwrap().clone();
+    assert_eq!(captured.len(), 2);
+    for policy in &captured {
+        assert_eq!(policy.language, None);
+        assert_eq!(
+            policy.expected_languages,
+            Some(vec!["he".to_owned(), "en".to_owned(), "es".to_owned()])
+        );
+    }
+    let stored = store
+        .get_session_provisional_transcript(sap_server::auth::LOCAL_OWNER, session)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored
+            .language_evidence
+            .and_then(|evidence| evidence.allowed_mass),
+        Some(0.25)
+    );
+    assert!(
+        stored
+            .utterances
+            .iter()
+            .all(|utterance| utterance.flagged_for_review)
+    );
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
 }
 
 #[tokio::test]
@@ -195,6 +423,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -310,6 +539,7 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -387,6 +617,7 @@ async fn live_app(
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        scheduling: Default::default(),
     })
 }
 

@@ -1,0 +1,490 @@
+{
+  "spec_version": "training-1",
+  "description": "Bulk openly licensed speech training sources for issue #129. Sizes and caps are inspected offline; no bulk download is run by default or in CI.",
+  "data_dir": "/srv/sap-eval/training-v1",
+  "input_index_dir": "/srv/sap-eval/training-v1/index",
+  "output_dir": "/srv/sap-eval/training-v1/export",
+  "blocklist_path": "eval/acquisition/training-blocklist.json",
+  "enabled_languages": ["en", "fr", "es"],
+  "license_policy": {
+    "auto_approved": ["CC-BY-3.0", "CC-BY-4.0", "CC-BY-SA-4.0", "MIT", "Apache-2.0"],
+    "otherwise": "needs_review"
+  },
+  "max_disk_bytes": 200000000000,
+  "disk_headroom_ratio": 1.1,
+  "shard_max_entries": 10000,
+  "manual_steps": [
+    "Run `python3 eval/tools/acquire_bulk.py --spec eval/acquisition/training-v1.json --dry-run --data-dir /srv/sap-eval/training-v1` on the acquisition host to check actual free space against max_disk_bytes.",
+    "Implement or run the per-source download adapters outside CI: resume interrupted shards, verify SHA-256 checksums, skip finished shards, and stop at each source/language cap_hours and cap_bytes.",
+    "Inspect YODAS v3 French/Spanish shard listings, fill their hours/bytes/caps, and enable them only after the English run is checked.",
+    "Download English, French, and Spanish first; other languages can be enabled by adding per-language size rows to the spec.",
+    "Review the needs_review sources before export: Granary VoxPopuli CC0 audio, Loquacious CC0 components, and Fareez figshare CC0/CC-BY-4.0 mismatch.",
+    "Screen YouTube-derived sources (YODAS v3, Granary YODAS, Loquacious YODAS component) for real therapy or medical sessions and record youtube_screen=passed on cleared index rows.",
+    "Populate index rows with source_id, license, attribution, language, allowed_uses, transcript_type (human/automatic/machine_made), session_id/video_id, audio path/sha256, transcript text, and duration_ms; filter bad transcripts, wrong-language clips, music, and silence.",
+    "Run the training export with the evaluation manifest, golden manifest, blocklist, and enabled languages; keep ATTRIBUTION.md and export-report.json with the trained model.",
+    "Keep audio, transcripts, shards, and indexes under the external data directory; never commit them and never run downloads in CI."
+  ],
+  "sources": [
+    {
+      "id": "yodas3",
+      "name": "YODAS v3",
+      "url": "https://huggingface.co/datasets/espnet/yodas3",
+      "dataset": "espnet/yodas3",
+      "adapter": "hf_shards",
+      "revision": "0f84863482334602de47c4bfe2ff8f0b1dd25a46",
+      "license": {
+        "spdx": "CC-BY-3.0",
+        "url": "https://creativecommons.org/licenses/by/3.0/",
+        "attribution": "YODAS v3 (ESPnet), CC BY 3.0"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://huggingface.co/datasets/espnet/yodas3",
+        "notes": "Dataset card says CC BY 3.0 while the Hugging Face tag says CC BY 4.0; both are auto-approved, so the card's CC-BY-3.0 is recorded and the mismatch is flagged. Only 3.7% has manual subtitles; the rest are automatic and need transcript-type filtering. YouTube-derived, so screen out real therapy/medical sessions. Hub redirects espnet/yodas3 to espnet/yodas3.1 at the pinned revision.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "automatic",
+      "youtube_derived": true,
+      "available_languages": ["en", "fr", "es", "de", "it", "pt", "nl", "pl", "ru", "zh", "ja", "ko", "hi", "ar"],
+      "languages": {
+        "en": {
+          "hours": 17000,
+          "bytes": 861000000000,
+          "cap_hours": 250,
+          "cap_bytes": 12650000000,
+          "enabled": true,
+          "size_basis": "Dataset card total 1.1M h / 55.7 TB scaled to about 17k English hours (50.6 MB/h)"
+        },
+        "fr": {
+          "hours": null,
+          "bytes": null,
+          "enabled": false,
+          "size_basis": "Per-language shard listing not inspected; fill hours/bytes/caps before enabling."
+        },
+        "es": {
+          "hours": null,
+          "bytes": null,
+          "enabled": false,
+          "size_basis": "Per-language shard listing not inspected; fill hours/bytes/caps before enabling."
+        }
+      }
+    },
+    {
+      "id": "granary-yodas",
+      "name": "Granary YODAS-Granary part",
+      "url": "https://huggingface.co/datasets/nvidia/Granary",
+      "dataset": "nvidia/Granary",
+      "adapter": "hf_shards",
+      "revision": "0fe23a860e3570b111e79a05ebeefc53822161e2",
+      "license": {
+        "spdx": "CC-BY-3.0",
+        "url": "https://creativecommons.org/licenses/by/3.0/",
+        "attribution": "Granary YODAS-Granary part (NVIDIA / ESPnet), CC BY 3.0"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://huggingface.co/datasets/nvidia/Granary",
+        "notes": "Granary card states YODAS-Granary is CC BY 3.0, matching espnet/yodas-granary. Machine-made filtered transcripts. Direct-access audio is 192k h across 23 languages; YODAS2 audio is YouTube-derived and overlaps YODAS/Loquacious, so dedupe by video ID and screen real therapy/medical sessions.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "machine_made",
+      "youtube_derived": true,
+      "available_languages": ["en", "fr", "es", "de", "it", "pt", "nl", "pl", "ru", "cs", "da", "fi", "el", "hu", "ro", "sv", "bg", "hr", "et", "lv", "lt", "mt", "sk", "sl", "uk"],
+      "languages": {
+        "en": {
+          "hours": 8300,
+          "bytes": 420000000000,
+          "cap_hours": 250,
+          "cap_bytes": 12650000000,
+          "enabled": true,
+          "size_basis": "Estimated: 192k direct-access hours / 23 languages; YODAS ~50.6 MB/h. Verify shard listing before download."
+        },
+        "fr": {
+          "hours": 8300,
+          "bytes": 420000000000,
+          "cap_hours": 250,
+          "cap_bytes": 12650000000,
+          "enabled": true,
+          "size_basis": "Estimated: 192k direct-access hours / 23 languages; YODAS ~50.6 MB/h. Verify shard listing before download."
+        },
+        "es": {
+          "hours": 8300,
+          "bytes": 420000000000,
+          "cap_hours": 250,
+          "cap_bytes": 12650000000,
+          "enabled": true,
+          "size_basis": "Estimated: 192k direct-access hours / 23 languages; YODAS ~50.6 MB/h. Verify shard listing before download."
+        }
+      }
+    },
+    {
+      "id": "granary-voxpopuli",
+      "name": "Granary VoxPopuli part",
+      "url": "https://huggingface.co/datasets/nvidia/Granary",
+      "dataset": "nvidia/Granary",
+      "adapter": "hf_manifest",
+      "revision": "0fe23a860e3570b111e79a05ebeefc53822161e2",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Granary VoxPopuli labels (NVIDIA), CC BY 4.0; VoxPopuli audio CC0",
+        "components": [
+          {
+            "name": "labels",
+            "spdx": "CC-BY-4.0",
+            "url": "https://creativecommons.org/licenses/by/4.0/"
+          },
+          {
+            "name": "audio",
+            "spdx": "CC0-1.0",
+            "url": "https://github.com/facebookresearch/voxpopuli"
+          }
+        ]
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://huggingface.co/datasets/nvidia/Granary",
+        "notes": "Granary VoxPopuli labels are CC BY 4.0 and audio is CC0 from VoxPopuli. CC0 is outside the auto-approved #129 list, so status is needs_review until the policy/review is recorded; do not export until reviewed.",
+        "status": "needs_review"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "machine_made",
+      "available_languages": ["en", "fr", "es", "de", "it", "pl", "pt", "ro"],
+      "languages": {
+        "en": {
+          "hours": 500,
+          "bytes": 15000000000,
+          "cap_hours": 200,
+          "cap_bytes": 6000000000,
+          "enabled": true,
+          "size_basis": "Estimated from VoxPopuli 1,791 transcribed hours split across 16 languages; verify Granary label hours."
+        },
+        "fr": {
+          "hours": 200,
+          "bytes": 6000000000,
+          "cap_hours": 100,
+          "cap_bytes": 3000000000,
+          "enabled": true,
+          "size_basis": "Estimated from VoxPopuli 1,791 transcribed hours split across 16 languages; verify Granary label hours."
+        },
+        "es": {
+          "hours": 120,
+          "bytes": 3600000000,
+          "cap_hours": 100,
+          "cap_bytes": 3000000000,
+          "enabled": true,
+          "size_basis": "Estimated from VoxPopuli 1,791 transcribed hours split across 16 languages; verify Granary label hours."
+        }
+      }
+    },
+    {
+      "id": "loquacious",
+      "name": "LoquaciousSet",
+      "url": "https://huggingface.co/datasets/speechbrain/LoquaciousSet",
+      "dataset": "speechbrain/LoquaciousSet",
+      "adapter": "hf_shards",
+      "revision": "0e84cdb9e4b826afaabca5d33ec9453b11aacef3",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "LoquaciousSet (SpeechBrain), CC BY 3.0 / CC BY 4.0 / CC0 components",
+        "components": [
+          {
+            "name": "LibriHeavy and Librispeech",
+            "spdx": "CC-BY-4.0",
+            "url": "https://creativecommons.org/licenses/by/4.0/"
+          },
+          {
+            "name": "YODAS component",
+            "spdx": "CC-BY-3.0",
+            "url": "https://creativecommons.org/licenses/by/3.0/"
+          },
+          {
+            "name": "Common Voice component",
+            "spdx": "CC0-1.0",
+            "url": "https://commonvoice.mozilla.org/en/datasets"
+          }
+        ]
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://huggingface.co/datasets/speechbrain/LoquaciousSet",
+        "notes": "25,000 English hours / 3.14 TB; smaller 250 h and 2,500 h splits. Components are CC-BY-4.0 (LibriHeavy/Librispeech), CC-BY-3.0 (YODAS) and CC0 (Common Voice 18). The CC0 component is outside the auto-approved #129 list, so status is needs_review; the CC-BY components are approved. Component transcripts vary (human audiobooks/validated Common Voice, automatic YODAS/People's Speech); carry the real per-row transcript_type. Overlaps YODAS/People's Speech by video ID and MLS by LibriVox work.",
+        "status": "needs_review"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "human",
+      "youtube_derived": true,
+      "available_languages": ["en"],
+      "languages": {
+        "en": {
+          "hours": 25000,
+          "bytes": 3140000000000,
+          "cap_hours": 250,
+          "cap_bytes": 31400000000,
+          "enabled": true,
+          "size_basis": "Dataset card: 25,000 h / 3.14 TB; 250 h split is about 31.4 GB; 2,500 h split is about 314 GB."
+        }
+      }
+    },
+    {
+      "id": "mls",
+      "name": "Multilingual LibriSpeech",
+      "url": "https://www.openslr.org/94",
+      "adapter": "openslr_opus",
+      "revision": "openslr-94",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Multilingual LibriSpeech (Meta), CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://www.openslr.org/94",
+        "notes": "OpenSLR 94 declares CC BY 4.0. Audiobook read speech with human transcripts; audio archives are Opus (English 651 GB, French 16 GB, Spanish 14 GB). LibriVox works overlap the Libriheavy part of Loquacious, so dedupe by LibriVox work ID.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "human",
+      "available_languages": ["en", "fr", "es", "de", "nl", "pl", "pt", "ru"],
+      "languages": {
+        "en": {
+          "hours": 44500,
+          "bytes": 651000000000,
+          "cap_hours": 500,
+          "cap_bytes": 7300000000,
+          "enabled": true,
+          "size_basis": "Issue #129: OpenSLR 94 Opus English archive is 651 GB for 44.5k hours (~14.6 MB/h)."
+        },
+        "fr": {
+          "hours": 1100,
+          "bytes": 16000000000,
+          "cap_hours": 300,
+          "cap_bytes": 4400000000,
+          "enabled": true,
+          "size_basis": "Issue #129: OpenSLR 94 Opus French archive is 16 GB (estimated 1,100 h at ~14.6 MB/h)."
+        },
+        "es": {
+          "hours": 960,
+          "bytes": 14000000000,
+          "cap_hours": 300,
+          "cap_bytes": 4400000000,
+          "enabled": true,
+          "size_basis": "Issue #129: OpenSLR 94 Opus Spanish archive is 14 GB (estimated 960 h at ~14.6 MB/h)."
+        }
+      }
+    },
+    {
+      "id": "icsi",
+      "name": "ICSI meetings",
+      "url": "https://groups.inf.ed.ac.uk/ami/icsi/",
+      "adapter": "http_archive",
+      "revision": "ea358f7db63cd68c59b22d7990918f326480215f",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "ICSI Meeting Corpus (ICSI / University of Edinburgh), CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://groups.inf.ed.ac.uk/ami/icsi/license.shtml",
+        "notes": "ICSI licence page states signals, transcriptions, and some annotations are CC BY 4.0. 75 meetings, about 72 hours of English meetings; the pinned unmodified copy (aaronyee/icsi-meeting-corpus) is 8.88 GB including annotations.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "human",
+      "available_languages": ["en"],
+      "languages": {
+        "en": {
+          "hours": 72,
+          "bytes": 8880000000,
+          "cap_hours": 72,
+          "cap_bytes": 8880000000,
+          "enabled": true,
+          "size_basis": "ICSI mirror card: 75 meetings, about 72 h, 8.88 GB total."
+        }
+      }
+    },
+    {
+      "id": "ami-remaining",
+      "name": "AMI remaining meetings",
+      "url": "https://groups.inf.ed.ac.uk/ami/",
+      "adapter": "ami_full",
+      "revision": "a249db53de253a3a0a864c93a51d613159dfec7c",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus (Edinburgh / Idiap / TNO), CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://groups.inf.ed.ac.uk/ami/corpus/license.shtml",
+        "notes": "AMI licence page states corpus and annotations are CC BY 4.0; manual word annotations. corpus-v1 already uses a few meetings, leaving about 90 of 100 hours; reuse the existing ami_full adapter and pinned mirror/annotations from corpus-v1.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "human",
+      "available_languages": ["en"],
+      "languages": {
+        "en": {
+          "hours": 90,
+          "bytes": 7500000000,
+          "cap_hours": 90,
+          "cap_bytes": 7500000000,
+          "enabled": true,
+          "size_basis": "AMI total about 100 h; ~90 h remain after corpus-v1; estimated ~7.5 GB from the Mix-Headset mirror."
+        }
+      }
+    },
+    {
+      "id": "fleurs-train",
+      "name": "FLEURS train split",
+      "url": "https://huggingface.co/datasets/google/fleurs",
+      "dataset": "google/fleurs",
+      "adapter": "fleurs",
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://huggingface.co/datasets/google/fleurs",
+        "notes": "Dataset card declares CC BY 4.0. Use the train split only for training; corpus-v1 already holds dedicated dev/test FLEURS clips, and the export guard excludes any test/golden session. Reuse the existing fleurs adapter.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "human",
+      "available_languages": ["en", "fr", "es", "zh", "hi", "ko", "de", "it", "pt", "nl", "pl", "ru", "sv", "da", "fi", "cs", "el", "hu", "ro", "yue", "ja", "ar", "tr", "vi", "th", "id", "ms", "fil", "fa", "mk", "bg", "hr", "et", "lv", "lt", "mt", "sk", "sl", "uk"],
+      "languages": {
+        "en": {
+          "hours": 12,
+          "bytes": 1800000000,
+          "cap_hours": 12,
+          "cap_bytes": 1800000000,
+          "enabled": true,
+          "size_basis": "Estimated from FLEURS ~1,200 h across 102 languages (~12 h per language, ~1.8 GB)."
+        },
+        "fr": {
+          "hours": 12,
+          "bytes": 1800000000,
+          "cap_hours": 12,
+          "cap_bytes": 1800000000,
+          "enabled": true,
+          "size_basis": "Estimated from FLEURS ~1,200 h across 102 languages (~12 h per language, ~1.8 GB)."
+        },
+        "es": {
+          "hours": 12,
+          "bytes": 1800000000,
+          "cap_hours": 12,
+          "cap_bytes": 1800000000,
+          "enabled": true,
+          "size_basis": "Estimated from FLEURS ~1,200 h across 102 languages (~12 h per language, ~1.8 GB)."
+        }
+      }
+    },
+    {
+      "id": "simsamu",
+      "name": "Simsamu simulated medical dispatch calls",
+      "url": "https://huggingface.co/datasets/medkit/simsamu",
+      "dataset": "medkit/simsamu",
+      "adapter": "hf_files",
+      "revision": "6b639431f658d636c30dbf342074d723bf303e0f",
+      "license": {
+        "spdx": "MIT",
+        "url": "https://huggingface.co/datasets/medkit/simsamu",
+        "attribution": "Simsamu simulated medical dispatch calls (medkit/LLM4ALL), MIT"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://huggingface.co/datasets/medkit/simsamu",
+        "notes": "Dataset card declares MIT. 61 French simulated emergency dispatch calls, 3 h 14 min, 56.8 MB total, with .rttm diarization and .srt human transcripts. Junior doctors acted both caller and dispatcher (no real patients); mark recording_source acted_mock/acted. Can fill the French clinical and conversation_2 evaluation gaps.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "human",
+      "available_languages": ["fr"],
+      "languages": {
+        "fr": {
+          "hours": 3.25,
+          "bytes": 56800000,
+          "cap_hours": 3.25,
+          "cap_bytes": 56800000,
+          "enabled": true,
+          "size_basis": "Dataset card: 61 recordings, 3 h 14 min (~3.25 h), total file size 56.8 MB."
+        }
+      }
+    },
+    {
+      "id": "fareez",
+      "name": "Fareez et al. simulated medical interviews",
+      "url": "https://doi.org/10.6084/m9.figshare.c.5545842.v1",
+      "adapter": "figshare_archive",
+      "revision": "figshare-5545842-v1",
+      "checksum": {
+        "sha256": "20ef65540768d49ab6368672994aaef6acb21117d139e5d91e76a32432da951e",
+        "file": "Data.zip",
+        "bytes": 1034153474
+      },
+      "license": {
+        "spdx": "CC0-1.0",
+        "url": "https://www.figshare.com/articles/dataset/Collection_of_simulated_medical_exams/16550013",
+        "attribution": "Fareez et al., A dataset of simulated patient-physician medical interviews (Figshare collection 5545842 v1), CC0 1.0 / article CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://springernature.figshare.com/articles/dataset/Collection_of_simulated_medical_exams/16550013",
+        "notes": "Article is CC BY 4.0, but the Figshare collection record and mirrors declare the data archive CC0 1.0 (272 mp3 + transcripts, Data.zip 1,034,153,474 bytes, SHA-256 20ef6554...). CC0 is outside the auto-approved #129 list, so status is needs_review; simulated OSCE interviews acted by doctors/medical students (no real patients). Review before export.",
+        "status": "needs_review"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "human",
+      "available_languages": ["en"],
+      "languages": {
+        "en": {
+          "hours": 51.8,
+          "bytes": 1034153474,
+          "cap_hours": 51.8,
+          "cap_bytes": 1034153474,
+          "enabled": true,
+          "size_basis": "Figshare Data.zip: 272 interviews, 51.8 h, 1,034,153,474 bytes."
+        }
+      }
+    },
+    {
+      "id": "peoples-speech-sa",
+      "name": "The People's Speech (CC-BY-SA subset)",
+      "url": "https://huggingface.co/datasets/MLCommons/peoples_speech",
+      "dataset": "MLCommons/peoples_speech",
+      "adapter": "hf_shards",
+      "revision": "f10597c5d3d3a63f8b6827701297c3afdf178272",
+      "license": {
+        "spdx": "CC-BY-SA-4.0",
+        "url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "attribution": "The People's Speech (MLCommons), CC BY-SA 4.0 share-alike subset"
+      },
+      "license_review": {
+        "checked": "2026-12-30",
+        "evidence": "https://huggingface.co/datasets/MLCommons/peoples_speech",
+        "notes": "Paper: 30,000+ h English with a 3,100 h CC-BY-SA subset separated from 27,700 h CC-BY/CC0; dataset card declares CC BY-SA 4.0 subsets. Policy update for #129: CC-BY-SA 4.0 is auto-approved (no longer dropped solely for share-alike). Keep audio/reference outside git and retain attribution and CC-BY-SA 4.0 notice on adapted derivatives.",
+        "status": "approved"
+      },
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"],
+      "transcript_type": "automatic",
+      "available_languages": ["en"],
+      "languages": {
+        "en": {
+          "hours": 3100,
+          "bytes": 41000000000,
+          "cap_hours": 500,
+          "cap_bytes": 6600000000,
+          "enabled": true,
+          "size_basis": "Paper: 3,100 h CC-BY-SA subset; clean config 398.9 GB for 30k+ h scaled to share-alike share (~41 GB)."
+        }
+      }
+    }
+  ]
+}

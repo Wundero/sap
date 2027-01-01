@@ -642,6 +642,80 @@ manifest instead of committing the text. Run `python3 eval/tools/acquire_pilot.p
 manifest and coverage report, and skip files that are already present and valid. Adapters
 should check `cached_item` before network work so reruns are offline for completed items.
 
+## Bulk training acquisition (#129)
+
+`eval/acquisition/training-v1.json` is the separate spec for bulk openly licensed speech
+training sources (YODAS v3, Granary, Loquacious, MLS, ICSI, AMI, FLEURS train, Simsamu,
+Fareez, People's Speech CC-BY-SA). It records pinned revisions, per-source/per-language
+hours/bytes and caps, licence metadata, transcript types, and import policy. Other
+languages can be enabled by adding per-language rows to the spec. Prefix languages are
+English, French, and Spanish.
+
+The licence policy auto-approves `CC-BY-3.0`, `CC-BY-4.0`, `CC-BY-SA-4.0`, `MIT`, and
+`Apache-2.0`; anything else is `needs_review` and is excluded from training exports. This
+is an update from issue #129's older share-alike exclusion: CC-BY-SA 4.0 sources such as
+the People's Speech share-alike subset are allowed where otherwise appropriate, with
+attribution and share-alike notices kept. See
+[`DROPPED_SOURCES.md`](DROPPED_SOURCES.md) for dropped sources and reinstatements.
+
+Dry run (offline; no download, no network) checks per-source/language hours, bytes, caps,
+licence status, and disk totals; pass `--data-dir /srv/sap-eval/training-v1` on the target
+host to also check free space:
+
+```bash
+python3 eval/tools/acquire_bulk.py \
+  --spec eval/acquisition/training-v1.json --dry-run
+python3 eval/tools/acquire_bulk.py \
+  --spec eval/acquisition/training-v1.json --dry-run --data-dir /srv/sap-eval/training-v1
+```
+
+The checked-in dry-run report with concrete paths and numbers is
+[`../docs/training-acquisition-dry-run.md`](../docs/training-acquisition-dry-run.md).
+Bulk downloads are manual/outside CI: adapters must resume interrupted shards, verify
+SHA-256 checksums, skip finished shards, and stop at `cap_hours`/`cap_bytes`. Audio,
+transcripts, and shards stay under the external data directory and out of git.
+
+Training export consumes manifest items and/or bulk index rows and writes sharded JSONL
+index parts (`index/part-00000.jsonl`), `index-manifest.json` with per-shard SHA-256,
+`ATTRIBUTION.md`, and `export-report.json` with drop counts by reason/source:
+
+```bash
+python3 eval/tools/acquire_bulk.py \
+  --spec eval/acquisition/training-v1.json --export \
+  --manifest eval/corpus/corpus-v1.json \
+  --golden eval/golden/golden-v1.json \
+  --input-index /srv/sap-eval/training-v1/index/part-00000.jsonl \
+  --blocklist eval/acquisition/training-blocklist.json \
+  --output-dir /srv/sap-eval/training-v1/export \
+  --language en --language fr --language es \
+  --transcript-type human
+```
+
+All export artifacts (`index/`, `index-manifest.json`, `ATTRIBUTION.md`,
+`export-report.json`) are written under the output directory; `--output-dir` defaults to
+the spec's explicit `output_dir` under the external data directory. The acquisition input
+index stays under the distinct `input_index_dir` (`/srv/sap-eval/training-v1/index`), and
+the exporter rejects `--input-index` paths inside `--output-dir` so an export cannot
+delete or overwrite its own input shards. Exports fail when selected rows are empty, and
+require a golden manifest (default `eval/golden/golden-v1.json`) and the configured
+blocklist; both are errors if missing. `--language` is limited to `enabled_languages` in
+the spec.
+
+Exports apply the shared allowed-use rule (`training` required, no override flag; items
+may narrow source uses and never widen them), require approved licence review status, and
+exclude any `test` split or golden item plus every clip from its session. They also drop
+blocklisted video/session/item IDs (so removal requests take effect on later exports),
+invalid/empty transcripts, wrong-language clips, music, silence, YouTube rows without
+`youtube_screen: passed` or with real therapy/medical content, and duplicates by
+video ID, LibriVox work ID, or audio SHA-256. `--transcript-type` filters on
+human/automatic/machine_made. No flag bypasses these checks; edit the spec/manifest or
+review record instead.
+
+Remaining manual steps: implement/run the per-source download adapters outside CI; inspect
+YODAS v3 French/Spanish shard sizes before enabling; review Granary VoxPopuli, Loquacious,
+and Fareez `needs_review` licences; screen YouTube-derived rows for real therapy/medical
+sessions; populate bulk index rows; keep generated audio/transcripts/indexes outside git.
+
 ## QA threshold calibration
 
 Runs from a consensus build that records per-utterance agreement scores can be used to

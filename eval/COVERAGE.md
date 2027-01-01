@@ -144,4 +144,70 @@ under the external data directory and are never committed to this repository.
 | SUMM-RE | CC BY-SA 4.0 | Used | Dataset card and LPL README declare CC BY-SA 4.0; reference text is stored under `data_dir/references/`, not committed. |
 | PriMock57 | CC BY 4.0 | Used | `LICENSE.md` is CC BY 4.0; mock consultations, manual TextGrid transcripts. |
 | Bangor Miami | GPL-3.0 (or later) | Not used | Privacy/consent notes not yet reviewed; GPL obligations for derived audio need review. |
-| CALLHOME / Fisher | LDC | Not used | Paid/member licence required. |
+| CALLHOME / Fisher / Switchboard | LDC | Not used | Paid/member licence required. |
+| YODAS v3 | CC-BY-3.0 (card) / CC-BY-4.0 (HF tag) | Approved (mismatch recorded) | Dataset card says CC BY 3.0 while the Hugging Face tag says CC BY 4.0; both are auto-approved, so the card's CC-BY-3.0 is recorded and the mismatch is documented in `training-v1.json`. Only 3.7% manual subtitles, rest automatic; YouTube-derived, needs therapy/medical session screening. |
+| Granary YODAS-Granary part | CC-BY-3.0 | Approved | Granary card states YODAS-Granary is CC BY 3.0; machine-made filtered transcripts; YouTube-derived, needs screening and video-ID dedupe. |
+| Granary VoxPopuli part | CC-BY-4.0 labels / CC0-1.0 audio | `needs_review` | Labels are CC BY 4.0, audio is CC0 from VoxPopuli; CC0 is outside the auto-approved #129 list, so export is blocked until reviewed. |
+| LoquaciousSet | CC-BY-3.0 / CC-BY-4.0 / CC0-1.0 components | `needs_review` | 25,000 h / 3.14 TB English; CC-BY components approved, Common Voice CC0 component needs review. Overlaps YODAS/People's Speech by video ID and MLS by LibriVox work. |
+| Multilingual LibriSpeech | CC-BY-4.0 | Approved | OpenSLR 94 declares CC BY 4.0; Opus archives English 651 GB, French 16 GB, Spanish 14 GB; overlaps Loquacious Libriheavy by LibriVox work ID. |
+| ICSI meetings | CC-BY-4.0 | Approved | ICSI licence page states CC BY 4.0; 72 h / 8.88 GB English meetings, human transcripts. |
+| Simsamu | MIT | Approved | `medkit/simsamu`: 61 French simulated emergency dispatch calls, 3 h 14 min, 56.8 MB, human `.srt` transcripts and `.rttm` diarization; acted/simulated (no real patients). |
+| Fareez et al. simulated medical interviews | CC0-1.0 (Figshare) / CC-BY-4.0 (article) | `needs_review` | Article is CC BY 4.0 but the Figshare collection/data record declares CC0 1.0; CC0 is outside the auto-approved list. 272 acted OSCE interviews, 51.8 h, Data.zip 1,034,153,474 bytes, SHA-256 `20ef6554…`. No real patients. |
+| People's Speech (CC-BY-SA subset) | CC-BY-SA-4.0 | Approved (policy change) | #129 policy update auto-approves CC-BY-SA 4.0 where otherwise appropriate; the 3,100 h share-alike English subset is reinstated rather than dropped. Attribution and share-alike notice are kept; audio/reference stay outside git. |
+| Seamless Interaction | CC-BY-NC-4.0 | Dropped | Non-commercial licence is not in the auto-approved policy. |
+| GigaSpeech | Commercial-use terms | Dropped | Terms are not suitable / not an auto-approved open licence. |
+| Granary YouTube-Commons part | YouTube terms | Dropped | Audio must be downloaded from YouTube, which its terms do not allow. |
+
+## Bulk training sources (#129)
+
+Issue #129 adds a separate bulk training acquisition spec,
+`eval/acquisition/training-v1.json`, with pinned revisions, per-source/per-language
+hours/bytes and caps, licence metadata, transcript types, and sharded training-index
+export safeguards. It does **not** change the `corpus-v1` evaluation manifest, download
+bulk data, or run in CI. The offline dry-run report with concrete paths, hours, bytes,
+caps, and totals is [`docs/training-acquisition-dry-run.md`](../docs/training-acquisition-dry-run.md);
+dropped sources and the CC-BY-SA 4.0 policy update are in
+[`DROPPED_SOURCES.md`](DROPPED_SOURCES.md).
+
+| Source | Enabled priority languages | Source size (hours / bytes) | Default cap per language | Licence / status | Transcript type | Notes |
+|---|---|---|---|---|---|---|
+| YODAS v3 | en (fr/es unmeasured, disabled) | en 17,000 h / 861 GB (full card 1.1M h / 55.7 TB) | 250 h / 12.65 GB | CC-BY-3.0 (card/tag mismatch), approved | automatic (3.7% manual) | YouTube; screen therapy/medical; cap first run. |
+| Granary YODAS-Granary | en, fr, es | estimated 8,300 h / 420 GB each | 250 h / 12.65 GB each | CC-BY-3.0, approved | machine_made | YouTube-derived; dedupe by video ID with YODAS/Loquacious. |
+| Granary VoxPopuli | en, fr, es | estimated en 500 h/15 GB, fr 200 h/6 GB, es 120 h/3.6 GB | en 200 h/6 GB, fr/es 100 h/3 GB | CC-BY-4.0 labels / CC0 audio, `needs_review` | machine_made | Needs review before export. |
+| LoquaciousSet | en | 25,000 h / 3.14 TB (250 h and 2,500 h splits) | 250 h / 31.4 GB | CC-BY 3.0/4.0 + CC0 component, `needs_review` | human (component mix; row-level metadata required) | Overlaps YODAS/People's Speech and MLS; CC0 review required. |
+| Multilingual LibriSpeech | en, fr, es | en 44,500 h/651 GB, fr 1,100 h/16 GB, es 960 h/14 GB | en 500 h/7.3 GB, fr/es 300 h/4.4 GB | CC-BY-4.0, approved | human | LibriVox overlap with Loquacious Libriheavy; dedupe by work ID. |
+| ICSI meetings | en | 72 h / 8.88 GB | 72 h / 8.88 GB | CC-BY-4.0, approved | human | 75 English meetings. |
+| AMI remaining | en | ~90 h remaining / ~7.5 GB | 90 h / 7.5 GB | CC-BY-4.0, approved | human | Reuse existing `ami_full` adapter; corpus-v1 has a few meetings. |
+| FLEURS train | en, fr, es | ~12 h / ~1.8 GB per language | full per language | CC-BY-4.0, approved | human | Train split only; dev/test/golden excluded from export. |
+| Simsamu | fr | 3.25 h / 56.8 MB | full | MIT, approved | human | Simulated/acted emergency dispatch calls; candidate for fr `clinical` and `conversation_2`. |
+| Fareez simulated medical interviews | en | 51.8 h / 1.034 GB (Data.zip) | full | CC0 (figshare) / CC-BY-4.0 (article), `needs_review` | human | 272 acted OSCE interviews, no real patients; review before export. |
+| People's Speech CC-BY-SA subset | en | 3,100 h / ~41 GB | 500 h / 6.6 GB | CC-BY-SA-4.0, approved (policy change) | automatic | Reinstated after #129 share-alike policy update. |
+
+Dry-run totals from the checked-in report: 19 enabled source/language rows;
+approved rows 2,801.25 h / 95.14 GB planned, `needs_review` rows 701.8 h / 44.43 GB
+planned, all enabled 3,503.05 h / 139.57 GB (153.53 GB required with 1.1x disk headroom,
+below the 200 GB `max_disk_bytes` cap). Actual free-space checking is a manual target-host
+step (`--data-dir /srv/sap-eval/training-v1`).
+
+### Gap updates from bulk sources
+
+- **English/French/Spanish read speech:** available at scale for training from MLS,
+  FLEURS train, YODAS v3, Granary, Loquacious, and People's Speech after licence review.
+  This does not change `corpus-v1` evaluation targets until sources are added there.
+- **English conversations:** ICSI (72 h) and remaining AMI meetings add open training
+  conversations; AMI/ICSI speaker labels can also feed evaluation gaps once configured.
+- **French clinical and `fr / conversation_2`:** Simsamu (MIT, 3.25 h, simulated acted
+  medical dispatch calls, human transcripts) is an approved candidate that can close the
+  French clinical gap and provide a French two-party conversation; adding it to the
+  `corpus-v1` acquisition spec is a remaining manual step.
+- **English clinical:** Fareez (51.8 h acted OSCE interviews) is a candidate but its
+  Figshare CC0 record is `needs_review` under the current auto-approval list.
+- **Spanish-only conversations:** still a gap; no Spanish conversation source is enabled
+  in the bulk spec. Fisher/CALLHOME remain paid LDC and are dropped.
+- **Hindi/Korean multi-speaker:** still a gap; bulk sources above do not add configured
+  multi-speaker evaluation sessions for those languages.
+- **Bulk filtering/export:** training rows carry human/automatic/machine_made transcript
+  types; test/golden sessions, same-session clips, blocklisted video IDs, bad transcripts,
+  wrong-language clips, music, silence, therapy/medical YouTube rows, and duplicates are
+  dropped by `eval/tools/acquire_bulk.py` and counted in `export-report.json`. Attribution
+  is generated in `ATTRIBUTION.md`; audio, transcripts, and index shards stay outside git.

@@ -34,6 +34,10 @@ describe("panel branding config", () => {
       expect(item.href.startsWith("/")).toBe(true);
       expect(item.label.length).toBeGreaterThan(0);
     }
+    for (const item of panelConfig.teamNav) {
+      expect(item.slug.length).toBeGreaterThan(0);
+      expect(item.label.length).toBeGreaterThan(0);
+    }
   });
 
   test("maps config colours to theme variables without touching globals", () => {

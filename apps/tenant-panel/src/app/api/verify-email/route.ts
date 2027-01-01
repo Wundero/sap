@@ -80,6 +80,11 @@ export async function POST(request: Request) {
     );
     return clearIntent(redirect(target));
   }
+  if (result.kind === "contact") {
+    const target = new URL("/verify-email", env.baseUrl);
+    target.searchParams.set("status", "contact_verified");
+    return redirect(target);
+  }
   if (result.kind === "pending") {
     const target = new URL("/verify-email", env.baseUrl);
     target.searchParams.set("status", "pending");

@@ -197,7 +197,7 @@ export async function listTeamInvites(
   return rows.filter((row): row is TeamInviteView => isTeamRole(row.role));
 }
 
-async function teamCredential(
+export async function teamCredential(
   db: TenantDatabase,
   teamId: string,
   keyMaterial = readTenantEnv().encryptionKey,

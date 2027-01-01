@@ -17,6 +17,7 @@ export interface PanelConfig {
     terms?: string;
   };
   nav: Array<{ href: string; label: string }>;
+  teamNav: Array<{ slug: string; label: string }>;
 }
 
 export const panelConfig: PanelConfig = {
@@ -36,6 +37,12 @@ export const panelConfig: PanelConfig = {
   nav: [
     { href: "/", label: "Teams" },
     { href: "/quick-start", label: "Quick start" },
+  ],
+  teamNav: [
+    { slug: "apps", label: "Apps" },
+    { slug: "budget", label: "Budget" },
+    { slug: "contacts", label: "Contacts" },
+    { slug: "usage", label: "Usage & costs" },
   ],
 };
 

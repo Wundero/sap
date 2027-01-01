@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import { SapApiError } from "@sam-audio/server-sdk";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
@@ -35,6 +36,7 @@ import {
   teamMember,
   user,
 } from "../../src/lib/server/schema";
+import { panelErrorMessage, requireTeamSap } from "../../src/lib/server/panel-api";
 import { GET as sessionRoute } from "../../src/app/api/session/route";
 import { POST as verifyEmailRoute } from "../../src/app/api/verify-email/route";
 import { SIGNUP_INTENT_COOKIE } from "../../src/lib/server/cookies";
@@ -582,6 +584,61 @@ describeDb("tenant panel auth and team flows", () => {
       expect(await getTeamMembership(getDb(), "user-c", "team-a")).toMatchObject({
         role: "billing",
       });
+    } finally {
+      sap.restore();
+    }
+  });
+
+  test("team API helper enforces roles before decrypting and calling SAP, and contact verification is recognised", async () => {
+    await seedUser("user-owner", "owner@example.test", "Owner");
+    await seedUser("user-developer", "developer@example.test", "Developer");
+    await seedUser("user-billing", "billing@example.test", "Billing");
+    await seedTeam("team-a", "Team A", "tenant-a", "credential-a-placeholder");
+    await seedMember("team-a", "user-owner", "owner");
+    await seedMember("team-a", "user-developer", "developer");
+    await seedMember("team-a", "user-billing", "billing");
+
+    const sap = mockSap((request) => {
+      if (request.url.startsWith(`${sapBaseUrl}/v1/apps`)) {
+        expect(request.authorization).toBe("Bearer credential-a-placeholder");
+        return jsonResponse({ items: [], next_cursor: null });
+      }
+      if (request.url === `${sapBaseUrl}/v1/email/verifications/confirm`) {
+        return jsonResponse({
+          verified: true,
+          purpose: "contact",
+          tenant_id: "tenant-a",
+          contact_id: "contact-1",
+          signup_status: null,
+          credential: null,
+        });
+      }
+      throw new Error(`unexpected SAP request ${request.url}`);
+    });
+    try {
+      const developer = await requireTeamSap("user-developer", "team-a", "manage_apps");
+      expect(developer.membership.role).toBe("developer");
+      await expect(
+        requireTeamSap("user-developer", "team-a", "manage_billing"),
+      ).rejects.toThrow();
+      await expect(
+        requireTeamSap("user-billing", "team-a", "manage_apps"),
+      ).rejects.toThrow();
+      const billing = await requireTeamSap("user-billing", "team-a", "manage_billing");
+      expect(billing.membership.role).toBe("billing");
+      await expect(
+        requireTeamSap("user-owner", "team-b", "view"),
+      ).rejects.toThrow("Team access denied");
+      await developer.client.apps.list();
+      await billing.client.apps.list();
+
+      const contact = await verifySignupEmailToken("contact-token-placeholder");
+      expect(contact).toEqual({ kind: "contact", contactId: "contact-1" });
+      expect(
+        panelErrorMessage(
+          new SapApiError(403, "dollar_amounts_disabled", "disabled"),
+        ),
+      ).toContain("Dollar amounts are disabled");
     } finally {
       sap.restore();
     }

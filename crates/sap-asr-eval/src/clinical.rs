@@ -210,6 +210,8 @@ mod tests {
                 }],
                 file: None,
             },
+
+            keyterms: None,
         }
     }
 

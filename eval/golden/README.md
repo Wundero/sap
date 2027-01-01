@@ -30,5 +30,6 @@ not allow evaluation use. Saved runs record the SHA-256 of the exact manifest by
 set commits.
 
 `thresholds.json` holds the per-slot gate policy (WER, clinical entity recall,
-diarization error rate, and latency p95). These are initial policy limits, not measured
+diarization error rate, latency p95, and optional key-term added-term slots
+`keyterm_added_terms` / `keyterm_added_clip_share`). These are initial policy limits, not measured
 model results; change them through review rather than tuning on the golden test split.

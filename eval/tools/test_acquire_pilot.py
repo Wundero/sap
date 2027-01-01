@@ -1536,5 +1536,198 @@ class ArchiveMirrorTest(unittest.TestCase):
         self.assertEqual(found, {"b/two.wav": b"two"})
 
 
+
+
+class SyntheticKeytermCorpusTest(unittest.TestCase):
+    def keyterm_source(self):
+        return source_spec(
+            id="synthetic_keyterms",
+            adapter="synthetic_keyterms",
+            license={
+                "spdx": "LicenseRef-synthetic",
+                "url": "https://example.test/synthetic-terms",
+                "attribution": "Synthetic key-term fixture, no real patient data",
+            },
+            allowed_uses=["evaluation", "tuning", "training"],
+            items=[
+                {
+                    "id": "kt-en-term-01",
+                    "language": "en",
+                    "kind": "term",
+                    "terms": [{"term": "metformin", "alternates": ["metformine"]}],
+                    "text": "Take metformin with food.",
+                    "split": "test",
+                    "noise": "clean",
+                    "audio": "tone",
+                },
+                {
+                    "id": "kt-fr-distractor-01",
+                    "language": "fr",
+                    "kind": "distractor",
+                    "terms": [{"term": "metformine", "alternates": []}],
+                    "text": "Mets fort mince avant le repas.",
+                    "split": "dev",
+                    "noise": "noisy",
+                    "audio": "noise",
+                },
+            ],
+        )
+
+    def test_adapter_writes_deterministic_placeholder_audio_and_keyterms_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            source = self.keyterm_source()
+            items = acquire_pilot.acquire_synthetic_keyterms(source, data_dir)
+            self.assertEqual([item["id"] for item in items], ["kt-en-term-01", "kt-fr-distractor-01"])
+            first = items[0]
+            self.assertEqual(first["keyterms"]["kind"], "term")
+            self.assertEqual(first["keyterms"]["terms"][0]["term"], "metformin")
+            self.assertEqual(first["keyterms"]["terms"][0]["alternates"], ["metformine"])
+            self.assertEqual(first["reference"]["segments"][0]["text"], "Take metformin with food.")
+            self.assertEqual(first["reference"]["kind"], "model_generated")
+            self.assertIn("synthetic", first["tags"]["extra"]["recording_source"])
+            self.assertIn("placeholder_audio", first["tags"]["extra"])
+            path = data_dir / first["audio"]["path"]
+            self.assertTrue(path.is_file())
+            params, _ = acquire_pilot.read_wave(path)
+            self.assertEqual(params, (1, 2, 16000))
+            self.assertLess(path.stat().st_size, 64_000)
+            second_items = acquire_pilot.acquire_synthetic_keyterms(source, data_dir)
+            self.assertEqual(second_items[0]["audio"]["sha256"], first["audio"]["sha256"])
+            self.assertEqual(second_items[1]["audio"]["sha256"], items[1]["audio"]["sha256"])
+
+    def test_adapter_uses_local_reviewed_clip_when_present(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            clips = data_dir / "clips"
+            clips.mkdir()
+            wav = synthetic_wav(frames=3200)
+            (clips / "kt-en-term-01.wav").write_bytes(wav)
+            items = acquire_pilot.acquire_synthetic_keyterms(self.keyterm_source(), data_dir)
+            self.assertEqual(items[0]["audio"]["sha256"], acquire_pilot.sha256(wav))
+            self.assertEqual(items[0]["reference"]["kind"], "human_verified")
+            self.assertNotIn("placeholder_audio", items[0]["tags"]["extra"])
+
+    def test_generated_manifest_rejects_invalid_keyterms_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            source = self.keyterm_source()
+            acquires = acquire_pilot.acquire_synthetic_keyterms(source, data_dir)
+            manifest = {
+                "schema": 2,
+                "version": "test",
+                "sources": {"synthetic_keyterms": {"allowed_uses": ["evaluation"]}},
+                "items": acquires,
+            }
+            acquire_pilot.validate_generated_manifest(manifest, data_dir)
+
+            spoken = json.loads(json.dumps(manifest))
+            spoken["items"][1]["reference"]["segments"][0]["text"] = "metformine maintenant"
+            with self.assertRaisesRegex(RuntimeError, "distractor"):
+                acquire_pilot.validate_generated_manifest(spoken, data_dir)
+
+            empty = json.loads(json.dumps(manifest))
+            empty["items"][0]["keyterms"]["terms"] = []
+            with self.assertRaisesRegex(RuntimeError, "terms"):
+                acquire_pilot.validate_generated_manifest(empty, data_dir)
+
+            bad_kind = json.loads(json.dumps(manifest))
+            bad_kind["items"][0]["keyterms"]["kind"] = "other"
+            with self.assertRaisesRegex(RuntimeError, "kind"):
+                acquire_pilot.validate_generated_manifest(bad_kind, data_dir)
+
+            duplicate_alternate = json.loads(json.dumps(manifest))
+            duplicate_alternate["items"][0]["keyterms"]["terms"][0]["alternates"] = [
+                "metformine",
+                "METFORMINE",
+            ]
+            with self.assertRaisesRegex(RuntimeError, "alternate"):
+                acquire_pilot.validate_generated_manifest(duplicate_alternate, data_dir)
+
+            too_many_chars = json.loads(json.dumps(manifest))
+            too_many_chars["items"][0]["keyterms"]["terms"] = [
+                {"term": f"{index:02}" + "x" * 118, "alternates": []}
+                for index in range(20)
+            ]
+            with self.assertRaisesRegex(RuntimeError, "total length"):
+                acquire_pilot.validate_generated_manifest(too_many_chars, data_dir)
+
+            placeholder_human = json.loads(json.dumps(manifest))
+            placeholder_human["items"][0]["reference"]["kind"] = "human_verified"
+            with self.assertRaisesRegex(RuntimeError, "placeholder"):
+                acquire_pilot.validate_generated_manifest(placeholder_human, data_dir)
+
+    def test_distractor_validation_normalizes_like_rust(self):
+        for language, term, text in [
+            ("en", "dont", "Don't"),
+            ("en", "don't", "dont"),
+            ("en", "cafe", "Café"),
+            ("en", "café", "cafe"),
+        ]:
+            with self.subTest(language=language, term=term, text=text):
+                item = {
+                    "id": "kt-distractor",
+                    "keyterms": {"kind": "distractor", "terms": [term]},
+                }
+                with self.assertRaisesRegex(RuntimeError, "distractor"):
+                    acquire_pilot.validate_keyterms_item(
+                        item, [{"language": language, "text": text}]
+                    )
+        acquire_pilot.validate_keyterms_item(
+            {
+                "id": "kt-distractor",
+                "keyterms": {"kind": "distractor", "terms": ["cafe"]},
+            },
+            [{"language": "fr", "text": "café"}],
+        )
+
+    def test_keyterms_spec_covers_en_fr_es_terms_distractors_and_noise_silence(self):
+        repo = Path(__file__).resolve().parents[2]
+        spec = json.loads((repo / "eval/acquisition/keyterms-v1.json").read_text())
+        manifest = json.loads((repo / "eval/corpus/keyterms-v1.json").read_text())
+        for document in (spec, manifest):
+            items = list(document.get("items", []))
+            if "sources" in document:
+                sources = document["sources"]
+                if isinstance(sources, dict):
+                    sources = list(sources.values())
+                for source in sources:
+                    if isinstance(source, dict):
+                        items.extend(source.get("items", []))
+            languages = set()
+            kinds = set()
+            noises = set()
+            for item in items:
+                metadata = item["keyterms"]
+                kinds.add(metadata["kind"])
+                if item.get("language"):
+                    languages.add(item["language"])
+                for segment in item.get("reference", {}).get("segments", []):
+                    languages.add(segment["language"])
+                noises.add(
+                    (item.get("tags") or {}).get("noise", item.get("noise", "clean"))
+                )
+                for entry in metadata["terms"]:
+                    self.assertTrue(entry["term"].strip())
+            self.assertTrue({"en", "fr", "es"} <= languages, languages)
+            self.assertEqual(kinds, {"term", "distractor"})
+            self.assertTrue({"clean", "noisy", "silence"} <= noises, noises)
+        self.assertEqual(manifest["version"], spec["corpus_version"])
+        for item in manifest["items"]:
+            self.assertNotIn("url", item["audio"])
+            self.assertEqual(item["reference"]["kind"], "model_generated")
+            self.assertIn("placeholder_audio", item["tags"]["extra"])
+        names = {"Mara Solis", "Camille Laurent", "Lucía Navarro"}
+        for item in manifest["items"]:
+            if item["id"].endswith("term-02"):
+                terms = item["keyterms"]["terms"]
+                self.assertTrue(any(entry["term"] in names for entry in terms), item["id"])
+                for entry in terms:
+                    for alternate in entry.get("alternates", []):
+                        self.assertNotIn(alternate, names)
+        # A model_generated placeholder is excluded from metrics until a reviewed clip replaces it.
+        self.assertTrue(all(item["reference"]["kind"] != "human_verified" for item in manifest["items"]))
+
+
 if __name__ == "__main__":
     unittest.main()

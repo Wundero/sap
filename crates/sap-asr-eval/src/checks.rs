@@ -187,6 +187,8 @@ mod tests {
                 segments,
                 file: None,
             },
+
+            keyterms: None,
         }
     }
 

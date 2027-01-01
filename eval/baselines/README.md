@@ -30,6 +30,10 @@ WER, timestamp accuracy, and the ROVER comparison against the best single model.
   every metric and shows ROVER consensus beating all three synthetic models. It is
   **not** a real model measurement, uses no real corpus audio, and must not be cited as
   an accuracy result.
+- The measured Qwen key-term baseline for `eval/corpus/keyterms-v1.json` is **pending**
+  the RTX 4090 measurement via `eval/models.keyterms-qwen.json`; no key-term transcript
+  or metric is fabricated here. `keyterms-v1` uses placeholder audio until reviewed
+  synthetic/recorded clips are generated as described in [../README.md](../README.md).
 - The measured `corpus-1` RTX 4090 baseline is **pending**: it requires acquiring the
   full corpus and running model services on the RTX 4090 machine. Runs are local only
   and never run in CI.

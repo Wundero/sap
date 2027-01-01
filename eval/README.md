@@ -381,6 +381,91 @@ separately. In the current services a request is effectively assigned one langua
 transcribes the French and Spanish turns but drops the English turn, Parakeet returns only
 the first turn, and Whisper picks one language.
 
+## Key-term evaluation
+
+Key-term evaluation measures what key-term hints help and what they break: spoken terms
+written correctly, terms added when nobody said them, and other word errors. Use
+`eval/corpus/keyterms-v1.json` (or a manifest using the same item schema) with
+term-containing items (`"kind": "term"`) and distractors (`"kind": "distractor"`, no
+spoken term). Each item carries optional metadata:
+
+```json
+"keyterms": {
+  "kind": "term",
+  "terms": [
+    {"term": "metformin", "alternates": ["metformine"]},
+    {"term": "CBT", "alternates": ["see BT"]}
+  ]
+}
+```
+
+`terms` are spoken for `term` items and are hinted targets that must not appear for
+`distractor` items. `alternates` only count as correct (and are only included in hint
+groups) when the evaluation policy enables alternate spellings: pass
+`--accept-alternate-spellings` to `run`/`e2e`, or set
+`"keyterms": {"accept_alternate_spellings": true}` in the models file. The default is
+false. `--keyterm-long-list-size <n>` / `"long_list_size"` defaults to the shared
+128-entry keyterm limit and must stay in `1..=128`.
+
+For every item with `keyterms` metadata, `run` and `e2e` execute three conditions:
+`none` (no hints), `own` (only the item's terms), and `long` (the item's terms plus
+deterministic filler terms to the configured limit). Reports show, by system and
+language, each condition's terms found share, wrongly added term count and affected clip
+share, other word errors (non-key-term words compared after masking expected/hinted
+terms), and the mean latency added by the long list. Saved runs store `own`/`long`
+hypotheses in `keyterm_results` and the policy in `keyterm_policy`; allowed-use filtering
+applies to key-term results exactly like regular results (`run`, `e2e`, `report`,
+`compare` require `evaluation`; `rescore`/`report --models` require `tuning`).
+
+The checked-in `eval/acquisition/keyterms-v1.json` spec and
+`eval/corpus/keyterms-v1.json` manifest cover English, French, and Spanish term and
+distractor scripts, including clean, noisy, and silence placeholders. Generate the
+external media directory with no bulk downloads:
+
+```bash
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/keyterms-v1.json --data-dir /srv/sap-eval
+```
+
+The spec uses original synthetic scripts and terms (medicines, therapy abbreviations
+and expansions, and fictional names), with no real patient names or recordings. The
+generated audio is small deterministic placeholder tone/noise/silence for pipeline
+wiring, not speech; placeholder items are tagged `placeholder_audio` and use
+`reference.kind: model_generated`, so reports and gates treat them as unmeasured rather
+than as human-verified clips. To measure real synthetic or recorded speech, generate
+clips manually (for example with a local TTS or recorded actor), review each transcript
+and term list, place 16 kHz mono PCM16 WAV clips under `<data-dir>/clips/<item-id>.wav`,
+bump `corpus_version`, and rerun the acquisition command to publish a new immutable
+manifest. Do not download bulk data or
+use real patient names. Alternatively, edit the spec's `text`/`keyterms` and add
+`audio: "noise"` or `"silence"` for noise/silence distractors as needed. All corpus
+sources record `allowed_uses`; the synthetic source allows `evaluation`, `tuning`, and
+`training`.
+
+Qwen is the baseline hook in `eval/models.keyterms-qwen.json`:
+
+```bash
+target/debug/sap-asr-eval run \
+  --corpus eval/corpus/keyterms-v1.json --data-dir /srv/sap-eval \
+  --models eval/models.keyterms-qwen.json --output /srv/sap-eval/runs/qwen3-keyterms.json \
+  --hardware "NVIDIA RTX 4090 24GB, driver <version>, CUDA <version>"
+
+target/debug/sap-asr-eval report \
+  --corpus eval/corpus/keyterms-v1.json --run /srv/sap-eval/runs/qwen3-keyterms.json \
+  --split all --json > /srv/sap-eval/runs/qwen3-keyterms-report.json
+```
+
+Use that measured run as `--baseline` for other models. The checked-in key-term Qwen
+baseline artifact is pending the RTX 4090 measurement; no synthetic result is presented
+as measured. The evaluation gate accepts optional `keyterm_added_terms` and
+`keyterm_added_clip_share` slots in its thresholds JSON; a configured slot fails a model
+whose long-list wrong additions exceed `max`/`max_regression`, and also fails when the
+metric was not measured on the golden set. Key-term reports and the gate count expected
+key-term clips with missing or failed long-list results as missing/unmeasured; partial
+results never shrink the denominator silently. Alternate-spelling hints and scoring
+ignore candidate spellings that are already spoken in the reference or are accepted
+spellings of the clip's own expected terms.
+
 ## Manifest
 
 A manifest is immutable once used as a baseline. Change the version whenever an item,

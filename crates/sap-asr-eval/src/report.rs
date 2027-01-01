@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::capture::RecordedTurn;
+use crate::keyterms::{KeytermLanguageReport, keyterm_reports};
 use crate::manifest::{
     AllowedUse, AllowedUseError, Corpus, ExcludedItems, Reference, ReferenceKind, Split,
 };
@@ -287,6 +288,9 @@ pub struct Report {
     /// Aggregate ROVER comparison against the best single model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rover: Option<RoverSummary>,
+    /// Key-term evaluation metrics by system and language.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyterms: Vec<KeytermLanguageReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -630,6 +634,7 @@ pub fn report_split_strict(
         systems,
         diarization,
         rover,
+        keyterms: keyterm_reports(corpus, run, &names, split),
     })
 }
 
@@ -1906,6 +1911,54 @@ impl Report {
                 render_performance(&mut output, performance);
             }
         }
+        if !self.keyterms.is_empty() {
+            output.push_str("\nKey terms:\n");
+            for report in &self.keyterms {
+                output.push_str(&format!(
+                    "  {}/{}: {} term clip(s), {} distractor clip(s)\n",
+                    report.system, report.language, report.term_items, report.distractor_items
+                ));
+                for (label, metrics) in [
+                    ("none", &report.none),
+                    ("own", &report.own),
+                    ("long", &report.long),
+                ] {
+                    let found = metrics
+                        .terms_found_share
+                        .map_or_else(|| "-".to_owned(), |share| format!("{:.2}%", share * 100.0));
+                    let added_share = metrics
+                        .added_clip_share
+                        .map_or_else(|| "-".to_owned(), |share| format!("{:.2}%", share * 100.0));
+                    let other = metrics
+                        .other_wer
+                        .map_or_else(|| "-".to_owned(), |wer| format!("{:.2}%", wer * 100.0));
+                    let missing = if metrics.missing_items > 0 {
+                        format!(", {} missing", metrics.missing_items)
+                    } else {
+                        String::new()
+                    };
+                    output.push_str(&format!(
+                        "    [{label}] terms found {found} ({}/{}); added wrongly {} term(s) in {}/{} clip(s) ({added_share}{missing}); other word errors {} / {} ({other})\n",
+                        metrics.terms_found,
+                        metrics.spoken_terms,
+                        metrics.added_terms,
+                        metrics.clips_with_added_terms,
+                        metrics.items,
+                        metrics.other_word_errors,
+                        metrics.other_ref_words,
+                    ));
+                }
+                if let Some(speed) = &report.speed {
+                    output.push_str(&format!(
+                        "    speed: long list adds {:+.1} ms mean ({:.1} ms -> {:.1} ms, {} clip(s))\n",
+                        speed.extra_mean_latency_ms,
+                        speed.none_mean_latency_ms,
+                        speed.long_mean_latency_ms,
+                        speed.items,
+                    ));
+                }
+            }
+        }
         for system in &self.diarization {
             output.push_str(&format!("\n{} (diarization)\n", system.name));
             if system.missing_items > 0 {
@@ -2014,9 +2067,10 @@ fn render_comparison(output: &mut String, label: &str, comparison: Option<&Compa
 mod tests {
     use super::*;
     use crate::capture::{CapturedTranscript, DiarizationResult, RecordedTurn, SystemResult};
+    use crate::keyterms::KeytermCondition;
     use crate::manifest::{
-        Access, AudioSource, Coverage, Item, License, Origin, Reference, Segment, Source, Split,
-        Tags,
+        Access, AudioSource, Coverage, Item, KeytermKind, KeytermMetadata, KeytermTerm, License,
+        Origin, Reference, Segment, Source, Split, Tags,
     };
     use crate::runner::{ModelKind, ModelSpec};
 
@@ -2056,6 +2110,8 @@ mod tests {
             allowed_uses: None,
             speaker_count: None,
             tags: Tags::default(),
+
+            keyterms: None,
         }
     }
 
@@ -2128,6 +2184,11 @@ mod tests {
             ]),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
+
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         }
     }
 
@@ -3184,5 +3245,168 @@ mod tests {
         assert_eq!(french.runs[0].system, "consensus");
         assert_eq!(french.runs[1].system, "one");
         assert_eq!(french.runs[1].wer, None);
+    }
+    #[test]
+    fn reports_keyterm_metrics_by_system_and_language_with_allowed_uses() {
+        let mut corpus = corpus();
+        corpus.items.truncate(2);
+        corpus.items[0].reference.segments[0].text = "take metformin".into();
+        corpus.items[0].keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Term,
+            terms: vec![KeytermTerm {
+                term: "metformin".into(),
+                alternates: vec!["metformine".into()],
+            }],
+        });
+        corpus.items[1].reference.segments[0].text = "the cat sat".into();
+        corpus.items[1].keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Distractor,
+            terms: vec![KeytermTerm {
+                term: "metformin".into(),
+                alternates: Vec::new(),
+            }],
+        });
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "tuning_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("open".into());
+
+        let mut run = run(&corpus, "take metformin", "take metformin");
+        run.allowed_uses = corpus.recorded_uses();
+        for system in ["one", "consensus"] {
+            let systems = run.systems.get_mut(system).unwrap();
+            systems.insert(
+                "a".into(),
+                SystemResult {
+                    transcript: Some("take metformin".into()),
+                    error: None,
+                    chunks: Vec::new(),
+                    latency_ms: Some(100),
+                    audio_ms: Some(1_000),
+                },
+            );
+            systems.insert(
+                "b".into(),
+                SystemResult {
+                    transcript: Some("the cat sat".into()),
+                    error: None,
+                    chunks: Vec::new(),
+                    latency_ms: Some(100),
+                    audio_ms: Some(1_000),
+                },
+            );
+            run.keyterm_results.insert(
+                system.into(),
+                BTreeMap::from([
+                    (
+                        "a".into(),
+                        BTreeMap::from([
+                            (
+                                KeytermCondition::Own,
+                                SystemResult {
+                                    transcript: Some("take metformin".into()),
+                                    error: None,
+                                    chunks: Vec::new(),
+                                    latency_ms: Some(120),
+                                    audio_ms: Some(1_000),
+                                },
+                            ),
+                            (
+                                KeytermCondition::Long,
+                                SystemResult {
+                                    transcript: Some("take metformin".into()),
+                                    error: None,
+                                    chunks: Vec::new(),
+                                    latency_ms: Some(300),
+                                    audio_ms: Some(1_000),
+                                },
+                            ),
+                        ]),
+                    ),
+                    (
+                        "b".into(),
+                        BTreeMap::from([
+                            (
+                                KeytermCondition::Own,
+                                SystemResult {
+                                    transcript: Some("the cat sat".into()),
+                                    error: None,
+                                    chunks: Vec::new(),
+                                    latency_ms: Some(120),
+                                    audio_ms: Some(1_000),
+                                },
+                            ),
+                            (
+                                KeytermCondition::Long,
+                                SystemResult {
+                                    transcript: Some("the cat metformin sat".into()),
+                                    error: None,
+                                    chunks: Vec::new(),
+                                    latency_ms: Some(320),
+                                    audio_ms: Some(1_000),
+                                },
+                            ),
+                        ]),
+                    ),
+                ]),
+            );
+        }
+        // Report uses item ids a/b from the helper.
+        let report = report_split(&corpus, &run, None, 0.0, Some(Split::Test)).unwrap();
+        let group = report
+            .keyterms
+            .iter()
+            .find(|group| group.system == "one" && group.language == "en")
+            .unwrap();
+        assert_eq!(group.term_items, 1);
+        assert_eq!(group.distractor_items, 1);
+        assert_eq!(group.none.terms_found_share, Some(1.0));
+        assert_eq!(group.none.added_clip_share, Some(0.0));
+        assert_eq!(group.long.added_terms, 1);
+        assert_eq!(group.long.clips_with_added_terms, 1);
+        assert_eq!(group.long.added_clip_share, Some(0.5));
+        let speed = group.speed.as_ref().unwrap();
+        assert_eq!(speed.extra_mean_latency_ms, 210.0);
+        let text = report.render_text();
+        assert!(text.contains("Key terms:"));
+        assert!(text.contains("added wrongly"));
+        assert!(text.contains("speed: long list adds"));
+
+        corpus.items[1].source_id = Some("tuning_only".into());
+        run.allowed_uses = corpus.recorded_uses();
+        let (allowed_run, excluded_run) =
+            run.filter_allowed(AllowedUse::Evaluation, false).unwrap();
+        assert!(allowed_run.systems["one"].contains_key("a"));
+        assert!(!allowed_run.systems["one"].contains_key("b"));
+        assert!(allowed_run.keyterm_results["one"].contains_key("a"));
+        assert!(!allowed_run.keyterm_results["one"].contains_key("b"));
+        assert_eq!(excluded_run.unwrap().items, 1);
+        let filtered =
+            report_split_strict(&corpus, &run, None, 0.0, Some(Split::Test), false).unwrap();
+        let excluded = &filtered.excluded_by_allowed_uses;
+        assert_eq!(excluded.len(), 1);
+        assert_eq!(excluded[0].sources["tuning_only"], 1);
+        let group = filtered
+            .keyterms
+            .iter()
+            .find(|group| group.system == "one")
+            .unwrap();
+        assert_eq!(group.term_items, 1);
+        assert_eq!(group.distractor_items, 0);
+        assert_eq!(group.long.added_terms, 0);
+        assert_eq!(group.long.added_clip_share, Some(0.0));
     }
 }

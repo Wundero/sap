@@ -7,6 +7,7 @@ pub mod clinical;
 pub mod e2e;
 pub mod fetch;
 pub mod gate;
+pub mod keyterms;
 pub mod live;
 pub mod manifest;
 pub mod metrics;

@@ -35,6 +35,7 @@ struct FakeRecording {
     status: String,
     transcript: Option<Value>,
     media_type: String,
+    has_keyterms: bool,
 }
 
 struct FakeState {
@@ -48,6 +49,7 @@ struct FakeState {
     health_ok: AtomicBool,
     fail_job: AtomicBool,
     missing_audio: AtomicBool,
+    fail_without_keyterms: AtomicBool,
     mode: Mutex<Mode>,
 }
 
@@ -64,6 +66,7 @@ impl FakeState {
             health_ok: AtomicBool::new(true),
             fail_job: AtomicBool::new(false),
             missing_audio: AtomicBool::new(false),
+            fail_without_keyterms: AtomicBool::new(false),
             mode: Mutex::new(Mode::Good),
         })
     }
@@ -94,6 +97,10 @@ fn check_chunk_header(bytes: &[u8]) -> Option<u64> {
 
 fn transcript_value(state: &FakeState, media_type: &str) -> Value {
     let mode = *state.mode.lock().unwrap();
+    transcript_value_with_mode(state, media_type, mode)
+}
+
+fn transcript_value_with_mode(state: &FakeState, media_type: &str, mode: Mode) -> Value {
     let speakers: Vec<String> = state
         .speakers
         .lock()
@@ -159,6 +166,8 @@ struct CreateRecording {
     title: Option<String>,
     #[serde(default)]
     media_type: Option<String>,
+    #[serde(default)]
+    policy: Option<Value>,
 }
 
 async fn create_recording(
@@ -166,11 +175,17 @@ async fn create_recording(
     Json(request): Json<CreateRecording>,
 ) -> Json<Value> {
     let id = Uuid::new_v4().to_string();
+    let has_keyterms = request
+        .policy
+        .as_ref()
+        .and_then(|policy| policy.get("keyterms"))
+        .is_some_and(|value| !value.is_null());
     let recording = FakeRecording {
         source: request.source.clone(),
         status: "uploading".into(),
         transcript: None,
         media_type: request.media_type.unwrap_or_else(|| "audio/wav".into()),
+        has_keyterms,
     };
     state
         .recordings
@@ -218,7 +233,13 @@ async fn finalize_recording(
     if state.fail_job.load(Ordering::Relaxed) {
         recording.status = "failed".into();
     } else {
-        let transcript = transcript_value(&state, &recording.media_type);
+        let mode = if state.fail_without_keyterms.load(Ordering::Relaxed) && !recording.has_keyterms
+        {
+            Mode::WrongWords
+        } else {
+            *state.mode.lock().unwrap()
+        };
+        let transcript = transcript_value_with_mode(&state, &recording.media_type, mode);
         recording.transcript = Some(transcript);
         recording.status = "ready".into();
     }
@@ -319,6 +340,7 @@ async fn create_session(State(state): State<Arc<FakeState>>) -> Json<Value> {
             status: "recording".into(),
             transcript: None,
             media_type: "audio/wav".into(),
+            has_keyterms: false,
         },
     );
     state
@@ -583,6 +605,8 @@ fn make_corpus(directory: &std::path::Path) -> Corpus {
                 ],
                 file: None,
             },
+
+            keyterms: None,
         }],
         coverage: None,
         subsets: BTreeMap::from([("quick".into(), vec!["one".into()])]),
@@ -605,6 +629,8 @@ fn runner(server: &str) -> RunnerConfig {
             languages: None,
             manifest: None,
         }],
+
+        keyterms: sap_asr_eval::keyterms::KeytermEvaluationPolicy::default(),
     }
 }
 
@@ -1151,4 +1177,149 @@ async fn e2e_resume_reruns_items_that_failed_quality_checks() {
     .unwrap();
     assert_eq!(passed.report.failures(), Vec::new());
     assert!(!passed.run.e2e_failed_items.contains("one"));
+}
+
+#[tokio::test]
+async fn e2e_runs_keyterm_conditions_and_resumes_them() {
+    let state = FakeState::new();
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut corpus = make_corpus(directory.path());
+    corpus.items[0].keyterms = Some(sap_asr_eval::manifest::KeytermMetadata {
+        kind: sap_asr_eval::manifest::KeytermKind::Term,
+        terms: vec![sap_asr_eval::manifest::KeytermTerm {
+            term: "hello".into(),
+            alternates: vec![],
+        }],
+    });
+    let outcome = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.report.failures(), Vec::new());
+    assert_eq!(outcome.report.recordings.len(), 3);
+    let transports: Vec<&str> = outcome
+        .report
+        .recordings
+        .iter()
+        .map(|recording| recording.transport.as_str())
+        .collect();
+    assert!(transports.contains(&"upload"), "{transports:?}");
+    assert!(transports.contains(&"upload_keyterm_own"), "{transports:?}");
+    assert!(
+        transports.contains(&"upload_keyterm_long"),
+        "{transports:?}"
+    );
+    let conditions = &outcome.run.keyterm_results["consensus"]["one"];
+    assert!(conditions.contains_key(&sap_asr_eval::keyterms::KeytermCondition::Own));
+    assert!(conditions.contains_key(&sap_asr_eval::keyterms::KeytermCondition::Long));
+    let report = sap_asr_eval::report::report(&corpus, &outcome.run, None, 0.0).unwrap();
+    assert!(!report.keyterms.is_empty());
+    assert!(report.render_text().contains("Key terms:"));
+    assert_eq!(state.recordings.lock().unwrap().len(), 0);
+    assert_eq!(state.deleted_recordings.lock().unwrap().len(), 3);
+
+    let chunks = *state.upload_chunks.lock().unwrap();
+    let resumed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        Some(outcome.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(resumed.report.recordings.is_empty());
+    assert_eq!(*state.upload_chunks.lock().unwrap(), chunks);
+}
+
+#[tokio::test]
+async fn e2e_keyterm_resume_keeps_none_failure_when_own_and_long_pass() {
+    let state = FakeState::new();
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut corpus = make_corpus(directory.path());
+    corpus.items[0].keyterms = Some(sap_asr_eval::manifest::KeytermMetadata {
+        kind: sap_asr_eval::manifest::KeytermKind::Term,
+        terms: vec![sap_asr_eval::manifest::KeytermTerm {
+            term: "hello".into(),
+            alternates: vec![],
+        }],
+    });
+    state.fail_without_keyterms.store(true, Ordering::Relaxed);
+    let failed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        failed
+            .report
+            .failures()
+            .iter()
+            .any(|(recording, failure)| recording == "one [upload]"
+                && failure.stage == sap_asr_eval::e2e::E2eStage::Words)
+    );
+    assert!(failed.run.e2e_failed_items.contains("one"));
+    assert!(
+        failed
+            .run
+            .e2e_failed_conditions
+            .get("one")
+            .unwrap()
+            .contains(&sap_asr_eval::keyterms::KeytermCondition::None)
+    );
+    assert!(
+        !failed
+            .run
+            .e2e_failed_conditions
+            .get("one")
+            .unwrap()
+            .contains(&sap_asr_eval::keyterms::KeytermCondition::Own)
+    );
+    assert!(
+        failed.run.keyterm_results["consensus"]["one"]
+            .contains_key(&sap_asr_eval::keyterms::KeytermCondition::Own)
+    );
+    assert!(
+        failed.run.keyterm_results["consensus"]["one"]
+            .contains_key(&sap_asr_eval::keyterms::KeytermCondition::Long)
+    );
+
+    let chunks = *state.upload_chunks.lock().unwrap();
+    state.fail_without_keyterms.store(false, Ordering::Relaxed);
+    let resumed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        Some(failed.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resumed.report.failures(), Vec::new());
+    assert_eq!(resumed.report.recordings.len(), 1);
+    assert_eq!(resumed.report.recordings[0].recording, "one [upload]");
+    assert!(*state.upload_chunks.lock().unwrap() > chunks);
+    assert!(!resumed.run.e2e_failed_items.contains("one"));
+    assert!(!resumed.run.e2e_failed_conditions.contains_key("one"));
+    assert!(
+        resumed.run.keyterm_results["consensus"]["one"]
+            .contains_key(&sap_asr_eval::keyterms::KeytermCondition::Own)
+    );
 }

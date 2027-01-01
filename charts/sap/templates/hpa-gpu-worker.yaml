@@ -1,0 +1,31 @@
+{{- if and .Values.gpuWorker.enabled .Values.gpuWorker.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "sap.fullname" . }}-gpu-worker
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: gpu-worker
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "sap.fullname" . }}-gpu-worker
+  minReplicas: {{ .Values.gpuWorker.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.gpuWorker.autoscaling.maxReplicas }}
+  metrics:
+    {{- if .Values.gpuWorker.autoscaling.metrics }}
+    {{- toYaml .Values.gpuWorker.autoscaling.metrics | nindent 4 }}
+    {{- else }}
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.gpuWorker.autoscaling.targetCPUUtilizationPercentage }}
+    {{- end }}
+  {{- with .Values.gpuWorker.autoscaling.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

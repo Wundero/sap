@@ -214,6 +214,7 @@ async fn setup() -> TestServer {
         compliance: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        scheduling: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

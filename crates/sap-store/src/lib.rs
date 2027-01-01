@@ -19,6 +19,7 @@ mod ops;
 mod performance;
 mod privacy;
 mod quotas;
+mod recording_credentials;
 mod recordings;
 mod reporting;
 mod settings;
@@ -87,6 +88,7 @@ pub use privacy::{PrivacyAudioLinkRecord, PrivacyJobRecord, UserDeletionPlan, pr
 pub use quotas::{
     QuotaRequest, RateLimitDecision, reserve_quota_in_tx, reserve_quota_in_tx_with_spend,
 };
+pub use recording_credentials::{ReconnectOutcome, ReconnectTokenRecord};
 pub use reporting::{
     AdminCostFilter, AdminCostGroup, AdminCostRow, AdminCostTotals, AdminMachineCostFilter,
     AdminMachineCostRow, AdminOverheadFilter, AdminOverheadRow, AdminPerformanceData,
@@ -3473,6 +3475,29 @@ async fn close_session_input(
                 r.tenant_id, r.app_id \
          FROM recordings r \
          WHERE r.session_id = $1 AND r.tenant_id = $2 AND r.app_id = $3",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM live_tickets \
+         WHERE (resource_kind = 'recording' AND resource_id IN ( \
+                    SELECT id FROM recordings \
+                    WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3)) \
+            OR (resource_kind = 'conversation' AND resource_id IN ( \
+                    SELECT id FROM conversations \
+                    WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3))",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM recording_reconnect_tokens \
+         WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
     )
     .bind(session_id.0)
     .bind(owner.tenant_id.0)

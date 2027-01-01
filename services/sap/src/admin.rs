@@ -453,6 +453,12 @@ pub(crate) async fn update_tenant(
         .store
         .update_tenant(id, request.name.as_deref(), request.state)
         .await?;
+    if tenant.state != TenantState::Active {
+        crate::recording_credentials::close_tenant(
+            id,
+            crate::recording_credentials::CloseReason::TenantInactive,
+        );
+    }
     audit_change(
         &state,
         &caller,
@@ -498,6 +504,10 @@ pub(crate) async fn suspend_tenant(
         .store
         .set_tenant_state(id, TenantState::Suspended)
         .await?;
+    crate::recording_credentials::close_tenant(
+        id,
+        crate::recording_credentials::CloseReason::TenantInactive,
+    );
     audit_change(
         &state,
         &caller,
@@ -590,6 +600,10 @@ pub(crate) async fn delete_tenant(
     {
         tracing::warn!(%error, "failed to enqueue tenant deletion email");
     }
+    crate::recording_credentials::close_tenant(
+        id,
+        crate::recording_credentials::CloseReason::TenantInactive,
+    );
     let mut last_objects = 0;
     let mut tenant = None;
     for _ in 0..3 {
@@ -928,6 +942,10 @@ pub(crate) async fn delete_app(
     if !state.store.delete_app(id).await? {
         return Err(ApiError::NotFound("app not found".into()));
     }
+    crate::recording_credentials::close_app(
+        id,
+        crate::recording_credentials::CloseReason::CredentialRevoked,
+    );
     audit_change(
         &state,
         &caller,
@@ -1227,6 +1245,10 @@ pub(crate) async fn revoke_key(
     if !revoked {
         return Err(ApiError::NotFound("key not found".into()));
     }
+    crate::recording_credentials::close_principal(
+        before.principal_id,
+        crate::recording_credentials::CloseReason::CredentialRevoked,
+    );
     let target_type = if before.principal_kind == "sysadmin" {
         "admin_credential"
     } else {

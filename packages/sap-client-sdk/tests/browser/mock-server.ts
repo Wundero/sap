@@ -695,7 +695,13 @@ function listRecordings(url: URL): Response {
 
 async function handleApi(request: Request, path: string, url: URL, legacyChunkIngest = false): Promise<Response | null> {
   if (path === "/v1/live-tickets" && request.method === "POST") {
-    return Response.json({ ticket: "mock-live-ticket" });
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    return Response.json({
+      ticket: "mock-live-ticket",
+      url: `/v1/recordings/${String(body.resource_id ?? "")}/stream`,
+      operation: String(body.operation ?? "stream"),
+      expires_in_seconds: 90,
+    });
   }
   if (path === "/v1/models" && request.method === "GET") {
     return Response.json({
@@ -1041,14 +1047,42 @@ const server = Bun.serve({
     return shouldIsolate(url) ? withIsolation(response) : response;
   },
   websocket: {
-    open(ws) {
-      const data = ws.data as { kind: string; id: string };
-      const state = getRecording(data.id);
-      state.subscribers.add(ws);
-      ws.send(JSON.stringify({ type: "snapshot", recording: snapshot(state) }));
+    open(_ws) {
+      // Connections stay pending until the first JSON authentication frame.
     },
     message(ws, message) {
-      const data = ws.data as { kind: string; id: string };
+      const data = ws.data as { kind: string; id: string; authenticated?: boolean };
+      if (!data.authenticated) {
+        let parsed: any = null;
+        if (typeof message === "string") {
+          try {
+            parsed = JSON.parse(message);
+          } catch {
+            parsed = null;
+          }
+        }
+        const ticket =
+          parsed?.type === "authenticate" || parsed?.type === "auth"
+            ? parsed?.ticket ?? parsed?.reconnect_token ?? parsed?.token
+            : null;
+        if (typeof ticket !== "string" || ticket.length === 0) {
+          ws.send(JSON.stringify({ type: "error", code: "auth_required", fatal: true }));
+          ws.close(4401, "auth_required");
+          return;
+        }
+        data.authenticated = true;
+        const state = getRecording(data.id);
+        state.subscribers.add(ws);
+        ws.send(
+          JSON.stringify({
+            type: "authenticated",
+            reconnect_token: `mock-reconnect-${Date.now()}`,
+            expires_in_seconds: 900,
+          }),
+        );
+        ws.send(JSON.stringify({ type: "snapshot", recording: snapshot(state) }));
+        return;
+      }
       if (data.kind !== "stream") return;
       const state = getRecording(data.id);
       if (typeof message !== "string") {

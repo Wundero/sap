@@ -1004,7 +1004,9 @@
               "operation": {
                 "enum": [
                   "stream",
-                  "events"
+                  "events",
+                  "upload",
+                  "download"
                 ],
                 "type": "string"
               },
@@ -1017,6 +1019,14 @@
                   "recording"
                 ],
                 "type": "string"
+              },
+              "user_ref": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1044,6 +1054,14 @@
                   "conversation"
                 ],
                 "type": "string"
+              },
+              "user_ref": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -2535,6 +2553,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "operation": {
+            "type": "string"
+          },
           "ticket": {
             "type": "string"
           },
@@ -2545,6 +2566,7 @@
         "required": [
           "ticket",
           "url",
+          "operation",
           "expires_in_seconds"
         ],
         "type": "object"
@@ -9868,14 +9890,6 @@
             }
           },
           {
-            "in": "query",
-            "name": "ticket",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
             "in": "header",
             "name": "Sap-User-Reference",
@@ -10685,7 +10699,7 @@
             "description": "Permission denied"
           }
         },
-        "summary": "Create a single-use WebSocket ticket",
+        "summary": "Create a short-lived recording capability ticket",
         "tags": [
           "grants"
         ]
@@ -11675,14 +11689,6 @@
             }
           },
           {
-            "in": "query",
-            "name": "ticket",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
             "in": "header",
             "name": "Sap-User-Reference",
@@ -11868,14 +11874,6 @@
             "schema": {
               "format": "int64",
               "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "ticket",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -12256,14 +12254,6 @@
             "schema": {
               "format": "int64",
               "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "ticket",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {

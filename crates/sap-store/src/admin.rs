@@ -448,6 +448,14 @@ impl Store {
         if exists.is_none() {
             return Ok(false);
         }
+        sqlx::query("DELETE FROM live_tickets WHERE app_id = $1")
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM recording_reconnect_tokens WHERE app_id = $1")
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "DELETE FROM api_keys WHERE principal_id IN \
                      (SELECT id FROM principals WHERE app_id = $1)",

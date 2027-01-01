@@ -517,7 +517,7 @@ describe("remaining public wrappers", () => {
         client.grants.createLiveTicket({
           resource_kind: "recording",
           resource_id: "22222222-2222-4222-8222-222222222222",
-          operation: "download" as "stream",
+          operation: "bogus" as "stream",
         }),
       () => client.tts.stream({ text: "" }),
       () => client.tts.stream({ text: "ok", extra: true } as unknown as { text: string }),

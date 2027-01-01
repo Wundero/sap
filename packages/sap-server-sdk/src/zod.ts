@@ -281,13 +281,15 @@ export const CreateJobSchema = z.object({
 }).strict();
 
 export const CreateLiveTicketSchema = z.union([z.object({
-  operation: z.enum(["stream","events"]),
+  operation: z.enum(["stream","events","upload","download"]),
   resource_id: z.uuid(),
-  resource_kind: z.enum(["recording"])
+  resource_kind: z.enum(["recording"]),
+  user_ref: z.string().min(1).max(512).nullable().optional()
 }).strict(), z.object({
   operation: z.enum(["stream"]),
   resource_id: z.uuid(),
-  resource_kind: z.enum(["conversation"])
+  resource_kind: z.enum(["conversation"]),
+  user_ref: z.string().min(1).max(512).nullable().optional()
 }).strict()]);
 
 export const CreateManagedAppSchema = z.object({
@@ -795,6 +797,7 @@ export const LimitsViewSchema = z.object({
 
 export const LiveTicketSchema = z.object({
   expires_in_seconds: z.number().int(),
+  operation: z.string(),
   ticket: z.string(),
   url: z.string()
 }).loose();

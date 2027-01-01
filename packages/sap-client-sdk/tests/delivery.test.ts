@@ -23,7 +23,7 @@ class FakeWebSocket {
 
   public readyState = 0;
   public readonly url: string;
-  public readonly sent: ArrayBuffer[] = [];
+  public readonly sent: Array<ArrayBuffer | string> = [];
   public onopen: ((event: unknown) => void) | null = null;
   public onmessage: ((event: MessageEvent) => void) | null = null;
   public onerror: ((event: unknown) => void) | null = null;
@@ -36,7 +36,7 @@ class FakeWebSocket {
     setTimeout(() => behavior(this), 0);
   }
 
-  public send(data: ArrayBuffer): void {
+  public send(data: ArrayBuffer | string): void {
     this.sent.push(data);
   }
 
@@ -411,9 +411,17 @@ test("test_auth_expiry_triggers_refresh", async () => {
   };
   const manager = makeManager(config);
   await manager.start();
-  await until(() => FakeWebSocket.instances.length >= 2);
+  await until(() =>
+    FakeWebSocket.instances.some((ws) =>
+      ws.sent.some(
+        (data) => typeof data === "string" && data.includes("Bearer token-2"),
+      ),
+    ),
+  );
   expect(refreshed).toBe(true);
-  const last = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
-  expect(last?.url).toContain("ticket=ticket");
-  expect(decodeURIComponent(last?.url ?? "")).toContain("Bearer token-2");
+  const last = FakeWebSocket.instances.find((ws) =>
+    ws.sent.some((data) => typeof data === "string" && data.includes("Bearer token-2")),
+  );
+  expect(last?.url).not.toContain("ticket=");
+  manager.abort();
 });

@@ -691,6 +691,7 @@ pub(crate) struct JobIds {
 pub(crate) struct LiveTicket {
     pub ticket: String,
     pub url: String,
+    pub operation: String,
     pub expires_in_seconds: i64,
 }
 
@@ -1964,6 +1965,8 @@ impl GrantRole {
 pub(crate) enum RecordingTicketOperation {
     Stream,
     Events,
+    Upload,
+    Download,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1978,18 +1981,25 @@ pub(crate) enum CreateLiveTicket {
     Recording {
         resource_id: Uuid,
         operation: RecordingTicketOperation,
+        #[serde(default)]
+        user_ref: Option<String>,
     },
     Conversation {
         resource_id: Uuid,
         operation: ConversationTicketOperation,
+        #[serde(default)]
+        user_ref: Option<String>,
     },
 }
 
 impl utoipa::PartialSchema for CreateLiveTicket {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::schema::{
-            AdditionalProperties, ObjectBuilder, OneOfBuilder, Schema, Type,
+            AdditionalProperties, ObjectBuilder, OneOfBuilder, Schema, SchemaType, Type,
         };
+        let nullable_string = [Type::String, Type::Null]
+            .into_iter()
+            .collect::<SchemaType>();
         let recording = ObjectBuilder::new()
             .schema_type(Type::Object)
             .additional_properties(Some(AdditionalProperties::FreeForm(false)))
@@ -2011,7 +2021,14 @@ impl utoipa::PartialSchema for CreateLiveTicket {
                 "operation",
                 ObjectBuilder::new()
                     .schema_type(Type::String)
-                    .enum_values(Some(["stream", "events"])),
+                    .enum_values(Some(["stream", "events", "upload", "download"])),
+            )
+            .property(
+                "user_ref",
+                ObjectBuilder::new()
+                    .schema_type(nullable_string.clone())
+                    .min_length(Some(1))
+                    .max_length(Some(512)),
             )
             .required("resource_kind")
             .required("resource_id")
@@ -2039,6 +2056,13 @@ impl utoipa::PartialSchema for CreateLiveTicket {
                 ObjectBuilder::new()
                     .schema_type(Type::String)
                     .enum_values(Some(["stream"])),
+            )
+            .property(
+                "user_ref",
+                ObjectBuilder::new()
+                    .schema_type(nullable_string.clone())
+                    .min_length(Some(1))
+                    .max_length(Some(512)),
             )
             .required("resource_kind")
             .required("resource_id")

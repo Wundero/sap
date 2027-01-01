@@ -614,17 +614,21 @@ validated here for the spend-limit and pricing slices to consume when those feat
   `sapg_` credential. Re-mint with `POST /v1/recordings/{id}/grants` or
   `POST /v1/conversations/{id}/grants` and revoke with `DELETE /v1/grants/{id}` (requires
   `grants:manage`). TTS requests can be pre-created at `POST /v1/tts/requests` and streamed
-  at `POST /v1/tts/requests/{id}/stream`. Browser WebSockets request a one-use `sapt_`
-  ticket with `POST /v1/live-tickets` (app API keys or grants for owned recordings,
-  conversations, and recording event streams); long-lived credentials are never placed in
-  URLs. Non-browser WebSocket clients may use the `Authorization` header. Direct-user
-  credentials work only on their bound resource and cannot list, delete, or manage
-  resources. The SDK `RecordingObserver` mints an events ticket per connection and
+  at `POST /v1/tts/requests/{id}/stream`. App credentials mint short-lived `sapt_`
+  recording capabilities with `POST /v1/live-tickets` for one operation (`upload`,
+  `download`, `stream`, or `events`) and the bound app user. Browser HTTP uploads and
+  downloads use `Authorization: Bearer`, with download always requiring a separate
+  capability. Browser WebSockets open without credentials in the URL and authenticate
+  with a single-use per-socket first JSON message, then receive a hashed rotating `sapr_`
+  reconnect token bound to the exact session and operation. Non-browser WebSocket clients
+  may use the `Authorization` header. Direct-user credentials work only on their bound
+  resource and cannot list, delete, or manage resources. The SDK `RecordingObserver` mints
+  an events ticket per connection and reuses its reconnect token, and
   `createProxyAssetResolver` accepts a `CredentialProvider` or injected headers.
 - Sysadmins set durable limits with `POST /v1/admin/quotas` using
   `{tenant_id, app_id?, user_ref?, dimension, limit_value}`. `limit_value: -1` is
   unlimited. `requests_per_minute` is enforced as a fixed UTC-minute window on every
-  authenticated app/grant request and ticket-authenticated handshake; `uploaded_bytes_month`
+  authenticated app/grant/capability request and authenticated handshake; `uploaded_bytes_month`
   is reserved before audio, chunk, and speaker sample storage (settled to actual stored
   size for `/v1/audio`), `tts_characters_month` before synthesis starts (including
   conversation turns and sockets), and `ws_connections` while a recording, session, or
@@ -639,7 +643,7 @@ validated here for the spend-limit and pricing slices to consume when those feat
   scopes. Reservations that are not settled are released after their expiry by the
   periodic reconciler.
 
-API keys, grants, tickets, and OIDC mappings are stored hashed/durably in Postgres rather
+API keys, grants, capability tickets, reconnect tokens, and OIDC mappings are stored hashed/durably in Postgres rather
 than in the configuration file. Protect process environment and config file permissions for
 secrets supplied at startup; external secret-manager references are future work. See
 [auth-and-quotas.md](auth-and-quotas.md) for the explicit deferred-items list (OAuth token

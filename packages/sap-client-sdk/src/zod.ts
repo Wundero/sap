@@ -281,13 +281,15 @@ export const CreateJobSchema = z.object({
 }).strict();
 
 export const CreateLiveTicketSchema = z.union([z.object({
-  operation: z.enum(["stream","events"]),
+  operation: z.enum(["stream","events","upload","download"]),
   resource_id: z.uuid(),
-  resource_kind: z.enum(["recording"])
+  resource_kind: z.enum(["recording"]),
+  user_ref: z.string().min(1).max(512).nullable().optional()
 }).strict(), z.object({
   operation: z.enum(["stream"]),
   resource_id: z.uuid(),
-  resource_kind: z.enum(["conversation"])
+  resource_kind: z.enum(["conversation"]),
+  user_ref: z.string().min(1).max(512).nullable().optional()
 }).strict()]);
 
 export const CreateManagedAppSchema = z.object({
@@ -353,6 +355,12 @@ export const CreateSessionSchema = z.object({
     local: TrackRefSchema,
     remote: TrackRefSchema
   }).strict()).optional()
+}).strict();
+
+export const CreateSignupRequestSchema = z.object({
+  email: z.string(),
+  invite_token: z.string().nullable().optional(),
+  tenant_name: z.string()
 }).strict();
 
 export const CreateSpeakerSchema = z.object({
@@ -721,9 +729,19 @@ export const EmailVerificationConfirmRequestSchema = z.object({
   token: z.string()
 }).strict();
 
+export const SignupCredentialSchema = z.object({
+  id: z.uuid(),
+  key: z.string(),
+  principal_id: z.uuid(),
+  scopes: z.array(z.string()),
+  tenant_id: z.uuid()
+}).loose();
+
 export const EmailVerificationConfirmedSchema = z.object({
   contact_id: z.uuid().nullable(),
+  credential: SignupCredentialSchema.nullable().optional(),
   purpose: z.string(),
+  signup_status: z.string().nullable().optional(),
   tenant_id: z.uuid().nullable(),
   verified: z.boolean()
 }).loose();
@@ -779,6 +797,7 @@ export const LimitsViewSchema = z.object({
 
 export const LiveTicketSchema = z.object({
   expires_in_seconds: z.number().int(),
+  operation: z.string(),
   ticket: z.string(),
   url: z.string()
 }).loose();
@@ -1109,6 +1128,10 @@ export const RecordingTranscriptSchema = z.object({
   status: z.enum(["recording","uploading","processing","ready","partial","failed"])
 }).loose();
 
+export const RecoverSignupRequestSchema = z.object({
+  email: z.string()
+}).strict();
+
 export const RedeliveredWebhookSchema = z.object({
   id: z.uuid()
 }).loose();
@@ -1205,6 +1228,20 @@ export const SetSpendLimitRequestSchema = z.object({
   limit_usd: z.string().nullable(),
   reason: z.string().optional()
 }).strict();
+
+export const SignupAcceptedSchema = z.object({
+  accepted: z.boolean()
+}).loose();
+
+export const SignupOptionsSchema = z.object({
+  invite_required: z.boolean(),
+  mode: z.string()
+}).loose();
+
+export const SignupVerificationOutcomeSchema = z.object({
+  status: z.string(),
+  tenant_id: z.uuid().nullable()
+}).loose();
 
 export const SpeakerSchema = z.object({
   candidate_names: CandidateNamesSchema,

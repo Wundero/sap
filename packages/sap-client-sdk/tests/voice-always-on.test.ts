@@ -18,6 +18,7 @@ import {
   VoiceSessionError,
   type VoicePcmCapture,
   type VoicePcmFrame,
+  type VoiceScheduler,
   type VoiceSessionOptions,
   type VoiceTranscriber,
   type VoiceTranscriptionResult,
@@ -227,6 +228,42 @@ async function until(predicate: () => boolean, timeoutMs = 2000): Promise<void> 
     if (Date.now() > deadline) throw new Error("condition timed out");
     await sleep(5);
   }
+}
+
+function manualScheduler(): {
+  scheduler: VoiceScheduler;
+  advance(ms: number): void;
+} {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map<unknown, { at: number; callback: () => void }>();
+  return {
+    scheduler: {
+      now: () => now,
+      setTimeout(callback, ms) {
+        const handle = nextId++;
+        timers.set(handle, { at: now + ms, callback });
+        return handle;
+      },
+      clearTimeout(handle) {
+        timers.delete(handle);
+      },
+    },
+    advance(ms) {
+      now += ms;
+      for (;;) {
+        let next: [unknown, { at: number; callback: () => void }] | undefined;
+        for (const entry of timers) {
+          if (entry[1].at <= now && (next === undefined || entry[1].at < next[1].at)) {
+            next = entry;
+          }
+        }
+        if (next === undefined) break;
+        timers.delete(next[0]);
+        next[1].callback();
+      }
+    },
+  };
 }
 
 function fakeDevices() {
@@ -455,6 +492,7 @@ describe("voice session always-on", () => {
     await until(() => turns.length === 1);
     expect(turns).toEqual(["conversation reply 1"]);
     expect(main.fullCalls).toHaveLength(1);
+    expect(main.callOptions[0]?.terms).toBeUndefined();
     const expectedPostWakeSamples = postWakeFrames.reduce((sum, value) => sum + value, 0);
     expect(main.fullCalls[0]!.length).toBe(expectedPostWakeSamples);
     expect(transcripts.at(-1)).toBe("conversation reply 1");
@@ -789,6 +827,70 @@ describe("voice session always-on", () => {
     expect(interrupted.at(-1)?.reason).toBe("wake-timeout");
     expect(session.getState().wake).toMatchObject({ waiting: true, awake: false });
     expect(session.getState().state).toBe("listening");
+    await session.close();
+  });
+
+  test("wake phrase is not passed as a term to normal PTT transcription", async () => {
+    const transcriber = new ScriptedTranscriber({
+      local: true,
+      result: () => ({ text: "ptt command" }),
+    });
+    const { session, captures } = makeHarness({
+      mode: "push-to-talk",
+      wakePhrase: "hey sap",
+      transcriber,
+      minPressMs: 0,
+      releaseTailMs: 0,
+    });
+    await session.start();
+    const capture = captures[0]!;
+    session.pressPushToTalk();
+    capture.emit(frame(100, 0.2));
+    session.releasePushToTalk();
+    await until(() => transcriber.fullCalls.length === 1);
+    expect(transcriber.callOptions[0]?.terms).toBeUndefined();
+    await session.close();
+  });
+
+  test("quiet timeout is not refreshed when playback finishes", async () => {
+    const clock = manualScheduler();
+    const detector = new ScriptedTranscriber({
+      local: true,
+      result: () => ({ text: "hey sap" }),
+    });
+    const main = new ScriptedTranscriber({
+      local: true,
+      result: () => ({ text: "turn done" }),
+    });
+    const { session, captures, context } = makeHarness({
+      transcriber: main,
+      wakeDetector: detector,
+      wakePhrase: "hey sap",
+      wakeQuietMs: 1000,
+      scheduler: clock.scheduler,
+    });
+    const wakeEvents: VoiceWakeEvent[] = [];
+    session.on("wake", (event) => wakeEvents.push(event));
+    await session.start();
+    const capture = captures[0]!;
+    await emitUtterance(capture, 2);
+    await until(() => wakeEvents.some((event) => event.reason === "phrase"));
+
+    // A reply starting at 600 ms resets the quiet timer to 1600 ms.
+    clock.advance(600);
+    const speaking = session.speak("short reply");
+    await until(() => context.sources.length > 0);
+    clock.advance(300);
+    context.advance(0.3);
+    await speaking;
+    expect(session.getState().state).toBe("listening");
+
+    // Playback ending at 900 ms must not re-arm the timer to 1900 ms.
+    clock.advance(699);
+    expect(wakeEvents.some((event) => event.reason === "quiet-timeout")).toBe(false);
+    clock.advance(1);
+    expect(wakeEvents.at(-1)?.reason).toBe("quiet-timeout");
+    expect(session.getState().wake.waiting).toBe(true);
     await session.close();
   });
 

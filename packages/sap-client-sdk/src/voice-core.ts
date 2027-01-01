@@ -799,8 +799,6 @@ export class VoiceCore {
         this.rememberSpoken(spokenText);
         if (!this.closed && this.state === "agent-speaking") {
           this.transition("listening");
-        } else {
-          this.armWakeQuietTimer();
         }
       }
       return {
@@ -947,7 +945,6 @@ export class VoiceCore {
         startedAt: this.deps.scheduler.now(),
       };
       this.pendingBarge = pending;
-      this.clearWakeQuietTimer();
       if (pending.voicedMs >= this.deps.conversation.speechStartMs) {
         this.startBargeTurnFromPending(pending);
       }
@@ -1033,6 +1030,7 @@ export class VoiceCore {
     };
     this.conversationTurn = turn;
     this.clearWakeQuietTimer();
+    if (!wakeCheck) this.armWakeQuietTimer();
     if (!wakeCheck && this.state !== "user-speaking") this.transition("user-speaking");
     if (!wakeCheck) this.startConversationLive(turn);
     const maxTurnMs = this.deps.conversation.maxTurnMs;
@@ -1306,7 +1304,6 @@ export class VoiceCore {
       this.conversationTurn = null;
       if (unconfirmedBarge) this.resumeAfterFalseAlarm();
       else if (this.state === "thinking") this.transition("listening");
-      else this.armWakeQuietTimer();
       return;
     }
     try {
@@ -1316,7 +1313,6 @@ export class VoiceCore {
       try {
         result = await this.deps.transcriber.transcribe(samples, {
           signal: turn.abort.signal,
-          ...(this.wakePhrase === null ? {} : { terms: [this.wakePhrase] }),
           onUpdate: (update) => {
             if (!this.isConversationActive(turn) || turn.abort.signal.aborted) return;
             if (unconfirmedBarge) {
@@ -1362,13 +1358,11 @@ export class VoiceCore {
           this.conversationTurn = null;
           this.emitBackchannel(finalText, false);
           if (this.state === "thinking") this.transition("listening");
-          else this.armWakeQuietTimer();
           return;
         }
         if (finalText.length === 0 || this.isEchoText(finalText)) {
           this.conversationTurn = null;
           if (this.state === "thinking") this.transition("listening");
-          else this.armWakeQuietTimer();
           return;
         }
       }
@@ -1385,7 +1379,6 @@ export class VoiceCore {
         signal: turn.turnAbort.signal,
       });
       if (this.state === "thinking") this.transition("listening");
-      else this.armWakeQuietTimer();
     } catch (error) {
       if (!this.isConversationActive(turn) || turn.abort.signal.aborted) return;
       const failure =
@@ -1489,13 +1482,11 @@ export class VoiceCore {
       if (this.state === "user-speaking" || this.state === "thinking") {
         this.transition("agent-speaking");
       }
-      this.armWakeQuietTimer();
       return;
     }
     if (this.state === "user-speaking" || this.state === "thinking") {
       this.transition("listening");
     }
-    this.armWakeQuietTimer();
   }
 
   private isConversationActive(turn: ConversationTurn): boolean {
@@ -1770,7 +1761,6 @@ export class VoiceCore {
       try {
         result = await this.deps.transcriber.transcribe(samples, {
           signal: turn.abort.signal,
-          ...(this.wakePhrase === null ? {} : { terms: [this.wakePhrase] }),
           onUpdate: (update) => {
             if (!this.isActive(turn) || turn.abort.signal.aborted) return;
             this.emitTranscript(update);
@@ -1879,16 +1869,6 @@ export class VoiceCore {
     this.error = nextError;
     if (previous !== next) {
       this.deps.emit("state-change", { state: next, previous, mode: this.mode });
-    }
-    if (
-      next === "listening" &&
-      this.isWakeGated() &&
-      this.wakeAwake &&
-      this.conversationTurn === null &&
-      this.activeTurn === null &&
-      this.pendingBarge === null
-    ) {
-      this.armWakeQuietTimer();
     }
   }
 }

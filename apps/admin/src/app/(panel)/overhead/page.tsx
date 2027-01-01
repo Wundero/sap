@@ -71,6 +71,7 @@ export default async function OverheadPage({
         (row) => row.billing_class === "overhead" || row.billing_class === "idle",
       )
     : [];
+  const trendTruncated = trend.ok && trend.data.next_cursor !== null;
 
   return (
     <div className="space-y-6">
@@ -206,7 +207,9 @@ export default async function OverheadPage({
 
       <Section
         title="Overhead trend"
-        description={`Idle and overhead raw cost per ${filters.step} bucket by cause.`}
+        description={`Idle and overhead raw cost per ${filters.step} bucket by cause.${
+          trendTruncated ? " Showing the first 500 rows; narrow the date range for a complete trend." : ""
+        }`}
       >
         {!trend.ok ? (
           <ReportError

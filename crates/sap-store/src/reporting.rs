@@ -776,7 +776,7 @@ impl Store {
                 query = query.bind(Option::<&str>::None);
             }
         }
-        query = query.bind(filter.limit.clamp(1, 500) + 1);
+        query = query.bind(filter.limit.clamp(1, 100_000) + 1);
         let rows = query.fetch_all(&self.pool).await?;
         rows.iter()
             .map(|row| {
@@ -963,7 +963,7 @@ impl Store {
                 query = query.bind(Option::<&str>::None);
             }
         }
-        query = query.bind(filter.limit.clamp(1, 500) + 1);
+        query = query.bind(filter.limit.clamp(1, 100_000) + 1);
         let rows = query.fetch_all(&self.pool).await?;
         rows.iter()
             .map(|row| {
@@ -1103,7 +1103,7 @@ impl Store {
         .bind(filter.to.as_deref())
         .bind(filter.machine.as_deref())
         .bind(filter.cursor.as_deref())
-        .bind(filter.limit.clamp(1, 500) + 1)
+        .bind(filter.limit.clamp(1, 100_000) + 1)
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -1213,7 +1213,7 @@ impl Store {
                 .and_then(|cursor| cursor.values.get(1))
                 .map_or("", String::as_str),
         )
-        .bind(filter.limit.clamp(1, 500) + 1)
+        .bind(filter.limit.clamp(1, 100_000) + 1)
         .fetch_all(&self.pool)
         .await?;
         rows.iter()
@@ -1271,7 +1271,17 @@ impl Store {
     ) -> Result<AdminPerformanceData, StoreError> {
         let bucket_expr = filter.step.map_or_else(
             || "NULL::timestamptz".to_owned(),
-            |step| step.bucket_expr("p.minute"),
+            |step| match step {
+                AdminReportStep::Hour => {
+                    "date_trunc('hour', p.minute AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'".to_owned()
+                }
+                AdminReportStep::Day => {
+                    "date_trunc('day', p.minute AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'".to_owned()
+                }
+                AdminReportStep::Month => {
+                    "date_trunc('month', p.minute AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'".to_owned()
+                }
+            },
         );
         let bucket_text = format!(
             "to_char(({bucket_expr}) AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')"

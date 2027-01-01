@@ -364,6 +364,29 @@ impl Drop for ActiveRequest {
     }
 }
 
+struct TrackedStreamingSession {
+    inner: Box<dyn sap_processing::StreamingSession>,
+    _guard: ActiveRequest,
+}
+
+#[async_trait]
+impl sap_processing::StreamingSession for TrackedStreamingSession {
+    async fn push_pcm(
+        &mut self,
+        pcm: &[i16],
+    ) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+        self.inner.push_pcm(pcm).await
+    }
+
+    async fn finish(&mut self) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+        self.inner.finish().await
+    }
+
+    fn last_first_text_ms(&self) -> Option<u64> {
+        self.inner.last_first_text_ms()
+    }
+}
+
 #[async_trait]
 impl Transcriber for LoadTrackingTranscriber {
     async fn transcribe(
@@ -375,6 +398,14 @@ impl Transcriber for LoadTrackingTranscriber {
         self.inner.transcribe(audio, policy).await
     }
 
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
+        let _guard = self.enter();
+        self.inner.transcribe_batch(clips, policy).await
+    }
     async fn transcribe_tracked(
         &self,
         audio: AudioInput<'_>,
@@ -416,6 +447,23 @@ impl Transcriber for LoadTrackingTranscriber {
         self.inner.supports_source()
     }
 
+    fn supports_reader(&self) -> bool {
+        self.inner.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let _guard = self.enter();
+        self.inner
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         self.inner.models()
     }
@@ -441,8 +489,12 @@ impl Transcriber for LoadTrackingTranscriber {
         &self,
         language: Option<&str>,
     ) -> Result<Box<dyn sap_processing::StreamingSession>, TranscribeError> {
-        let _guard = self.enter();
-        self.inner.open_stream(language).await
+        let guard = self.enter();
+        let inner = self.inner.open_stream(language).await?;
+        Ok(Box::new(TrackedStreamingSession {
+            inner,
+            _guard: guard,
+        }))
     }
 }
 
@@ -484,6 +536,227 @@ mod tests {
                 languages: Vec::new(),
             })
         }
+    }
+
+    struct BatchForwardingProbe {
+        tracked_calls: Arc<AtomicU32>,
+        output_calls: Arc<AtomicU32>,
+        batch_calls: Arc<AtomicU32>,
+    }
+
+    #[async_trait]
+    impl Transcriber for BatchForwardingProbe {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            Err(TranscribeError::new("single path should not be used"))
+        }
+
+        async fn transcribe_batch(
+            &self,
+            clips: &[AudioInput<'_>],
+            _policy: &TranscribePolicy,
+        ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
+            self.batch_calls.fetch_add(1, Ordering::SeqCst);
+            clips
+                .iter()
+                .map(|_| {
+                    Ok(sap_domain::Transcript {
+                        status: sap_domain::TranscriptStatus::Final,
+                        language: Some("en".into()),
+                        languages: Vec::new(),
+                        utterances: Vec::new(),
+                        model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
+                        warnings: Vec::new(),
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
+                        invented_text_removed: Default::default(),
+                    })
+                })
+                .collect()
+        }
+
+        async fn transcribe_tracked(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            stages: Option<&dyn sap_processing::StageStore>,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            assert!(stages.is_some(), "tracked stage store must be forwarded");
+            self.tracked_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                languages: Vec::new(),
+                utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
+                invented_text_removed: Default::default(),
+            })
+        }
+
+        async fn transcribe_output(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            stages: Option<&dyn sap_processing::StageStore>,
+        ) -> Result<sap_processing::TranscriptionOutput, TranscribeError> {
+            assert!(stages.is_some(), "output stage store must be forwarded");
+            self.output_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(sap_processing::TranscriptionOutput {
+                transcript: sap_domain::Transcript {
+                    status: sap_domain::TranscriptStatus::Final,
+                    language: Some("en".into()),
+                    languages: Vec::new(),
+                    utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
+                    invented_text_removed: Default::default(),
+                },
+                speaker_embeddings: Vec::new(),
+                embedding_model_id: Some("embedding-model".into()),
+            })
+        }
+
+        fn models(&self) -> Vec<sap_processing::ModelInfo> {
+            vec![sap_processing::ModelInfo::new("asr-model", "1")]
+        }
+    }
+
+    struct DummyStages;
+
+    #[async_trait]
+    impl sap_processing::StageStore for DummyStages {
+        async fn load_stage(
+            &self,
+            _stage: &str,
+            _stage_index: i64,
+            _models: &serde_json::Value,
+        ) -> Result<Option<serde_json::Value>, TranscribeError> {
+            Ok(None)
+        }
+
+        async fn save_stage(
+            &self,
+            _stage: &str,
+            _stage_index: i64,
+            _models: &serde_json::Value,
+            _result: &serde_json::Value,
+        ) -> Result<(), TranscribeError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn load_tracking_forwards_tracked_output_batch_embeddings_and_models() {
+        let tracked_calls = Arc::new(AtomicU32::new(0));
+        let output_calls = Arc::new(AtomicU32::new(0));
+        let batch_calls = Arc::new(AtomicU32::new(0));
+        let active = Arc::new(AtomicU32::new(0));
+        let inner: Arc<dyn Transcriber> = Arc::new(BatchForwardingProbe {
+            tracked_calls: tracked_calls.clone(),
+            output_calls: output_calls.clone(),
+            batch_calls: batch_calls.clone(),
+        });
+        let tracking = LoadTrackingTranscriber::new(inner, active.clone());
+        let audio = AudioInput {
+            bytes: b"audio",
+            media_type: "audio/wav",
+        };
+        let stages = DummyStages;
+        tracking
+            .transcribe_tracked(audio, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        let output = tracking
+            .transcribe_output(audio, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(
+            output.embedding_model_id.as_deref(),
+            Some("embedding-model")
+        );
+        let batch = tracking
+            .transcribe_batch(&[audio], &TranscribePolicy::default())
+            .await;
+        assert_eq!(batch.len(), 1);
+        assert!(batch[0].is_ok());
+        assert_eq!(
+            tracking.models()[0].model,
+            "asr-model",
+            "wrapper must expose inner model metadata"
+        );
+        assert_eq!(tracked_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(output_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    struct GuardProbeSession;
+
+    #[async_trait]
+    impl sap_processing::StreamingSession for GuardProbeSession {
+        async fn push_pcm(
+            &mut self,
+            _pcm: &[i16],
+        ) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+            Ok(Vec::new())
+        }
+
+        async fn finish(&mut self) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct GuardProbeTranscriber;
+
+    #[async_trait]
+    impl Transcriber for GuardProbeTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            Err(TranscribeError::new("unused"))
+        }
+
+        fn supports_streaming(&self) -> bool {
+            true
+        }
+
+        async fn open_stream(
+            &self,
+            _language: Option<&str>,
+        ) -> Result<Box<dyn sap_processing::StreamingSession>, TranscribeError> {
+            Ok(Box::new(GuardProbeSession))
+        }
+    }
+
+    #[tokio::test]
+    async fn load_tracking_counts_active_open_streams_until_dropped() {
+        let active = Arc::new(AtomicU32::new(0));
+        let inner: Arc<dyn Transcriber> = Arc::new(GuardProbeTranscriber);
+        let tracking = LoadTrackingTranscriber::new(inner, active.clone());
+        let session = tracking.open_stream(None).await.unwrap();
+        assert_eq!(
+            active.load(Ordering::Relaxed),
+            1,
+            "open live stream should hold an active request"
+        );
+        drop(session);
+        assert_eq!(active.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -841,6 +1114,9 @@ size_bytes = 1048576
                     consecutive_crashes: u32::from(!loaded),
                     requests_total: 0,
                     failures_total: 0,
+                    batch_requests_total: 0,
+                    clips_total: 0,
+                    max_batch_clips: 0,
                     last_error: None,
                     models: BTreeMap::from([(
                         "asr".to_owned(),

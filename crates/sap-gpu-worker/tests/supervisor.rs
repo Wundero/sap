@@ -87,10 +87,18 @@ async fn normal_batch_returns_transcripts() {
     assert_eq!(results.len(), 2);
     assert_eq!(clip_text(results[0].as_ref().unwrap()), "one");
     assert_eq!(clip_text(results[1].as_ref().unwrap()), "two");
+    assert_eq!(
+        log_count(&log, "batch asr 2"),
+        1,
+        "child must route the batch through Engine::transcribe_batch once"
+    );
     let health = supervisor.health_snapshot();
     assert!(health.healthy);
     assert_eq!(health.crashes_total, 0);
     assert_eq!(health.requests_total, 1);
+    assert_eq!(health.batch_requests_total, 1);
+    assert_eq!(health.clips_total, 2);
+    assert_eq!(health.max_batch_clips, 2);
     let metrics = health.prometheus_text();
     assert!(metrics.contains("sap_gpu_healthy 1"), "{metrics}");
     assert!(
@@ -102,6 +110,61 @@ async fn normal_batch_returns_transcripts() {
     assert!(
         metrics.contains("sap_gpu_child_crashes_total 0"),
         "{metrics}"
+    );
+    assert!(
+        metrics.contains("sap_gpu_batch_requests_total 1"),
+        "{metrics}"
+    );
+    assert!(metrics.contains("sap_gpu_clips_total 2"), "{metrics}");
+    assert!(metrics.contains("sap_gpu_batch_max_clips 2"), "{metrics}");
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn gpu_transcriber_batches_valid_clips_and_isolates_decode_errors() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = Arc::new(GpuSupervisor::new(config(&log, &[])));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let transcriber = GpuTranscriber::new(
+        supervisor.clone(),
+        "asr",
+        "1.0.0",
+        "q4_k_m",
+        Some("asr@1.0.0".into()),
+        &["en".to_owned()],
+    );
+    let first = pcm16k_to_wav(&vec![100_i16; 1600]).unwrap();
+    let second = pcm16k_to_wav(&vec![200_i16; 1600]).unwrap();
+    let invalid = b"not audio".to_vec();
+    let clips = [
+        AudioInput {
+            bytes: &first,
+            media_type: "audio/wav",
+        },
+        AudioInput {
+            bytes: &invalid,
+            media_type: "audio/wav",
+        },
+        AudioInput {
+            bytes: &second,
+            media_type: "audio/wav",
+        },
+    ];
+    let results = transcriber
+        .transcribe_batch(&clips, &TranscribePolicy::default())
+        .await;
+    assert_eq!(results.len(), 3);
+    assert!(results[0].is_ok(), "{:?}", results[0]);
+    assert!(
+        results[1].is_err(),
+        "invalid audio decode must fail only its slot"
+    );
+    assert!(results[2].is_ok(), "{:?}", results[2]);
+    assert_eq!(
+        log_count(&log, "batch asr 2"),
+        1,
+        "valid clips must travel in one child batch"
     );
     supervisor.shutdown().await;
 }

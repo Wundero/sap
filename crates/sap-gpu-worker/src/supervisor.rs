@@ -211,6 +211,12 @@ pub struct GpuHealthSnapshot {
     pub requests_total: u64,
     /// Requests that failed normally or crashed.
     pub failures_total: u64,
+    /// Requests carrying more than one clip.
+    pub batch_requests_total: u64,
+    /// Total clips dispatched, including retries.
+    pub clips_total: u64,
+    /// Largest clips-per-request batch observed.
+    pub max_batch_clips: u64,
     /// Last crash reason.
     pub last_error: Option<String>,
     /// Per-model health keyed by model id.
@@ -269,6 +275,23 @@ impl GpuHealthSnapshot {
         output.push_str("# TYPE sap_gpu_failures_total counter\n");
         let _ = writeln!(output, "sap_gpu_failures_total {}", self.failures_total);
         output.push_str(
+            "# HELP sap_gpu_batch_requests_total Total GPU transcription requests carrying multiple clips.\n",
+        );
+        output.push_str("# TYPE sap_gpu_batch_requests_total counter\n");
+        let _ = writeln!(
+            output,
+            "sap_gpu_batch_requests_total {}",
+            self.batch_requests_total
+        );
+        output
+            .push_str("# HELP sap_gpu_clips_total Total GPU clips dispatched including retries.\n");
+        output.push_str("# TYPE sap_gpu_clips_total counter\n");
+        let _ = writeln!(output, "sap_gpu_clips_total {}", self.clips_total);
+        output
+            .push_str("# HELP sap_gpu_batch_max_clips Largest clips-per-request batch observed.\n");
+        output.push_str("# TYPE sap_gpu_batch_max_clips gauge\n");
+        let _ = writeln!(output, "sap_gpu_batch_max_clips {}", self.max_batch_clips);
+        output.push_str(
             "# HELP sap_gpu_model_ready Whether each configured GPU model is loaded and ready.\n",
         );
         output.push_str("# TYPE sap_gpu_model_ready gauge\n");
@@ -304,6 +327,9 @@ struct HealthState {
     consecutive_crashes: u32,
     requests_total: u64,
     failures_total: u64,
+    batch_requests_total: u64,
+    clips_total: u64,
+    max_batch_clips: u64,
     last_error: Option<String>,
     models: BTreeMap<String, ModelHealth>,
     explicitly_unloaded: BTreeSet<String>,
@@ -528,6 +554,9 @@ impl GpuSupervisor {
             consecutive_crashes: health.consecutive_crashes,
             requests_total: health.requests_total,
             failures_total: health.failures_total,
+            batch_requests_total: health.batch_requests_total,
+            clips_total: health.clips_total,
+            max_batch_clips: health.max_batch_clips,
             last_error: health.last_error.clone(),
             models: health.models.clone(),
         }
@@ -1156,20 +1185,39 @@ impl GpuSupervisor {
         if clips.is_empty() {
             return Ok(Vec::new());
         }
+        let mut all_results = Vec::new();
+        for prepared in prepare_batches(clips, super::protocol::MAX_FRAME_BYTES) {
+            match prepared {
+                PreparedBatch::Oversize(message) => all_results.push(Err(message)),
+                PreparedBatch::Request(chunk) => {
+                    let mut results = self.transcribe_batch_chunk(model, chunk).await?;
+                    all_results.append(&mut results);
+                }
+            }
+        }
+        Ok(all_results)
+    }
+
+    #[allow(clippy::significant_drop_tightening)]
+    async fn transcribe_batch_chunk(
+        &self,
+        model: &str,
+        clips: Vec<Clip>,
+    ) -> Result<Vec<Result<Transcript, String>>, GpuError> {
         let slot = self.slot_for(model).await;
         let mut state = slot.state.lock().await;
         let attempt = self.try_transcribe(&mut state, model, &clips).await;
         match attempt {
             TranscribeAttempt::Success(results) => {
-                self.record_attempt_success(model, &results);
+                self.record_attempt_success(model, &results, clips.len());
                 Ok(results)
             }
             TranscribeAttempt::NormalError(message) => {
-                self.record_attempt_normal_error(model, &message);
+                self.record_attempt_normal_error(model, &message, clips.len());
                 Ok(clips.iter().map(|_| Err(message.clone())).collect())
             }
             TranscribeAttempt::Crash(reason) => {
-                self.record_attempt_crash_request();
+                self.record_attempt_crash_request(clips.len());
                 self.handle_crash(&mut state, reason.clone()).await?;
                 let mut results = Vec::with_capacity(clips.len());
                 for clip in clips {
@@ -1215,17 +1263,17 @@ impl GpuSupervisor {
                 .await
             {
                 TranscribeAttempt::Success(mut results) => {
-                    self.record_attempt_success(model, &results);
+                    self.record_attempt_success(model, &results, 1);
                     return results
                         .pop()
                         .unwrap_or_else(|| Err("GPU child returned no clip result".into()));
                 }
                 TranscribeAttempt::NormalError(message) => {
-                    self.record_attempt_normal_error(model, &message);
+                    self.record_attempt_normal_error(model, &message, 1);
                     return Err(message);
                 }
                 TranscribeAttempt::Crash(reason) => {
-                    self.record_attempt_crash_request();
+                    self.record_attempt_crash_request(1);
                     crashes = crashes.saturating_add(1);
                     last_reason = Some(reason.clone());
                     let crashed_again = crashes >= self.config.max_clip_crashes;
@@ -1243,12 +1291,28 @@ impl GpuSupervisor {
         }
     }
 
-    fn record_attempt_success(&self, model_id: &str, results: &[Result<Transcript, String>]) {
+    fn record_batch_shape(health: &mut HealthState, clips: usize) {
+        let clips = u64::try_from(clips).unwrap_or(u64::MAX);
+        health.clips_total = health.clips_total.saturating_add(clips);
+        if clips > 1 {
+            health.batch_requests_total = health.batch_requests_total.saturating_add(1);
+        }
+        health.max_batch_clips = health.max_batch_clips.max(clips);
+    }
+
+    #[allow(clippy::significant_drop_tightening)]
+    fn record_attempt_success(
+        &self,
+        model_id: &str,
+        results: &[Result<Transcript, String>],
+        clips: usize,
+    ) {
         let first_error = results
             .iter()
             .find_map(|result| result.as_ref().err().cloned());
         let mut health = self.lock_health();
         health.requests_total = health.requests_total.saturating_add(1);
+        Self::record_batch_shape(&mut health, clips);
         health.consecutive_crashes = 0;
         if first_error.is_some() {
             health.failures_total = health.failures_total.saturating_add(1);
@@ -1258,20 +1322,24 @@ impl GpuSupervisor {
         }
     }
 
-    fn record_attempt_normal_error(&self, model_id: &str, message: &str) {
+    #[allow(clippy::significant_drop_tightening)]
+    fn record_attempt_normal_error(&self, model_id: &str, message: &str, clips: usize) {
         let mut health = self.lock_health();
         health.requests_total = health.requests_total.saturating_add(1);
         health.failures_total = health.failures_total.saturating_add(1);
+        Self::record_batch_shape(&mut health, clips);
         health.consecutive_crashes = 0;
         if let Some(entry) = health.models.get_mut(model_id) {
             entry.last_error = Some(message.to_owned());
         }
     }
 
-    fn record_attempt_crash_request(&self) {
+    #[allow(clippy::significant_drop_tightening)]
+    fn record_attempt_crash_request(&self, clips: usize) {
         let mut health = self.lock_health();
         health.requests_total = health.requests_total.saturating_add(1);
         health.failures_total = health.failures_total.saturating_add(1);
+        Self::record_batch_shape(&mut health, clips);
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1350,6 +1418,11 @@ impl GpuSupervisor {
         let Some(process) = state.process.as_mut() else {
             return TranscribeAttempt::Crash("GPU child process is unavailable".into());
         };
+        tracing::debug!(
+            model,
+            clips = clips.len(),
+            "dispatching GPU transcription batch"
+        );
         let response = process
             .send(
                 |request_id| ChildRequest::Transcribe {
@@ -1413,6 +1486,53 @@ impl GpuSupervisor {
     }
 }
 
+const BATCH_FRAME_OVERHEAD_BYTES: usize = 64 * 1024;
+
+enum PreparedBatch {
+    Request(Vec<Clip>),
+    Oversize(String),
+}
+
+fn estimated_clip_frame_bytes(clip: &Clip) -> usize {
+    let encoded_audio = clip.audio.len().div_ceil(3).saturating_mul(4);
+    let policy_bytes = serde_json::to_vec(&clip.policy).map_or(0, |bytes| bytes.len());
+    encoded_audio
+        .saturating_add(policy_bytes)
+        .saturating_add(64)
+}
+
+fn prepare_batches(clips: Vec<Clip>, frame_limit: usize) -> Vec<PreparedBatch> {
+    let budget = frame_limit
+        .saturating_sub(BATCH_FRAME_OVERHEAD_BYTES)
+        .max(1);
+    let mut prepared = Vec::new();
+    let mut current = Vec::new();
+    let mut current_bytes = 0_usize;
+    for clip in clips {
+        let size = estimated_clip_frame_bytes(&clip);
+        if size > budget {
+            if !current.is_empty() {
+                prepared.push(PreparedBatch::Request(std::mem::take(&mut current)));
+                current_bytes = 0;
+            }
+            prepared.push(PreparedBatch::Oversize(format!(
+                "GPU clip exceeds protocol frame budget ({size} > {budget} bytes)"
+            )));
+            continue;
+        }
+        if !current.is_empty() && current_bytes.saturating_add(size) > budget {
+            prepared.push(PreparedBatch::Request(std::mem::take(&mut current)));
+            current_bytes = 0;
+        }
+        current.push(clip);
+        current_bytes = current_bytes.saturating_add(size);
+    }
+    if !current.is_empty() {
+        prepared.push(PreparedBatch::Request(current));
+    }
+    prepared
+}
+
 fn restore_spec(state: &mut SlotState, model_id: &str, previous: Option<ModelSpec>) {
     match previous {
         Some(spec) => {
@@ -1426,4 +1546,56 @@ fn restore_spec(state: &mut SlotState, model_id: &str, previous: Option<ModelSpe
 
 fn loaded_matches_spec(loaded: &LoadedModel, spec: &ModelSpec) -> bool {
     loaded.id == spec.id && loaded.version == spec.version && loaded.precision == spec.precision
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clip(audio_len: usize) -> Clip {
+        Clip {
+            audio: vec![0; audio_len],
+            policy: ClipPolicy::default(),
+        }
+    }
+
+    #[test]
+    fn prepare_batches_splits_under_frame_budget_and_rejects_oversize_clip() {
+        let budget = BATCH_FRAME_OVERHEAD_BYTES + 300_000;
+        let clips = vec![clip(90_000), clip(90_000), clip(90_000), clip(10_000_000)];
+        let prepared = prepare_batches(clips, budget);
+        let mut request_counts = Vec::new();
+        let mut oversized = 0;
+        for item in prepared {
+            match item {
+                PreparedBatch::Request(chunk) => {
+                    let total: usize = chunk.iter().map(estimated_clip_frame_bytes).sum();
+                    assert!(total <= budget - BATCH_FRAME_OVERHEAD_BYTES);
+                    request_counts.push(chunk.len());
+                }
+                PreparedBatch::Oversize(message) => {
+                    assert!(message.contains("frame budget"), "{message}");
+                    oversized += 1;
+                }
+            }
+        }
+        assert_eq!(request_counts, vec![2, 1]);
+        assert_eq!(oversized, 1);
+    }
+
+    #[test]
+    fn prepare_batches_splits_actual_max_frame_budget_without_overflow() {
+        let clips = vec![clip(51_000_000), clip(51_000_000)];
+        let prepared = prepare_batches(clips, super::super::protocol::MAX_FRAME_BYTES);
+        assert_eq!(prepared.len(), 2);
+        for item in prepared {
+            let PreparedBatch::Request(chunk) = item else {
+                panic!("clip should fit under protocol budget");
+            };
+            assert_eq!(chunk.len(), 1);
+            assert!(
+                estimated_clip_frame_bytes(&chunk[0]) <= super::super::protocol::MAX_FRAME_BYTES
+            );
+        }
+    }
 }

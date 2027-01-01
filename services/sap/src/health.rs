@@ -128,6 +128,9 @@ mod tests {
                 consecutive_crashes: u32::from(!loaded),
                 requests_total: 0,
                 failures_total: 0,
+                batch_requests_total: 0,
+                clips_total: 0,
+                max_batch_clips: 0,
                 last_error: (!loaded).then(|| "child crashed".to_owned()),
                 models: BTreeMap::from([(
                     "asr".to_owned(),

@@ -61,6 +61,13 @@ mod speaker_match;
 mod stages;
 mod weights;
 
+pub mod batching;
+pub use batching::{
+    AsrSegment, BatchConfig, BatchMetrics, DEFAULT_BATCH_SIZE, DEFAULT_BATCH_WAIT_MS,
+    DEFAULT_LENGTH_BUCKET_MS, DEFAULT_MAX_PARALLEL_SEGMENTS, DEFAULT_MAX_QUEUED_BYTES,
+    is_out_of_memory_error,
+};
+
 pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};
 pub use compliance::{
     ComplianceData, ComplianceDeclaration, ComplianceError, ComplianceInput, ComplianceLevel,
@@ -99,10 +106,16 @@ pub use streaming::{
 };
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::Future;
 use std::io::Cursor;
+use std::pin::Pin;
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use sap_audio::loudness::StreamingLoudnessDetector;
 use sap_audio::vad::StreamingVadDetector;
 use sap_domain::{
@@ -197,6 +210,9 @@ pub struct TranscribePolicy {
     /// Effective compliance constraints for this request, resolved by the API.
     #[serde(default)]
     pub compliance: Option<ComplianceRequirements>,
+    /// Internal owner/tenant key used only to partition worker batches.
+    #[serde(skip)]
+    pub batch_isolation_key: Option<String>,
 }
 
 /// Maximum number of speaker or user identifiers accepted in one request.
@@ -245,6 +261,7 @@ impl Default for TranscribePolicy {
             align_words: true,
             hints: Vec::new(),
             compliance: None,
+            batch_isolation_key: None,
         }
     }
 }
@@ -495,6 +512,22 @@ pub trait Transcriber: Send + Sync {
     }
 
     /// Produces a transcript while splitting speech at diarized speaker boundaries.
+    /// Transcribes several independent clips, returning one result per input in order.
+    ///
+    /// Implementations that support model-level batching override this method.
+    /// Per-clip failures must stay in their own result slot.
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<Transcript, TranscribeError>> {
+        let mut results = Vec::with_capacity(clips.len());
+        for clip in clips {
+            results.push(self.transcribe(*clip, policy).await);
+        }
+        results
+    }
+
     async fn transcribe_with_boundaries(
         &self,
         audio: AudioInput<'_>,
@@ -518,6 +551,28 @@ pub trait Transcriber: Send + Sync {
             speaker_embeddings: Vec::new(),
             embedding_model_id: None,
         })
+    }
+
+    /// Whether this implementation can decode encoded audio from a streaming reader.
+    fn supports_reader(&self) -> bool {
+        false
+    }
+
+    /// Transcribes encoded audio read incrementally from `reader`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when streaming input is unsupported or decoding/transcription fails.
+    async fn transcribe_reader(
+        &self,
+        _reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        _media_type: &str,
+        _policy: &TranscribePolicy,
+        _stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        Err(TranscribeError::new(
+            "transcriber does not support streaming input",
+        ))
     }
 
     /// Stable identity of the model configuration that produces results.
@@ -1107,22 +1162,400 @@ fn boundary_identity(boundaries_ms: &[u64]) -> String {
 /// result, then neighbours in the same language are joined into utterances up
 /// to `window_ms` (30 seconds by default).
 pub struct ChunkedTranscriber {
-    inner: Box<dyn Transcriber>,
+    inner: Arc<dyn Transcriber>,
     window_ms: u64,
     second_check: LoudnessConfig,
     filter_invented_text: bool,
+    batch: BatchConfig,
+    coordinator: OnceLock<Arc<crate::batching::BatchCoordinator>>,
+    peak_in_flight_bytes: Arc<AtomicUsize>,
+}
+
+type SegmentFuture<'a> =
+    Pin<Box<dyn Future<Output = (i64, usize, Result<Transcript, TranscribeError>)> + Send + 'a>>;
+
+struct SegmentRunner<'a> {
+    inner_models: Vec<ModelInfo>,
+    coordinator: Arc<crate::batching::BatchCoordinator>,
+    recording_id: u64,
+    policy: &'a TranscribePolicy,
+    stages: Option<&'a dyn StageStore>,
+    models: Value,
+    max_in_flight: usize,
+    max_in_flight_bytes: usize,
+    in_flight_bytes: usize,
+    peak_in_flight_bytes: Arc<AtomicUsize>,
+    inflight: FuturesUnordered<SegmentFuture<'a>>,
+    parts: BTreeMap<i64, Transcript>,
+    first_error: Option<TranscribeError>,
+}
+
+impl<'a> SegmentRunner<'a> {
+    async fn push(&mut self, segment: AsrSegment) {
+        if self.first_error.is_some() {
+            return;
+        }
+        let AsrSegment {
+            index,
+            start_ms,
+            end_ms: _,
+            pcm,
+        } = segment;
+        if let Some(stages) = self.stages {
+            match stages.load_stage("asr_window", index, &self.models).await {
+                Ok(Some(value)) => match serde_json::from_value::<Transcript>(value) {
+                    Ok(part) => {
+                        self.parts.insert(index, part);
+                        return;
+                    }
+                    Err(error) => {
+                        self.first_error = Some(TranscribeError(format!(
+                            "invalid saved ASR window result: {error}"
+                        )));
+                        return;
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    self.first_error = Some(error);
+                    return;
+                }
+            }
+        }
+        let estimated_wav_len = pcm.len().saturating_mul(2).saturating_add(64);
+        while self.inflight.len() >= self.max_in_flight
+            || (!self.inflight.is_empty()
+                && self.in_flight_bytes.saturating_add(estimated_wav_len)
+                    > self.max_in_flight_bytes)
+        {
+            self.complete_next().await;
+            if self.first_error.is_some() {
+                return;
+            }
+        }
+        let duration_ms = u64::try_from(pcm.len() * 1000 / 16_000).unwrap_or(0);
+        let wav = match pcm16k_to_wav(&pcm) {
+            Ok(wav) => wav,
+            Err(error) => {
+                self.first_error = Some(error);
+                return;
+            }
+        };
+        drop(pcm);
+        let wav_len = wav.len();
+        let coordinator = self.coordinator.clone();
+        let recording_id = self.recording_id;
+        let policy = self.policy;
+        let stages = self.stages;
+        let models = self.models.clone();
+        let future: SegmentFuture<'a> = Box::pin(async move {
+            let result = submit_segment(
+                coordinator,
+                recording_id,
+                index,
+                start_ms,
+                duration_ms,
+                wav,
+                policy,
+                stages,
+                models,
+            )
+            .await;
+            (index, wav_len, result)
+        });
+        self.in_flight_bytes = self.in_flight_bytes.saturating_add(wav_len);
+        self.peak_in_flight_bytes
+            .fetch_max(self.in_flight_bytes, std::sync::atomic::Ordering::Relaxed);
+        self.inflight.push(future);
+    }
+
+    async fn complete_next(&mut self) {
+        if let Some((index, wav_len, result)) = self.inflight.next().await {
+            self.in_flight_bytes = self.in_flight_bytes.saturating_sub(wav_len);
+            match result {
+                Ok(part) => {
+                    self.parts.insert(index, part);
+                }
+                Err(error) => {
+                    if self.first_error.is_none() {
+                        self.first_error = Some(error);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn finish(mut self) -> Result<Transcript, TranscribeError> {
+        while !self.inflight.is_empty() {
+            self.complete_next().await;
+        }
+        if let Some(error) = self.first_error {
+            return Err(error);
+        }
+        let mut utterances = Vec::new();
+        let mut language = None;
+        let mut provenance = Vec::new();
+        let mut warnings = Vec::new();
+        for (_, mut part) in self.parts {
+            ensure_model_provenance(&mut part, &self.inner_models, ModelPurpose::Asr);
+            merge_model_provenance(&mut provenance, part.model_provenance);
+            if language.is_none() {
+                language = part.language.take();
+            }
+            push_unique(&mut warnings, part.warnings);
+            utterances.extend(part.utterances);
+        }
+        let mut transcript = Transcript {
+            status: TranscriptStatus::Final,
+            language,
+            languages: Vec::new(),
+            utterances,
+            model_provenance: provenance,
+            skipped_speaker_ids: Vec::new(),
+            warnings,
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
+        };
+        if transcript.model_provenance.is_empty() {
+            let skipped = self.inner_models.into_iter().map(|model| {
+                model.provenance(
+                    ModelPurpose::Asr,
+                    ModelStatus::Skipped,
+                    Some("no audio windows".into()),
+                )
+            });
+            merge_model_provenance(&mut transcript.model_provenance, skipped);
+        } else {
+            ensure_model_provenance(&mut transcript, &self.inner_models, ModelPurpose::Asr);
+        }
+        Ok(transcript)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn submit_segment(
+    coordinator: Arc<crate::batching::BatchCoordinator>,
+    recording_id: u64,
+    index: i64,
+    start_ms: u64,
+    duration_ms: u64,
+    wav: Vec<u8>,
+    policy: &TranscribePolicy,
+    stages: Option<&dyn StageStore>,
+    models: Value,
+) -> Result<Transcript, TranscribeError> {
+    let mut fresh = coordinator
+        .submit(recording_id, duration_ms, wav, "audio/wav", policy)
+        .await?;
+    for utterance in &mut fresh.utterances {
+        utterance.start_ms += start_ms;
+        utterance.end_ms += start_ms;
+        for word in &mut utterance.words {
+            word.start_ms += start_ms;
+            word.end_ms += start_ms;
+        }
+        for span in &mut utterance.contested_spans {
+            span.start_ms += start_ms;
+            span.end_ms += start_ms;
+        }
+    }
+    if let Some(stages) = stages {
+        let value = serde_json::to_value(&fresh).map_err(|error| {
+            TranscribeError(format!("cannot encode ASR window result: {error}"))
+        })?;
+        stages
+            .save_stage("asr_window", index, &models, &value)
+            .await?;
+    }
+    Ok(fresh)
+}
+
+enum AudioSource<'a> {
+    Bytes { bytes: &'a [u8], offset: usize },
+    Reader(Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+    File(tokio::fs::File),
+}
+
+impl AudioSource<'_> {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, TranscribeError> {
+        use tokio::io::AsyncReadExt;
+
+        const CHUNK_BYTES: usize = 64 * 1024;
+        match self {
+            Self::Bytes { bytes, offset } => {
+                if *offset >= bytes.len() {
+                    return Ok(None);
+                }
+                let end = (*offset + CHUNK_BYTES).min(bytes.len());
+                let chunk = bytes[*offset..end].to_vec();
+                *offset = end;
+                Ok(Some(chunk))
+            }
+            Self::Reader(reader) => {
+                let mut buffer = vec![0_u8; CHUNK_BYTES];
+                let read = reader.read(&mut buffer).await.map_err(|error| {
+                    TranscribeError::new(format!("streaming audio read failed: {error}"))
+                })?;
+                if read == 0 {
+                    return Ok(None);
+                }
+                buffer.truncate(read);
+                Ok(Some(buffer))
+            }
+            Self::File(file) => {
+                let mut buffer = vec![0_u8; CHUNK_BYTES];
+                let read = file.read(&mut buffer).await.map_err(|error| {
+                    TranscribeError::new(format!("streaming audio replay failed: {error}"))
+                })?;
+                if read == 0 {
+                    return Ok(None);
+                }
+                buffer.truncate(read);
+                Ok(Some(buffer))
+            }
+        }
+    }
+}
+
+struct SpoolFile {
+    path: std::path::PathBuf,
+    file: Option<tokio::fs::File>,
+}
+
+impl SpoolFile {
+    async fn new() -> Result<Self, TranscribeError> {
+        let path = std::env::temp_dir().join(format!("sap-reader-{}.audio", uuid::Uuid::new_v4()));
+        let file = tokio::fs::File::create(&path)
+            .await
+            .map_err(|error| TranscribeError::new(format!("cannot create audio spool: {error}")))?;
+        Ok(Self {
+            path,
+            file: Some(file),
+        })
+    }
+
+    async fn write(&mut self, bytes: &[u8]) -> Result<(), TranscribeError> {
+        use tokio::io::AsyncWriteExt;
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        file.write_all(bytes)
+            .await
+            .map_err(|error| TranscribeError::new(format!("cannot spool audio: {error}")))
+    }
+
+    async fn finish(&mut self) -> Result<(), TranscribeError> {
+        use tokio::io::AsyncWriteExt;
+        if let Some(mut file) = self.file.take() {
+            file.flush().await.map_err(|error| {
+                TranscribeError::new(format!("cannot flush audio spool: {error}"))
+            })?;
+            file.shutdown().await.map_err(|error| {
+                TranscribeError::new(format!("cannot finish audio spool: {error}"))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SpoolFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 impl ChunkedTranscriber {
     /// Wraps `inner` and enforces transcription segments of at most `window_ms` milliseconds.
     #[must_use]
     pub fn new(inner: Box<dyn Transcriber>, window_ms: u64) -> Self {
+        Self::with_batching(inner, window_ms, BatchConfig::sequential())
+    }
+
+    /// Wraps `inner` with configurable parallel segment batching.
+    #[must_use]
+    pub fn with_batching(inner: Box<dyn Transcriber>, window_ms: u64, batch: BatchConfig) -> Self {
         Self {
-            inner,
+            inner: Arc::from(inner),
             window_ms: window_ms.max(1000),
             second_check: LoudnessConfig::default(),
             filter_invented_text: true,
+            batch: batch.normalized(),
+            coordinator: OnceLock::new(),
+            peak_in_flight_bytes: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Returns the peak encoded bytes held by unpolled/in-flight segment futures.
+    #[must_use]
+    pub fn peak_in_flight_segment_bytes(&self) -> usize {
+        self.peak_in_flight_bytes
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Returns batch scheduler counters observed by this transcriber.
+    #[must_use]
+    pub fn batch_metrics(&self) -> BatchMetrics {
+        self.coordinator
+            .get()
+            .map_or_else(BatchMetrics::default, |coordinator| coordinator.metrics())
+    }
+
+    fn coordinator(&self) -> &Arc<crate::batching::BatchCoordinator> {
+        self.coordinator.get_or_init(|| {
+            crate::batching::BatchCoordinator::new(self.inner.clone(), self.batch.clone())
+        })
+    }
+
+    fn runner<'a>(
+        &'a self,
+        policy: &'a TranscribePolicy,
+        stages: Option<&'a dyn StageStore>,
+    ) -> SegmentRunner<'a> {
+        let coordinator = self.coordinator().clone();
+        let recording_id = coordinator.next_recording_id();
+        let models = json!({"asr": self.model_identity()});
+        SegmentRunner {
+            inner_models: self.inner.models(),
+            coordinator,
+            recording_id,
+            policy,
+            stages,
+            models,
+            max_in_flight: self.batch.max_parallel_segments.max(1),
+            max_in_flight_bytes: self.batch.max_queued_bytes.max(1),
+            in_flight_bytes: 0,
+            peak_in_flight_bytes: self.peak_in_flight_bytes.clone(),
+            inflight: FuturesUnordered::new(),
+            parts: BTreeMap::new(),
+            first_error: None,
+        }
+    }
+
+    /// Transcribes pre-segmented speech regions through the same bounded batch path.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first segment error after draining in-flight segments; finished
+    /// peer segments remain persisted in `stages`.
+    pub async fn transcribe_segments<I>(
+        &self,
+        segments: I,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError>
+    where
+        I: IntoIterator<Item = AsrSegment>,
+    {
+        let mut runner = self.runner(policy, stages);
+        for segment in segments {
+            if runner.first_error.is_some() {
+                break;
+            }
+            runner.push(segment).await;
+        }
+        runner.finish().await
     }
 
     /// Sets thresholds for the loudness second check used when earshot finds no speech.
@@ -1146,6 +1579,33 @@ impl ChunkedTranscriber {
         stages: Option<&dyn StageStore>,
         speaker_boundaries_ms: &[u64],
     ) -> Result<Transcript, TranscribeError> {
+        self.process_source(
+            AudioSource::Bytes {
+                bytes: audio.bytes,
+                offset: 0,
+            },
+            policy,
+            stages,
+            speaker_boundaries_ms,
+        )
+        .await
+    }
+
+    async fn process_source(
+        &self,
+        mut source: AudioSource<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
+    ) -> Result<Transcript, TranscribeError> {
+        let source_bytes = match &source {
+            AudioSource::Bytes { bytes, .. } => Some(*bytes),
+            _ => None,
+        };
+        let mut spool = match &source {
+            AudioSource::Reader(_) => Some(SpoolFile::new().await?),
+            _ => None,
+        };
         let max_segment_ms = self.window_ms.max(1000);
         let detection_max_ms = MAX_DETECTION_CHUNK_MS.min(max_segment_ms);
         let detection_min_ms = MIN_DETECTION_CHUNK_MS.min(detection_max_ms);
@@ -1165,6 +1625,8 @@ impl ChunkedTranscriber {
             "speaker_boundaries": boundary_identity(speaker_boundaries_ms),
             "second_check": loudness_identity(&self.second_check),
         });
+        let coordinator = self.coordinator().clone();
+        let recording_id = coordinator.next_recording_id();
         let mut decoder = StreamingAudioDecoder::new()?;
         let mut segmenter = SpeechSegmenter::new(segmentation_max_ms, speaker_boundaries_ms);
         let mut loudness = StreamingLoudnessDetector::new(self.second_check);
@@ -1174,13 +1636,21 @@ impl ChunkedTranscriber {
         let mut kept_ranges = Vec::new();
         let mut index = 0_i64;
         let mut total_samples = 0_u64;
-        for encoded in audio.bytes.chunks(64 * 1024) {
-            decoder.push(encoded).await?;
+        loop {
+            let Some(encoded) = source.next_chunk().await? else {
+                break;
+            };
+            if let Some(spool) = &mut spool {
+                spool.write(&encoded).await?;
+            }
+            decoder.push(&encoded).await?;
             let pcm = decoder.drain(std::time::Duration::from_millis(2)).await?;
             total_samples = total_samples.saturating_add(pcm.len() as u64);
             push_loudness_pcm(&mut loudness, &pcm);
             for chunk in segmenter.push(&pcm) {
                 transcribe_and_collect(
+                    &coordinator,
+                    recording_id,
                     self.inner.as_ref(),
                     &chunk,
                     policy,
@@ -1203,6 +1673,8 @@ impl ChunkedTranscriber {
         push_loudness_pcm(&mut loudness, &tail);
         for chunk in segmenter.push(&tail) {
             transcribe_and_collect(
+                &coordinator,
+                recording_id,
                 self.inner.as_ref(),
                 &chunk,
                 policy,
@@ -1221,6 +1693,8 @@ impl ChunkedTranscriber {
         }
         for chunk in segmenter.finish() {
             transcribe_and_collect(
+                &coordinator,
+                recording_id,
                 self.inner.as_ref(),
                 &chunk,
                 policy,
@@ -1257,13 +1731,34 @@ impl ChunkedTranscriber {
             let mut extra_model_ms = 0_u64;
             let mut extractor = SecondCheckChunkExtractor::new(planned);
             let mut decoder = StreamingAudioDecoder::new()?;
-            for encoded in audio.bytes.chunks(64 * 1024) {
-                decoder.push(encoded).await?;
+            if let Some(spool) = &mut spool {
+                spool.finish().await?;
+            }
+            let mut replay = match source_bytes {
+                Some(bytes) => AudioSource::Bytes { bytes, offset: 0 },
+                None => {
+                    let path = spool
+                        .as_ref()
+                        .ok_or_else(|| TranscribeError::new("streaming audio spool missing"))?
+                        .path
+                        .clone();
+                    AudioSource::File(tokio::fs::File::open(&path).await.map_err(|error| {
+                        TranscribeError::new(format!("cannot reopen audio spool: {error}"))
+                    })?)
+                }
+            };
+            loop {
+                let Some(encoded) = replay.next_chunk().await? else {
+                    break;
+                };
+                decoder.push(&encoded).await?;
                 let pcm = decoder.drain(std::time::Duration::from_millis(2)).await?;
                 let mut extracted = Vec::new();
                 extractor.push(&pcm, &mut extracted);
                 for chunk in extracted {
                     transcribe_and_collect(
+                        &coordinator,
+                        recording_id,
                         self.inner.as_ref(),
                         &chunk,
                         policy,
@@ -1286,6 +1781,8 @@ impl ChunkedTranscriber {
             extractor.push(&tail, &mut extracted);
             for chunk in extracted {
                 transcribe_and_collect(
+                    &coordinator,
+                    recording_id,
                     self.inner.as_ref(),
                     &chunk,
                     policy,
@@ -1306,6 +1803,8 @@ impl ChunkedTranscriber {
             extractor.finish(&mut extracted);
             for chunk in extracted {
                 transcribe_and_collect(
+                    &coordinator,
+                    recording_id,
                     self.inner.as_ref(),
                     &chunk,
                     policy,
@@ -1429,6 +1928,21 @@ impl Transcriber for ChunkedTranscriber {
         speaker_boundaries_ms: &[u64],
     ) -> Result<Transcript, TranscribeError> {
         self.process(audio, policy, stages, speaker_boundaries_ms)
+            .await
+    }
+
+    fn supports_reader(&self) -> bool {
+        true
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        _media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        self.process_source(AudioSource::Reader(reader), policy, stages, &[])
             .await
     }
 
@@ -1993,6 +2507,8 @@ impl SecondCheckChunkExtractor {
 
 #[allow(clippy::too_many_arguments)]
 async fn transcribe_and_collect(
+    coordinator: &Arc<crate::batching::BatchCoordinator>,
+    recording_id: u64,
     inner: &dyn Transcriber,
     chunk: &DetectionChunk,
     policy: &TranscribePolicy,
@@ -2011,6 +2527,8 @@ async fn transcribe_and_collect(
     *index += 1;
     let started = second_check.then(std::time::Instant::now);
     let mut transcript = transcribe_detection_chunk(
+        coordinator,
+        recording_id,
         inner,
         chunk,
         policy,
@@ -2051,6 +2569,8 @@ async fn transcribe_and_collect(
 
 #[allow(clippy::too_many_arguments)]
 async fn transcribe_detection_chunk(
+    coordinator: &Arc<crate::batching::BatchCoordinator>,
+    recording_id: u64,
     inner: &dyn Transcriber,
     chunk: &DetectionChunk,
     policy: &TranscribePolicy,
@@ -2078,12 +2598,12 @@ async fn transcribe_detection_chunk(
         };
     if part.is_none() {
         let wav = pcm16k_to_wav(&chunk.pcm)?;
-        let mut fresh = inner
-            .transcribe(
-                AudioInput {
-                    bytes: &wav,
-                    media_type: "audio/wav",
-                },
+        let mut fresh = coordinator
+            .submit(
+                recording_id,
+                chunk.end_ms.saturating_sub(chunk.start_ms),
+                wav,
+                "audio/wav",
                 policy,
             )
             .await?;
@@ -2286,6 +2806,104 @@ impl Transcriber for MultiModelTranscriber {
         push_unique(&mut transcript.warnings, warnings);
         merge_model_provenance(&mut transcript.model_provenance, failures);
         Ok(transcript)
+    }
+
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<Transcript, TranscribeError>> {
+        if clips.is_empty() {
+            return Vec::new();
+        }
+        if self.models.is_empty() {
+            let message = "no ASR models are configured";
+            return clips
+                .iter()
+                .map(|_| Err(TranscribeError::new(message)))
+                .collect();
+        }
+        let qa_flag_threshold = match self.review_threshold_override(policy) {
+            Ok(threshold) => threshold,
+            Err(error) => {
+                let message = error.to_string();
+                return clips
+                    .iter()
+                    .map(|_| Err(TranscribeError::new(message.clone())))
+                    .collect();
+            }
+        };
+        let mut errors = Vec::new();
+        let mut failures = Vec::new();
+        let active = self.eligible_models(policy, &mut errors, &mut failures);
+        if active.is_empty() {
+            let message = format!(
+                "no ASR model supports the requested language: {}",
+                errors.join("; ")
+            );
+            return clips
+                .iter()
+                .map(|_| Err(TranscribeError::new(message.clone())))
+                .collect();
+        }
+        let skipped_failures = failures.clone();
+        let skipped_errors = errors.clone();
+        let futures = active
+            .iter()
+            .map(|(model, _)| model.transcribe_batch(clips, policy));
+        let model_results = futures_util::future::join_all(futures).await;
+        let mut per_clip: Vec<Vec<Option<Result<Transcript, TranscribeError>>>> = (0..clips.len())
+            .map(|_| (0..active.len()).map(|_| None).collect())
+            .collect();
+        for (model_index, model_batch) in model_results.into_iter().enumerate() {
+            for (clip_index, result) in model_batch.into_iter().take(clips.len()).enumerate() {
+                if let Some(row) = per_clip.get_mut(clip_index)
+                    && let Some(slot) = row.get_mut(model_index)
+                {
+                    *slot = Some(result);
+                }
+            }
+        }
+        per_clip
+            .into_iter()
+            .map(|row| {
+                let results: Vec<Result<Transcript, TranscribeError>> = row
+                    .into_iter()
+                    .map(|slot| {
+                        slot.unwrap_or_else(|| {
+                            Err(TranscribeError::new(
+                                "model returned fewer batch results than clips",
+                            ))
+                        })
+                    })
+                    .collect();
+                let mut errors = skipped_errors.clone();
+                let mut failures = Vec::new();
+                let hypotheses =
+                    Self::collect_hypotheses(results, &active, &mut errors, &mut failures);
+                if hypotheses.is_empty() {
+                    return Err(TranscribeError::new(format!(
+                        "all ASR models failed: {}",
+                        errors.join("; ")
+                    )));
+                }
+                let mut warnings = Vec::new();
+                for hypothesis in &hypotheses {
+                    push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
+                }
+                let mut transcript = rover_vote_hypotheses_with_review(
+                    hypotheses,
+                    &self.confidence_config,
+                    qa_flag_threshold,
+                )?;
+                push_unique(&mut transcript.warnings, warnings);
+                merge_model_provenance(
+                    &mut transcript.model_provenance,
+                    skipped_failures.iter().cloned().chain(failures),
+                );
+                Ok(transcript)
+            })
+            .collect()
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -2506,6 +3124,24 @@ impl Transcriber for ReviewFlagTranscriber {
         let mut output = self.inner.transcribe_output(audio, policy, stages).await?;
         output.transcript = self.apply(output.transcript, policy)?;
         Ok(output)
+    }
+
+    fn supports_reader(&self) -> bool {
+        self.inner.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self
+            .inner
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await?;
+        self.apply(transcript, policy)
     }
 
     fn model_identity(&self) -> Value {
@@ -2886,6 +3522,34 @@ impl Transcriber for ProcessingPipeline {
 
     fn supports_source(&self) -> bool {
         self.diarizer.is_none() && self.transcriber.supports_source()
+    }
+
+    fn supports_reader(&self) -> bool {
+        self.diarizer.is_none() && self.transcriber.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        if self.diarizer.is_some() {
+            return Err(TranscribeError::new(
+                "transcriber does not support streaming input with diarization",
+            ));
+        }
+        let mut transcript = self
+            .transcriber
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await?;
+        ensure_model_provenance(
+            &mut transcript,
+            &self.transcriber.models(),
+            ModelPurpose::Asr,
+        );
+        Ok(transcript)
     }
 
     async fn transcribe_source(
@@ -3362,43 +4026,86 @@ pub fn pcm16k_to_wav(samples: &[i16]) -> Result<Vec<u8>, TranscribeError> {
     Ok(bytes)
 }
 
+/// Maximum PCM samples buffered inside the streaming decoder while applying backpressure.
+pub const MAX_STREAMING_DECODER_BUFFERED_SAMPLES: usize = 16_000 * 30;
+const DECODER_CHANNEL_CAPACITY: usize = 2;
+
 /// Incremental audio decoder: Symphonia/Rubato first, ffmpeg process fallback.
+///
+/// Decoder input and output channels are bounded; callers that push without draining
+/// receive a backpressure error once the bounded PCM buffer is full instead of
+/// growing memory without limit.
 pub struct StreamingAudioDecoder {
     backend: StreamingBackend,
+    buffered: VecDeque<Result<Vec<i16>, String>>,
+    buffered_samples: usize,
+    peak_buffered_samples: usize,
+    ended: bool,
 }
 
 enum StreamingBackend {
     Symphonia {
-        sender: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
-        receiver: tokio::sync::mpsc::UnboundedReceiver<Result<Vec<i16>, String>>,
+        sender: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+        receiver: tokio::sync::mpsc::Receiver<Result<Vec<i16>, String>>,
     },
     Ffmpeg {
-        stdin: Option<tokio::process::ChildStdin>,
-        receiver: tokio::sync::mpsc::UnboundedReceiver<Result<Vec<i16>, String>>,
+        sender: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+        receiver: tokio::sync::mpsc::Receiver<Result<Vec<i16>, String>>,
         child: Box<tokio::process::Child>,
+        writer: tokio::task::JoinHandle<()>,
         reader: tokio::task::JoinHandle<()>,
     },
 }
 
+const STREAMING_DECODER_BUFFER_FULL: &str =
+    "streaming decoder output buffer is full; drain before pushing more audio";
+
+fn buffer_pcm_result(
+    buffered: &mut VecDeque<Result<Vec<i16>, String>>,
+    buffered_samples: &mut usize,
+    peak_buffered_samples: &mut usize,
+    result: Result<Vec<i16>, String>,
+) -> Result<(), TranscribeError> {
+    match result {
+        Ok(samples) => {
+            if samples.is_empty() {
+                return Ok(());
+            }
+            let next = buffered_samples.saturating_add(samples.len());
+            *buffered_samples = next;
+            *peak_buffered_samples = (*peak_buffered_samples).max(next);
+            buffered.push_back(Ok(samples));
+            Ok(())
+        }
+        Err(error) => Err(TranscribeError::new(error)),
+    }
+}
+
 impl StreamingAudioDecoder {
+    fn from_parts(backend: StreamingBackend) -> Self {
+        Self {
+            backend,
+            buffered: VecDeque::new(),
+            buffered_samples: 0,
+            peak_buffered_samples: 0,
+            ended: false,
+        }
+    }
+
     /// Starts the preferred streaming decoder (Symphonia/Opus + Rubato).
     #[tracing::instrument(level = "debug")]
     pub fn new() -> Result<Self, TranscribeError> {
         let (sender, receiver) = start_symphonia_stream().map_err(TranscribeError::new)?;
-        Ok(Self {
-            backend: StreamingBackend::Symphonia {
-                sender: Some(sender),
-                receiver,
-            },
-        })
+        Ok(Self::from_parts(StreamingBackend::Symphonia {
+            sender: Some(sender),
+            receiver,
+        }))
     }
 
     /// Starts the ffmpeg streaming fallback explicitly.
     #[tracing::instrument(level = "debug")]
     pub fn new_ffmpeg() -> Result<Self, TranscribeError> {
-        use std::process::Stdio;
-
-        use tokio::io::AsyncReadExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::process::Command;
 
         let mut child = Command::new("ffmpeg")
@@ -3423,19 +4130,35 @@ impl StreamingAudioDecoder {
                 "s16le",
                 "pipe:1",
             ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|error| {
                 TranscribeError::new(format!("cannot start streaming decoder: {error}"))
             })?;
         let stdin = child.stdin.take().expect("piped stdin");
         let mut stdout = child.stdout.take().expect("piped stdout");
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (bytes_tx, mut bytes_rx) =
+            tokio::sync::mpsc::channel::<Vec<u8>>(DECODER_CHANNEL_CAPACITY);
+        let (pcm_tx, pcm_rx) =
+            tokio::sync::mpsc::channel::<Result<Vec<i16>, String>>(DECODER_CHANNEL_CAPACITY);
+        let writer_pcm = pcm_tx.clone();
+        let writer = tokio::spawn(async move {
+            let mut stdin = stdin;
+            while let Some(chunk) = bytes_rx.recv().await {
+                if let Err(error) = stdin.write_all(&chunk).await {
+                    let _ = writer_pcm
+                        .send(Err(format!("streaming decoder write failed: {error}")))
+                        .await;
+                    break;
+                }
+            }
+            let _ = stdin.shutdown().await;
+        });
         let reader = tokio::spawn(async move {
             let mut leftover: Option<u8> = None;
-            let mut buffer = vec![0_u8; 32 * 1024];
+            let mut buffer = vec![0_u8; 16 * 1024];
             while let Ok(read) = stdout.read(&mut buffer).await {
                 if read == 0 {
                     break;
@@ -3452,104 +4175,296 @@ impl StreamingAudioDecoder {
                     .map(|pair| i16::from_le_bytes(*pair))
                     .collect();
                 leftover = chunks.1.first().copied();
-                if !samples.is_empty() && sender.send(Ok(samples)).is_err() {
+                if !samples.is_empty() && pcm_tx.send(Ok(samples)).await.is_err() {
                     break;
                 }
             }
         });
-        Ok(Self {
-            backend: StreamingBackend::Ffmpeg {
-                stdin: Some(stdin),
-                receiver,
-                child: Box::new(child),
-                reader,
-            },
-        })
+        Ok(Self::from_parts(StreamingBackend::Ffmpeg {
+            sender: Some(bytes_tx),
+            receiver: pcm_rx,
+            child: Box::new(child),
+            writer,
+            reader,
+        }))
     }
 
     /// Pushes encoded audio bytes into the decoder.
     #[tracing::instrument(skip_all, level = "trace", fields(bytes = bytes.len()))]
     pub async fn push(&mut self, bytes: &[u8]) -> Result<(), TranscribeError> {
-        use tokio::io::AsyncWriteExt;
+        let Self {
+            backend,
+            buffered,
+            buffered_samples,
+            peak_buffered_samples,
+            ended,
+        } = self;
+        if *ended {
+            return Err(TranscribeError::new("symphonia decoder is finished"));
+        }
+        let (sender, receiver) = match backend {
+            StreamingBackend::Symphonia { sender, receiver }
+            | StreamingBackend::Ffmpeg {
+                sender, receiver, ..
+            } => (sender, receiver),
+        };
+        let sender = sender
+            .as_ref()
+            .ok_or_else(|| TranscribeError::new("symphonia decoder is finished"))?;
+        let mut payload = Some(bytes.to_vec());
+        loop {
+            if *buffered_samples >= MAX_STREAMING_DECODER_BUFFERED_SAMPLES {
+                return Err(TranscribeError::new(STREAMING_DECODER_BUFFER_FULL));
+            }
+            if let Some(chunk) = payload.take() {
+                match sender.try_send(chunk) {
+                    Ok(()) => return Ok(()),
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(chunk)) => {
+                        payload = Some(chunk);
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                        return Err(TranscribeError::new("symphonia decoder stopped"));
+                    }
+                }
+            }
+            loop {
+                match receiver.try_recv() {
+                    Ok(result) => {
+                        buffer_pcm_result(
+                            buffered,
+                            buffered_samples,
+                            peak_buffered_samples,
+                            result,
+                        )?;
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                        return Err(TranscribeError::new("symphonia decoder stopped"));
+                    }
+                }
+            }
+            if *buffered_samples >= MAX_STREAMING_DECODER_BUFFERED_SAMPLES {
+                return Err(TranscribeError::new(STREAMING_DECODER_BUFFER_FULL));
+            }
+            tokio::select! {
+                permit = sender.reserve() => {
+                    let permit = permit.map_err(|_| TranscribeError::new("symphonia decoder stopped"))?;
+                    if let Some(chunk) = payload.take() {
+                        permit.send(chunk);
+                    }
+                    return Ok(());
+                }
+                result = receiver.recv() => {
+                    let Some(result) = result else {
+                        return Err(TranscribeError::new("symphonia decoder stopped"));
+                    };
+                    buffer_pcm_result(
+                        buffered,
+                        buffered_samples,
+                        peak_buffered_samples,
+                        result,
+                    )?;
+                }
+            }
+        }
+    }
 
+    /// Returns whether `error` is decoder backpressure (drain and retry the same bytes).
+    #[must_use]
+    pub fn is_buffer_full_error(error: &TranscribeError) -> bool {
+        error
+            .0
+            .starts_with("streaming decoder output buffer is full")
+    }
+
+    /// Pushes encoded bytes while draining decoded PCM callbacks and retrying backpressure.
+    ///
+    /// Backpressure never drops decoded samples: the overflowing chunk stays buffered
+    /// and is delivered to `on_pcm` before the push retries.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fatal decoder error.
+    pub async fn push_with<F>(&mut self, bytes: &[u8], mut on_pcm: F) -> Result<(), TranscribeError>
+    where
+        F: FnMut(Vec<i16>),
+    {
+        loop {
+            match self.push(bytes).await {
+                Ok(()) => {
+                    while let Some(samples) = self.try_next_pcm()? {
+                        on_pcm(samples);
+                    }
+                    return Ok(());
+                }
+                Err(error) if Self::is_buffer_full_error(&error) => {
+                    while let Some(samples) = self.try_next_pcm()? {
+                        on_pcm(samples);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Pushes encoded bytes, appending decoded PCM to `output` and retrying backpressure.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fatal decoder error.
+    pub async fn push_into(
+        &mut self,
+        bytes: &[u8],
+        output: &mut Vec<i16>,
+    ) -> Result<(), TranscribeError> {
+        self.push_with(bytes, |samples| output.extend(samples))
+            .await
+    }
+
+    /// Returns the next decoded PCM chunk without waiting when none is buffered.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoder error reported by the background decode task.
+    pub fn try_next_pcm(&mut self) -> Result<Option<Vec<i16>>, TranscribeError> {
+        let Self {
+            backend,
+            buffered,
+            buffered_samples,
+            ..
+        } = self;
+        if let Some(result) = buffered.pop_front() {
+            let samples = match result {
+                Ok(samples) => samples,
+                Err(error) => return Err(TranscribeError::new(error)),
+            };
+            *buffered_samples = buffered_samples.saturating_sub(samples.len());
+            return Ok(Some(samples));
+        }
+        let receiver = match backend {
+            StreamingBackend::Symphonia { receiver, .. }
+            | StreamingBackend::Ffmpeg { receiver, .. } => receiver,
+        };
+        match receiver.try_recv() {
+            Ok(Ok(samples)) => Ok(Some(samples)),
+            Ok(Err(error)) => Err(TranscribeError::new(error)),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            | Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => Ok(None),
+        }
+    }
+
+    /// Waits for the next decoded PCM chunk, returning `None` at end of stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoder error reported by the background decode task.
+    pub async fn next_pcm(&mut self) -> Result<Option<Vec<i16>>, TranscribeError> {
+        if let Some(samples) = self.try_next_pcm()? {
+            return Ok(Some(samples));
+        }
+        let receiver = match &mut self.backend {
+            StreamingBackend::Symphonia { receiver, .. }
+            | StreamingBackend::Ffmpeg { receiver, .. } => receiver,
+        };
+        match receiver.recv().await {
+            Some(Ok(samples)) => Ok(Some(samples)),
+            Some(Err(error)) => Err(TranscribeError::new(error)),
+            None => Ok(None),
+        }
+    }
+
+    /// Signals end of input without collecting remaining decoded PCM.
+    pub fn end_input(&mut self) {
+        self.ended = true;
         match &mut self.backend {
-            StreamingBackend::Symphonia { sender, .. } => sender
-                .as_ref()
-                .ok_or_else(|| TranscribeError::new("symphonia decoder is finished"))?
-                .send(bytes.to_vec())
-                .map_err(|_| TranscribeError::new("symphonia decoder stopped")),
-            StreamingBackend::Ffmpeg { stdin, .. } => {
-                let stdin = stdin
-                    .as_mut()
-                    .ok_or_else(|| TranscribeError::new("ffmpeg decoder is finished"))?;
-                stdin.write_all(bytes).await.map_err(|error| {
-                    TranscribeError::new(format!("streaming decoder write failed: {error}"))
-                })?;
-                stdin.flush().await.map_err(|error| {
-                    TranscribeError::new(format!("streaming decoder flush failed: {error}"))
-                })
+            StreamingBackend::Symphonia { sender, .. }
+            | StreamingBackend::Ffmpeg { sender, .. } => {
+                *sender = None;
             }
         }
     }
 
     /// Signals end of input and collects all remaining PCM until the decoder exits.
+    ///
+    /// Prefer [`Self::end_input`] plus [`Self::next_pcm`] for streaming callers so
+    /// remaining PCM is not collected into one buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoder error reported by the background decode task.
     #[tracing::instrument(skip_all, level = "debug")]
     pub async fn finish(&mut self) -> Result<Vec<i16>, TranscribeError> {
-        let receiver = match &mut self.backend {
-            StreamingBackend::Symphonia { sender, receiver } => {
-                *sender = None;
-                receiver
-            }
-            StreamingBackend::Ffmpeg {
-                stdin, receiver, ..
-            } => {
-                *stdin = None;
-                receiver
-            }
-        };
+        self.end_input();
         let mut output = Vec::new();
-        while let Some(result) = receiver.recv().await {
-            match result {
-                Ok(samples) => output.extend(samples),
-                Err(error) => return Err(TranscribeError::new(error)),
-            }
+        while let Some(samples) = self.next_pcm().await? {
+            output.extend(samples);
         }
         Ok(output)
     }
 
     /// Collects PCM produced so far, waiting briefly for available output.
+    ///
+    /// # Errors
+    ///
+    /// Returns a decoder error reported by the background decode task.
     #[tracing::instrument(skip_all, level = "trace", fields(wait_ms = wait.as_millis()))]
     pub async fn drain(&mut self, wait: std::time::Duration) -> Result<Vec<i16>, TranscribeError> {
         let mut output = Vec::new();
+        while let Some(samples) = self.try_next_pcm()? {
+            output.extend(samples);
+        }
         let mut wait = wait;
-        let receiver = match &mut self.backend {
-            StreamingBackend::Symphonia { receiver, .. } => receiver,
-            StreamingBackend::Ffmpeg { receiver, .. } => receiver,
-        };
-        while let Ok(Some(result)) = tokio::time::timeout(wait, receiver.recv()).await {
-            match result {
-                Ok(samples) => {
+        loop {
+            let received = {
+                let receiver = match &mut self.backend {
+                    StreamingBackend::Symphonia { receiver, .. }
+                    | StreamingBackend::Ffmpeg { receiver, .. } => receiver,
+                };
+                tokio::time::timeout(wait, receiver.recv()).await
+            };
+            match received {
+                Ok(Some(Ok(samples))) => {
                     output.extend(samples);
                     wait = std::time::Duration::from_millis(5);
                 }
-                Err(error) => return Err(TranscribeError::new(error)),
+                Ok(Some(Err(error))) => return Err(TranscribeError::new(error)),
+                Ok(None) | Err(_) => break,
             }
         }
         Ok(output)
+    }
+
+    /// PCM samples currently held in the decoder's bounded output buffer.
+    #[must_use]
+    pub fn buffered_pcm_samples(&self) -> usize {
+        self.buffered_samples
+    }
+
+    /// Largest PCM sample count observed in the decoder's bounded output buffer.
+    #[must_use]
+    pub fn peak_buffered_pcm_samples(&self) -> usize {
+        self.peak_buffered_samples
     }
 }
 
 impl Drop for StreamingAudioDecoder {
     fn drop(&mut self) {
-        if let StreamingBackend::Ffmpeg { child, reader, .. } = &mut self.backend {
+        if let StreamingBackend::Ffmpeg {
+            child,
+            writer,
+            reader,
+            ..
+        } = &mut self.backend
+        {
             let _ = child.start_kill();
+            writer.abort();
             reader.abort();
         }
     }
 }
 
 struct ChannelReader {
-    receiver: std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>,
+    receiver: std::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>,
     current: Vec<u8>,
     offset: usize,
 }
@@ -3579,19 +4494,20 @@ impl std::io::Read for ChannelReader {
 }
 
 type SymphoniaStream = (
-    tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
-    tokio::sync::mpsc::UnboundedReceiver<Result<Vec<i16>, String>>,
+    tokio::sync::mpsc::Sender<Vec<u8>>,
+    tokio::sync::mpsc::Receiver<Result<Vec<i16>, String>>,
 );
 
 fn start_symphonia_stream() -> Result<SymphoniaStream, String> {
-    let (bytes_tx, bytes_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    let (pcm_tx, pcm_rx) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<i16>, String>>();
+    let (bytes_tx, bytes_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(DECODER_CHANNEL_CAPACITY);
+    let (pcm_tx, pcm_rx) =
+        tokio::sync::mpsc::channel::<Result<Vec<i16>, String>>(DECODER_CHANNEL_CAPACITY);
     std::thread::Builder::new()
         .name("sap-symphonia-stream".into())
         .spawn(move || {
             let result = decode_symphonia_stream(bytes_rx, &pcm_tx);
             if let Err(error) = result {
-                let _ = pcm_tx.send(Err(error));
+                let _ = pcm_tx.blocking_send(Err(error));
             }
         })
         .map_err(|error| format!("cannot start symphonia stream thread: {error}"))?;
@@ -3599,8 +4515,8 @@ fn start_symphonia_stream() -> Result<SymphoniaStream, String> {
 }
 
 fn decode_symphonia_stream(
-    bytes_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
-    pcm_tx: &tokio::sync::mpsc::UnboundedSender<Result<Vec<i16>, String>>,
+    bytes_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    pcm_tx: &tokio::sync::mpsc::Sender<Result<Vec<i16>, String>>,
 ) -> Result<(), String> {
     use rubato::Resampler;
     use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -3645,10 +4561,17 @@ fn decode_symphonia_stream(
     let mut input = Vec::<f32>::new();
     let mut resampler: Option<rubato::Async<f32>> = None;
     let mut scratch = Vec::new();
-    while let Some(packet) = format
-        .next_packet()
-        .map_err(|error| format!("symphonia stream demux failed: {error}"))?
-    {
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(symphonia::core::errors::Error::IoError(error))
+                if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(error) => return Err(format!("symphonia stream demux failed: {error}")),
+        };
         if packet.track_id != track_id {
             continue;
         }
@@ -3666,8 +4589,10 @@ fn decode_symphonia_stream(
                 .map(|frame| frame.iter().sum::<f32>() / channels as f32),
         );
         if rate == 16_000 {
-            let samples = std::mem::take(&mut input).into_iter().map(to_i16).collect();
-            let _ = pcm_tx.send(Ok(samples));
+            let samples: Vec<i16> = std::mem::take(&mut input).into_iter().map(to_i16).collect();
+            if pcm_tx.blocking_send(Ok(samples)).is_err() {
+                return Ok(());
+            }
         } else {
             if resampler.is_none() {
                 resampler = Some(sinc_resampler(16_000.0 / f64::from(rate))?);
@@ -3676,11 +4601,13 @@ fn decode_symphonia_stream(
                 let needed = resampler.input_frames_next();
                 while input.len() >= needed {
                     let chunk: Vec<f32> = input.drain(..needed).collect();
-                    let samples = process_resample_chunk(resampler, chunk, false)?
+                    let samples: Vec<i16> = process_resample_chunk(resampler, chunk, false)?
                         .into_iter()
                         .map(to_i16)
                         .collect();
-                    let _ = pcm_tx.send(Ok(samples));
+                    if pcm_tx.blocking_send(Ok(samples)).is_err() {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -3690,11 +4617,11 @@ fn decode_symphonia_stream(
         && rate != 16_000
         && let Some(resampler) = &mut resampler
     {
-        let samples = process_resample_chunk(resampler, input, true)?
+        let samples: Vec<i16> = process_resample_chunk(resampler, input, true)?
             .into_iter()
             .map(to_i16)
             .collect();
-        let _ = pcm_tx.send(Ok(samples));
+        let _ = pcm_tx.blocking_send(Ok(samples));
     }
     Ok(())
 }
@@ -8675,5 +9602,1249 @@ mod tests {
         assert_eq!(texts, vec!["before", "", "after"]);
         let starts: Vec<u64> = utterances.iter().map(|u| u.start_ms).collect();
         assert_eq!(starts, vec![0, 1_000, 2_000]);
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ProbeBatch {
+        markers: Vec<i16>,
+        samples: Vec<usize>,
+        languages: Vec<Option<String>>,
+        keyterms: Vec<Vec<String>>,
+    }
+
+    #[derive(Default)]
+    struct ProbeState {
+        batches: Vec<ProbeBatch>,
+        calls: std::collections::HashMap<i16, usize>,
+    }
+
+    struct BatchProbe {
+        state: std::sync::Arc<std::sync::Mutex<ProbeState>>,
+        fail_markers: Vec<i16>,
+        oom_markers: Vec<i16>,
+        oom_over: Option<usize>,
+        delays_ms: std::collections::HashMap<i16, u64>,
+    }
+
+    impl BatchProbe {
+        fn new() -> (Self, std::sync::Arc<std::sync::Mutex<ProbeState>>) {
+            let state = std::sync::Arc::new(std::sync::Mutex::new(ProbeState::default()));
+            (
+                Self {
+                    state: state.clone(),
+                    fail_markers: Vec::new(),
+                    oom_markers: Vec::new(),
+                    oom_over: None,
+                    delays_ms: std::collections::HashMap::new(),
+                },
+                state,
+            )
+        }
+    }
+
+    fn wav_marker_and_samples(bytes: &[u8]) -> (i16, usize) {
+        let mut reader = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+        let samples: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
+        (samples.first().copied().unwrap_or(0), samples.len())
+    }
+
+    #[async_trait]
+    impl Transcriber for BatchProbe {
+        async fn transcribe(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            let (marker, _) = wav_marker_and_samples(audio.bytes);
+            let results = self
+                .transcribe_batch(
+                    &[AudioInput {
+                        bytes: audio.bytes,
+                        media_type: audio.media_type,
+                    }],
+                    &TranscribePolicy::default(),
+                )
+                .await;
+            let _ = marker;
+            results.into_iter().next().unwrap()
+        }
+
+        async fn transcribe_batch(
+            &self,
+            clips: &[AudioInput<'_>],
+            policy: &TranscribePolicy,
+        ) -> Vec<Result<Transcript, TranscribeError>> {
+            let decoded: Vec<(i16, usize)> = clips
+                .iter()
+                .map(|clip| wav_marker_and_samples(clip.bytes))
+                .collect();
+            let markers: Vec<i16> = decoded.iter().map(|(marker, _)| *marker).collect();
+            let samples: Vec<usize> = decoded.iter().map(|(_, samples)| *samples).collect();
+            let languages: Vec<Option<String>> =
+                markers.iter().map(|_| policy.language.clone()).collect();
+            let keyterms: Vec<Vec<String>> = markers
+                .iter()
+                .map(|_| expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default())
+                .collect();
+            {
+                let mut state = self.state.lock().unwrap();
+                state.batches.push(ProbeBatch {
+                    markers: markers.clone(),
+                    samples,
+                    languages,
+                    keyterms,
+                });
+                for marker in &markers {
+                    *state.calls.entry(*marker).or_insert(0) += 1;
+                }
+            }
+            let delay = markers
+                .iter()
+                .filter_map(|marker| self.delays_ms.get(marker).copied())
+                .max()
+                .unwrap_or(0);
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+            let over_limit = self.oom_over.is_some_and(|max| clips.len() > max);
+            markers
+                .into_iter()
+                .map(|marker| {
+                    if self.fail_markers.contains(&marker) {
+                        return Err(TranscribeError::new(format!("segment {marker} failed")));
+                    }
+                    if over_limit || (self.oom_markers.contains(&marker) && clips.len() > 1) {
+                        return Err(TranscribeError::new(
+                            "CUDA out of memory while allocating batch",
+                        ));
+                    }
+                    Ok(Transcript {
+                        status: TranscriptStatus::Final,
+                        language: policy.language.clone(),
+                        utterances: vec![Utterance {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 500,
+                            text: format!("seg-{marker}"),
+                            speaker: None,
+                            words: Vec::new(),
+                            agreement_score: None,
+                            confidence_score: None,
+                            flagged_for_review: false,
+                            flag_reasons: Vec::new(),
+                            contested_spans: Vec::new(),
+                            keyterms: Vec::new(),
+                            echo: None,
+                            language: policy.language.clone(),
+                            language_confidence: None,
+                            language_source: None,
+                        }],
+                        model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
+                        warnings: Vec::new(),
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
+                        invented_text_removed: Default::default(),
+                        languages: Vec::new(),
+                    })
+                })
+                .collect()
+        }
+    }
+
+    fn test_segment(index: i64, start_ms: u64, samples: usize, marker: i16) -> AsrSegment {
+        AsrSegment {
+            index,
+            start_ms,
+            end_ms: start_ms + (samples as u64 * 1000 / 16_000),
+            pcm: vec![marker; samples],
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_transcribes_segments_in_parallel_and_preserves_order() {
+        let (mut probe, state) = BatchProbe::new();
+        probe.delays_ms.insert(1, 30);
+        probe.delays_ms.insert(3, 10);
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 3,
+                batch_wait_ms: 50,
+                max_parallel_segments: 3,
+                ..BatchConfig::default()
+            },
+        );
+        let segments = vec![
+            test_segment(0, 0, 16_000, 1),
+            test_segment(1, 1000, 16_000, 2),
+            test_segment(2, 2000, 16_000, 3),
+        ];
+        let transcript = transcriber
+            .transcribe_segments(segments, &TranscribePolicy::default(), None)
+            .await
+            .unwrap();
+        let texts: Vec<&str> = transcript
+            .utterances
+            .iter()
+            .map(|utterance| utterance.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["seg-1", "seg-2", "seg-3"]);
+        let starts: Vec<u64> = transcript
+            .utterances
+            .iter()
+            .map(|utterance| utterance.start_ms)
+            .collect();
+        assert_eq!(starts, vec![0, 1000, 2000]);
+        let state = state.lock().unwrap();
+        assert_eq!(state.batches.len(), 1, "all three segments share one batch");
+        assert_eq!(state.batches[0].markers.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_groups_similar_length_segments() {
+        let (probe, state) = BatchProbe::new();
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 4,
+                batch_wait_ms: 50,
+                max_parallel_segments: 4,
+                ..BatchConfig::default()
+            },
+        );
+        let segments = vec![
+            test_segment(0, 0, 16_000, 1),
+            test_segment(1, 1000, 160_000, 2),
+            test_segment(2, 11_000, 16_000, 3),
+            test_segment(3, 12_000, 160_000, 4),
+        ];
+        transcriber
+            .transcribe_segments(segments, &TranscribePolicy::default(), None)
+            .await
+            .unwrap();
+        let state = state.lock().unwrap();
+        assert_eq!(state.batches.len(), 2);
+        for batch in &state.batches {
+            let first = batch.samples[0];
+            assert!(
+                batch.samples.iter().all(|samples| *samples == first),
+                "batch mixed different clip lengths: {:?}",
+                batch.samples
+            );
+        }
+        let mut short: Vec<i16> = state
+            .batches
+            .iter()
+            .filter(|batch| batch.samples[0] == 16_000)
+            .flat_map(|batch| batch.markers.clone())
+            .collect();
+        short.sort_unstable();
+        assert_eq!(short, vec![1, 3]);
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_retries_only_oom_failed_clips_and_reduces_limit() {
+        let (mut probe, state) = BatchProbe::new();
+        probe.oom_markers.push(2);
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 4,
+                batch_wait_ms: 50,
+                max_parallel_segments: 4,
+                ..BatchConfig::default()
+            },
+        );
+        let first = transcriber
+            .transcribe_segments(
+                vec![
+                    test_segment(0, 0, 16_000, 1),
+                    test_segment(1, 1000, 16_000, 2),
+                    test_segment(2, 2000, 16_000, 3),
+                    test_segment(3, 3000, 16_000, 4),
+                ],
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.utterances.len(), 4);
+        {
+            let state = state.lock().unwrap();
+            assert_eq!(state.calls.get(&1), Some(&1));
+            assert_eq!(state.calls.get(&2), Some(&2), "only OOM clip retried");
+            assert_eq!(state.calls.get(&3), Some(&1));
+            assert_eq!(state.calls.get(&4), Some(&1));
+        }
+        let metrics = transcriber.batch_metrics();
+        assert!(metrics.oom_retries_total >= 1);
+        assert_eq!(metrics.max_observed_batch_size, 4);
+
+        let start = state.lock().unwrap().batches.len();
+        transcriber
+            .transcribe_segments(
+                vec![
+                    test_segment(10, 0, 16_000, 11),
+                    test_segment(11, 1000, 16_000, 12),
+                    test_segment(12, 2000, 16_000, 13),
+                    test_segment(13, 3000, 16_000, 14),
+                ],
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let state = state.lock().unwrap();
+        let later = &state.batches[start..];
+        assert!(!later.is_empty());
+        assert!(
+            later.iter().all(|batch| batch.markers.len() <= 2),
+            "future batches should use reduced limit: {:?}",
+            later.iter().map(|batch| &batch.markers).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_isolates_failures_and_skips_saved_segments_on_retry() {
+        let stages = MemoryStageStore::default();
+        let (mut probe, first_state) = BatchProbe::new();
+        probe.fail_markers.push(2);
+        let first = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 3,
+                batch_wait_ms: 50,
+                max_parallel_segments: 3,
+                ..BatchConfig::default()
+            },
+        );
+        let segments = vec![
+            test_segment(0, 0, 16_000, 1),
+            test_segment(1, 1000, 16_000, 2),
+            test_segment(2, 2000, 16_000, 3),
+        ];
+        let error = first
+            .transcribe_segments(
+                segments.clone(),
+                &TranscribePolicy::default(),
+                Some(&stages),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("segment 2 failed"));
+        assert_eq!(
+            first_state.lock().unwrap().calls.get(&2),
+            Some(&1),
+            "each segment attempted once"
+        );
+        assert_eq!(stages.len(), 2, "peer segment results were saved");
+
+        let (retry_probe, retry_state) = BatchProbe::new();
+        let retry = ChunkedTranscriber::with_batching(
+            Box::new(retry_probe),
+            1000,
+            BatchConfig {
+                batch_size: 3,
+                batch_wait_ms: 50,
+                max_parallel_segments: 3,
+                ..BatchConfig::default()
+            },
+        );
+        let transcript = retry
+            .transcribe_segments(segments, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(
+            retry_state.lock().unwrap().calls.get(&2),
+            Some(&1),
+            "saved peer segments were skipped"
+        );
+        assert_eq!(retry_state.lock().unwrap().calls.get(&1), None);
+        assert_eq!(retry_state.lock().unwrap().calls.get(&3), None);
+        let texts: Vec<&str> = transcript
+            .utterances
+            .iter()
+            .map(|utterance| utterance.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["seg-1", "seg-2", "seg-3"]);
+        assert_eq!(stages.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_separates_policy_groups() {
+        let (probe, state) = BatchProbe::new();
+        let transcriber = std::sync::Arc::new(ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 4,
+                batch_wait_ms: 100,
+                max_parallel_segments: 2,
+                ..BatchConfig::default()
+            },
+        ));
+        let policy_en = TranscribePolicy {
+            language: Some("en".into()),
+            keyterms: Some(vec![sap_domain::KeytermEntry::Plain("alpha".into())]),
+            ..TranscribePolicy::default()
+        };
+        let policy_de = TranscribePolicy {
+            language: Some("de".into()),
+            keyterms: Some(vec![sap_domain::KeytermEntry::Plain("beta".into())]),
+            ..TranscribePolicy::default()
+        };
+        let en_segments = vec![
+            test_segment(0, 0, 16_000, 1),
+            test_segment(1, 1000, 16_000, 2),
+        ];
+        let de_segments = vec![
+            test_segment(0, 0, 16_000, 11),
+            test_segment(1, 1000, 16_000, 12),
+        ];
+        let (en_result, de_result) = tokio::join!(
+            async {
+                transcriber
+                    .transcribe_segments(en_segments, &policy_en, None)
+                    .await
+            },
+            async {
+                transcriber
+                    .transcribe_segments(de_segments, &policy_de, None)
+                    .await
+            }
+        );
+        assert_eq!(en_result.unwrap().utterances.len(), 2);
+        assert_eq!(de_result.unwrap().utterances.len(), 2);
+        let state = state.lock().unwrap();
+        assert!(!state.batches.is_empty());
+        for batch in &state.batches {
+            let first_language = &batch.languages[0];
+            assert!(
+                batch
+                    .languages
+                    .iter()
+                    .all(|language| language == first_language),
+                "policy language mixed across batch: {:?}",
+                batch.languages
+            );
+            let first_terms = &batch.keyterms[0];
+            assert!(
+                batch.keyterms.iter().all(|terms| terms == first_terms),
+                "policy keyterms mixed across batch: {:?}",
+                batch.keyterms
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_mixes_recordings_and_keeps_long_recording_fair() {
+        let (probe, state) = BatchProbe::new();
+        let transcriber = std::sync::Arc::new(ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 2,
+                batch_wait_ms: 100,
+                max_parallel_segments: 4,
+                ..BatchConfig::default()
+            },
+        ));
+        let long_segments: Vec<AsrSegment> = (0..4)
+            .map(|index| test_segment(index, index as u64 * 1000, 16_000, index as i16 + 1))
+            .collect();
+        let short_segments = vec![
+            test_segment(0, 0, 16_000, 101),
+            test_segment(1, 1000, 16_000, 102),
+        ];
+        let policy = TranscribePolicy::default();
+        let (long, short) = tokio::join!(
+            async {
+                transcriber
+                    .transcribe_segments(long_segments, &policy, None)
+                    .await
+            },
+            async {
+                transcriber
+                    .transcribe_segments(short_segments, &policy, None)
+                    .await
+            }
+        );
+        let long = long.unwrap();
+        let short = short.unwrap();
+        let long_texts: Vec<&str> = long
+            .utterances
+            .iter()
+            .map(|utterance| utterance.text.as_str())
+            .collect();
+        assert_eq!(long_texts, vec!["seg-1", "seg-2", "seg-3", "seg-4"]);
+        let short_texts: Vec<&str> = short
+            .utterances
+            .iter()
+            .map(|utterance| utterance.text.as_str())
+            .collect();
+        assert_eq!(short_texts, vec!["seg-101", "seg-102"]);
+        let state = state.lock().unwrap();
+        assert!(state.batches.len() >= 3);
+        let first = &state.batches[0].markers;
+        assert!(
+            first.iter().any(|marker| *marker < 100) && first.iter().any(|marker| *marker >= 100),
+            "first batch should mix both recordings: {first:?}"
+        );
+        let second = &state.batches[1].markers;
+        assert!(
+            second.iter().any(|marker| *marker >= 100),
+            "short recording should not wait behind the long one: {second:?}"
+        );
+    }
+
+    struct BatchOnlyStub {
+        fail_marker: Option<i16>,
+        batch_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Transcriber for BatchOnlyStub {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Err(TranscribeError::new("batch method must be used"))
+        }
+
+        async fn transcribe_batch(
+            &self,
+            clips: &[AudioInput<'_>],
+            _policy: &TranscribePolicy,
+        ) -> Vec<Result<Transcript, TranscribeError>> {
+            self.batch_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            clips
+                .iter()
+                .map(|clip| {
+                    let (marker, _) = wav_marker_and_samples(clip.bytes);
+                    if self.fail_marker == Some(marker) {
+                        return Err(TranscribeError::new("batch clip failed"));
+                    }
+                    let token = format!("seg{marker}");
+                    Ok(Transcript {
+                        status: TranscriptStatus::Final,
+                        language: Some("en".into()),
+                        utterances: vec![Utterance {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 500,
+                            text: token.clone(),
+                            speaker: None,
+                            words: vec![Word {
+                                id: uuid::Uuid::new_v4(),
+                                start_ms: 0,
+                                end_ms: 500,
+                                text: token,
+                                confidence: Some(0.9),
+                                estimated: false,
+                            }],
+                            agreement_score: None,
+                            confidence_score: None,
+                            flagged_for_review: false,
+                            flag_reasons: Vec::new(),
+                            contested_spans: Vec::new(),
+                            keyterms: Vec::new(),
+                            echo: None,
+                            language: Some("en".into()),
+                            language_confidence: None,
+                            language_source: None,
+                        }],
+                        model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
+                        warnings: Vec::new(),
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
+                        invented_text_removed: Default::default(),
+                        languages: Vec::new(),
+                    })
+                })
+                .collect()
+        }
+    }
+
+    struct NamedBatchStub {
+        name: &'static str,
+        languages: Option<&'static [&'static str]>,
+        short: bool,
+    }
+
+    #[async_trait]
+    impl Transcriber for NamedBatchStub {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Err(TranscribeError::new("batch method must be used"))
+        }
+
+        async fn transcribe_batch(
+            &self,
+            clips: &[AudioInput<'_>],
+            policy: &TranscribePolicy,
+        ) -> Vec<Result<Transcript, TranscribeError>> {
+            let mut results: Vec<Result<Transcript, TranscribeError>> = clips
+                .iter()
+                .map(|clip| {
+                    let (marker, _) = wav_marker_and_samples(clip.bytes);
+                    let token = format!("seg{marker}");
+                    Ok(Transcript {
+                        status: TranscriptStatus::Final,
+                        language: policy.language.clone(),
+                        utterances: vec![Utterance {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 500,
+                            text: token.clone(),
+                            speaker: None,
+                            words: vec![Word {
+                                id: uuid::Uuid::new_v4(),
+                                start_ms: 0,
+                                end_ms: 500,
+                                text: token,
+                                confidence: Some(0.9),
+                                estimated: false,
+                            }],
+                            agreement_score: None,
+                            confidence_score: None,
+                            flagged_for_review: false,
+                            flag_reasons: Vec::new(),
+                            contested_spans: Vec::new(),
+                            keyterms: Vec::new(),
+                            echo: None,
+                            language: policy.language.clone(),
+                            language_confidence: None,
+                            language_source: None,
+                        }],
+                        model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
+                        warnings: Vec::new(),
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
+                        invented_text_removed: Default::default(),
+                        languages: Vec::new(),
+                    })
+                })
+                .collect();
+            if self.short {
+                results.truncate(1);
+            }
+            results
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![ModelInfo::new(self.name, "1")]
+        }
+
+        fn supported_languages(&self) -> Option<&'static [&'static str]> {
+            self.languages
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_model_batch_preserves_skipped_language_provenance() {
+        const ZH_ONLY: &[&str] = &["zh"];
+        const EN_ONLY: &[&str] = &["en"];
+        let transcriber = MultiModelTranscriber::new(vec![
+            (
+                Box::new(NamedBatchStub {
+                    name: "zh-model",
+                    languages: Some(ZH_ONLY),
+                    short: false,
+                }),
+                1.0,
+            ),
+            (
+                Box::new(NamedBatchStub {
+                    name: "en-model",
+                    languages: Some(EN_ONLY),
+                    short: false,
+                }),
+                1.0,
+            ),
+        ]);
+        let wav = pcm16k_to_wav(&vec![5_i16; 160]).unwrap();
+        let clips = [AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        }];
+        let policy = TranscribePolicy {
+            language: Some("zh".into()),
+            ..TranscribePolicy::default()
+        };
+        let results = transcriber.transcribe_batch(&clips, &policy).await;
+        let transcript = results[0].as_ref().unwrap();
+        let skipped = transcript
+            .model_provenance
+            .iter()
+            .find(|entry| entry.model == "en-model")
+            .expect("unsupported model provenance must remain on batched clips");
+        assert_eq!(skipped.status, ModelStatus::Skipped);
+        assert!(
+            skipped
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("does not support language zh")),
+            "{:?}",
+            skipped.error
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_model_batch_assigns_short_model_output_to_the_right_clip() {
+        const EN_ONLY: &[&str] = &["en"];
+        let transcriber = MultiModelTranscriber::new(vec![
+            (
+                Box::new(NamedBatchStub {
+                    name: "short-model",
+                    languages: Some(EN_ONLY),
+                    short: true,
+                }),
+                1.0,
+            ),
+            (
+                Box::new(NamedBatchStub {
+                    name: "full-model",
+                    languages: Some(EN_ONLY),
+                    short: false,
+                }),
+                1.0,
+            ),
+        ]);
+        let first = pcm16k_to_wav(&vec![1_i16; 160]).unwrap();
+        let second = pcm16k_to_wav(&vec![2_i16; 160]).unwrap();
+        let clips = [
+            AudioInput {
+                bytes: &first,
+                media_type: "audio/wav",
+            },
+            AudioInput {
+                bytes: &second,
+                media_type: "audio/wav",
+            },
+        ];
+        let results = transcriber
+            .transcribe_batch(&clips, &TranscribePolicy::default())
+            .await;
+        assert_eq!(results[0].as_ref().unwrap().utterances[0].text, "seg1");
+        let second_result = results[1].as_ref().unwrap();
+        assert_eq!(
+            second_result.utterances[0].text, "seg2",
+            "short model output must not shift the other model's later clip result"
+        );
+        let short = second_result
+            .model_provenance
+            .iter()
+            .find(|entry| entry.model == "short-model")
+            .expect("missing short-model failure provenance");
+        assert_eq!(short.status, ModelStatus::Failed);
+        assert!(
+            second_result
+                .model_provenance
+                .iter()
+                .any(|entry| entry.model == "full-model" && entry.status == ModelStatus::Succeeded)
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_model_batches_each_model_and_isolates_clip_failures() {
+        let first_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let second_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let transcriber = MultiModelTranscriber::new(vec![
+            (
+                Box::new(BatchOnlyStub {
+                    fail_marker: Some(2),
+                    batch_calls: first_calls.clone(),
+                }),
+                1.0,
+            ),
+            (
+                Box::new(BatchOnlyStub {
+                    fail_marker: None,
+                    batch_calls: second_calls.clone(),
+                }),
+                1.0,
+            ),
+        ]);
+        let first_wav = pcm16k_to_wav(&vec![1_i16; 160]).unwrap();
+        let second_wav = pcm16k_to_wav(&vec![2_i16; 160]).unwrap();
+        let clips = [
+            AudioInput {
+                bytes: &first_wav,
+                media_type: "audio/wav",
+            },
+            AudioInput {
+                bytes: &second_wav,
+                media_type: "audio/wav",
+            },
+        ];
+        let results = transcriber
+            .transcribe_batch(&clips, &TranscribePolicy::default())
+            .await;
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].as_ref().unwrap().utterances[0].text, "seg1");
+        assert_eq!(
+            results[1].as_ref().unwrap().utterances[0].text,
+            "seg2",
+            "one model failing a clip must not fail the other model's result"
+        );
+        assert_eq!(first_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(second_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    struct ChunkedReader {
+        bytes: Vec<u8>,
+        offset: usize,
+        chunk: usize,
+        max_read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl tokio::io::AsyncRead for ChunkedReader {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let this = self.get_mut();
+            let remaining = this.bytes.len().saturating_sub(this.offset);
+            let take = remaining.min(this.chunk).min(buf.remaining());
+            this.max_read
+                .fetch_max(buf.remaining(), std::sync::atomic::Ordering::SeqCst);
+            if take > 0 {
+                buf.put_slice(&this.bytes[this.offset..this.offset + take]);
+                this.offset += take;
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_streams_reader_input_in_bounded_chunks() {
+        let (probe, _state) = BatchProbe::new();
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 2,
+                batch_wait_ms: 20,
+                max_parallel_segments: 2,
+                ..BatchConfig::default()
+            },
+        );
+        assert!(transcriber.supports_reader());
+        let wav = chunked_audio();
+        let max_read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reader = ChunkedReader {
+            bytes: wav,
+            offset: 0,
+            chunk: 4096,
+            max_read: max_read.clone(),
+        };
+        let transcript = transcriber
+            .transcribe_reader(
+                Box::new(reader),
+                "audio/wav",
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances.len(), 3);
+        assert!(
+            max_read.load(std::sync::atomic::Ordering::SeqCst) <= 64 * 1024,
+            "reader must be consumed in bounded chunks"
+        );
+        assert_eq!(transcriber.batch_metrics().clips_total, 4);
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_matches_sequential_transcript_for_fake_engine() {
+        let wav = chunked_audio();
+        let (sequential_probe, _) = BatchProbe::new();
+        let sequential = ChunkedTranscriber::new(Box::new(sequential_probe), 1000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        let (batched_probe, _) = BatchProbe::new();
+        let batched = ChunkedTranscriber::with_batching(
+            Box::new(batched_probe),
+            1000,
+            BatchConfig {
+                batch_size: 2,
+                batch_wait_ms: 20,
+                max_parallel_segments: 2,
+                ..BatchConfig::default()
+            },
+        )
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &TranscribePolicy::default(),
+        )
+        .await
+        .unwrap();
+        let summarize = |transcript: &Transcript| -> Vec<(String, u64, u64)> {
+            transcript
+                .utterances
+                .iter()
+                .map(|utterance| (utterance.text.clone(), utterance.start_ms, utterance.end_ms))
+                .collect()
+        };
+        assert_eq!(summarize(&sequential), summarize(&batched));
+        assert_eq!(sequential.language, batched.language);
+    }
+
+    struct PanicProbe;
+
+    #[async_trait]
+    impl Transcriber for PanicProbe {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            panic!("synthetic model panic");
+        }
+
+        async fn transcribe_batch(
+            &self,
+            _clips: &[AudioInput<'_>],
+            _policy: &TranscribePolicy,
+        ) -> Vec<Result<Transcript, TranscribeError>> {
+            panic!("synthetic batch panic");
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_separates_same_policy_tenants() {
+        let (probe, state) = BatchProbe::new();
+        let transcriber = std::sync::Arc::new(ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 4,
+                batch_wait_ms: 100,
+                max_parallel_segments: 2,
+                ..BatchConfig::default()
+            },
+        ));
+        let policy_a = TranscribePolicy {
+            language: Some("en".into()),
+            batch_isolation_key: Some("tenant-a:app".into()),
+            ..TranscribePolicy::default()
+        };
+        let policy_b = TranscribePolicy {
+            language: Some("en".into()),
+            batch_isolation_key: Some("tenant-b:app".into()),
+            ..TranscribePolicy::default()
+        };
+        let a_segments = vec![
+            test_segment(0, 0, 16_000, 1),
+            test_segment(1, 1000, 16_000, 2),
+        ];
+        let b_segments = vec![
+            test_segment(0, 0, 16_000, 11),
+            test_segment(1, 1000, 16_000, 12),
+        ];
+        let (a_result, b_result) = tokio::join!(
+            async {
+                transcriber
+                    .transcribe_segments(a_segments, &policy_a, None)
+                    .await
+            },
+            async {
+                transcriber
+                    .transcribe_segments(b_segments, &policy_b, None)
+                    .await
+            }
+        );
+        assert_eq!(a_result.unwrap().utterances.len(), 2);
+        assert_eq!(b_result.unwrap().utterances.len(), 2);
+        let state = state.lock().unwrap();
+        assert!(
+            state
+                .batches
+                .iter()
+                .all(|batch| !(batch.markers.iter().any(|marker| *marker < 10)
+                    && batch.markers.iter().any(|marker| *marker >= 10))),
+            "same-policy tenants must not share a batch: {:?}",
+            state.batches
+        );
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_panics_fail_submissions_instead_of_hanging() {
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(PanicProbe),
+            1000,
+            BatchConfig {
+                batch_size: 2,
+                batch_wait_ms: 20,
+                max_parallel_segments: 4,
+                ..BatchConfig::default()
+            },
+        );
+        let segments: Vec<AsrSegment> = (0..4)
+            .map(|index| test_segment(index, index as u64 * 1000, 16_000, index as i16 + 1))
+            .collect();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            transcriber.transcribe_segments(segments, &TranscribePolicy::default(), None),
+        )
+        .await
+        .expect("panicking batch must not hang callers");
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("panicked"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_oom_recovers_limit_and_resplits_queued_chunks() {
+        let (mut probe, state) = BatchProbe::new();
+        probe.oom_markers.extend([1, 2, 3, 4]);
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 4,
+                batch_wait_ms: 50,
+                max_parallel_segments: 4,
+                ..BatchConfig::default()
+            },
+        );
+        let first = transcriber
+            .transcribe_segments(
+                vec![
+                    test_segment(0, 0, 16_000, 1),
+                    test_segment(1, 1000, 16_000, 2),
+                    test_segment(2, 2000, 16_000, 3),
+                    test_segment(3, 3000, 16_000, 4),
+                ],
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.utterances.len(), 4);
+        let sizes: Vec<usize> = state
+            .lock()
+            .unwrap()
+            .batches
+            .iter()
+            .map(|batch| batch.markers.len())
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![4, 2, 1, 1, 1, 1],
+            "queued chunks must be re-split when OOM lowers the limit"
+        );
+        assert_eq!(transcriber.batch_metrics().current_batch_limit, 2);
+
+        transcriber
+            .transcribe_segments(
+                vec![
+                    test_segment(10, 0, 16_000, 11),
+                    test_segment(11, 1000, 16_000, 12),
+                    test_segment(12, 2000, 16_000, 13),
+                    test_segment(13, 3000, 16_000, 14),
+                ],
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcriber.batch_metrics().current_batch_limit, 3);
+        transcriber
+            .transcribe_segments(
+                vec![
+                    test_segment(20, 0, 16_000, 21),
+                    test_segment(21, 1000, 16_000, 22),
+                    test_segment(22, 2000, 16_000, 23),
+                    test_segment(23, 3000, 16_000, 24),
+                ],
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcriber.batch_metrics().current_batch_limit, 4);
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_oom_recovery_waits_for_cooldown() {
+        let (mut probe, state) = BatchProbe::new();
+        probe.oom_over = Some(2);
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 4,
+                batch_wait_ms: 50,
+                max_parallel_segments: 4,
+                ..BatchConfig::default()
+            },
+        );
+        transcriber
+            .transcribe_segments(
+                vec![
+                    test_segment(0, 0, 16_000, 1),
+                    test_segment(1, 1000, 16_000, 2),
+                    test_segment(2, 2000, 16_000, 3),
+                    test_segment(3, 3000, 16_000, 4),
+                ],
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        let sizes: Vec<usize> = state
+            .lock()
+            .unwrap()
+            .batches
+            .iter()
+            .map(|batch| batch.markers.len())
+            .collect();
+        assert_eq!(sizes, vec![4, 2, 2]);
+        assert_eq!(
+            transcriber.batch_metrics().current_batch_limit,
+            2,
+            "limit must stay lowered during cooldown batches"
+        );
+        transcriber
+            .transcribe_segments(
+                vec![
+                    test_segment(0, 0, 16_000, 11),
+                    test_segment(1, 1000, 16_000, 12),
+                    test_segment(2, 2000, 16_000, 13),
+                    test_segment(3, 3000, 16_000, 14),
+                ],
+                &TranscribePolicy::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcriber.batch_metrics().current_batch_limit, 3);
+    }
+
+    #[tokio::test]
+    async fn streaming_decoder_bounds_compressed_pcm_and_streams_finish() {
+        let compressed = include_bytes!("../tests/fixtures/batch_tone.webm");
+        let mut reference = StreamingAudioDecoder::new().unwrap();
+        let mut expected = Vec::new();
+        for chunk in compressed.chunks(1024) {
+            reference.push_into(chunk, &mut expected).await.unwrap();
+        }
+        reference.end_input();
+        while let Some(samples) = reference.next_pcm().await.unwrap() {
+            expected.extend(samples);
+        }
+        assert!(expected.len() > 35 * 16_000);
+
+        let mut decoder = StreamingAudioDecoder::new().unwrap();
+        let mut offset = 0_usize;
+        let mut decoded_samples = 0_usize;
+        let mut saw_backpressure = false;
+        let max_soft_bound = MAX_STREAMING_DECODER_BUFFERED_SAMPLES + 16_000;
+        while offset < compressed.len() {
+            let end = (offset + 1024).min(compressed.len());
+            let chunk = &compressed[offset..end];
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            match decoder.push(chunk).await {
+                Ok(()) => offset = end,
+                Err(error) => {
+                    assert!(
+                        StreamingAudioDecoder::is_buffer_full_error(&error),
+                        "unexpected push error: {error}"
+                    );
+                    saw_backpressure = true;
+                    while let Some(samples) = decoder.try_next_pcm().unwrap() {
+                        decoded_samples += samples.len();
+                    }
+                }
+            }
+            assert!(
+                decoder.buffered_pcm_samples() <= max_soft_bound,
+                "decoder buffered {} PCM samples",
+                decoder.buffered_pcm_samples()
+            );
+            assert!(decoder.peak_buffered_pcm_samples() <= max_soft_bound);
+        }
+        assert!(
+            saw_backpressure,
+            "expected bounded buffer backpressure for compressed 40s fixture"
+        );
+        decoder.end_input();
+        while let Some(samples) = decoder.next_pcm().await.unwrap() {
+            decoded_samples += samples.len();
+        }
+        assert_eq!(
+            decoded_samples,
+            expected.len(),
+            "backpressure must not drop decoded PCM samples"
+        );
+        assert!(decoder.peak_buffered_pcm_samples() <= max_soft_bound);
+    }
+
+    #[tokio::test]
+    async fn chunked_batching_bounds_queued_segments_and_reports_metrics() {
+        let (probe, _state) = BatchProbe::new();
+        let transcriber = ChunkedTranscriber::with_batching(
+            Box::new(probe),
+            1000,
+            BatchConfig {
+                batch_size: 2,
+                batch_wait_ms: 0,
+                max_parallel_segments: 2,
+                max_queued_bytes: 10_000,
+                ..BatchConfig::default()
+            },
+        );
+        let segments: Vec<AsrSegment> = (0..20)
+            .map(|index| test_segment(index, index as u64 * 1000, 1600, index as i16 + 1))
+            .collect();
+        let transcript = transcriber
+            .transcribe_segments(segments, &TranscribePolicy::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances.len(), 20);
+        let metrics = transcriber.batch_metrics();
+        assert_eq!(metrics.clips_total, 20);
+        assert!(metrics.batches_total >= 10);
+        assert!(
+            metrics.peak_queued_clips <= 2,
+            "peak queued clips {}",
+            metrics.peak_queued_clips
+        );
+        assert!(
+            metrics.peak_queued_bytes <= 10_000,
+            "peak queued bytes {}",
+            metrics.peak_queued_bytes
+        );
+        assert!(
+            transcriber.peak_in_flight_segment_bytes() > 0
+                && transcriber.peak_in_flight_segment_bytes() <= 10_000,
+            "peak in-flight bytes {}",
+            transcriber.peak_in_flight_segment_bytes()
+        );
     }
 }

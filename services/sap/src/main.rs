@@ -894,9 +894,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             };
             let chunked: Box<dyn Transcriber> = Box::new(
-                ChunkedTranscriber::new(base, config.asr_window_ms)
-                    .with_second_check(config.speech_second_check)
-                    .with_invented_text_filter(config.filter_invented_text),
+                ChunkedTranscriber::with_batching(
+                    base,
+                    config.asr_window_ms,
+                    config.asr_batch.clone(),
+                )
+                .with_second_check(config.speech_second_check)
+                .with_invented_text_filter(config.filter_invented_text),
             );
             let pipeline: Box<dyn Transcriber> = match &diarization_backend {
                 Some(backend) => Box::new(ProcessingPipeline::new(

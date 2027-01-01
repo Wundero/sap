@@ -187,6 +187,19 @@ impl Engine for FakeEngine {
         self.append(&format!("transcribe {model} {text}"));
         Ok(transcript(&text, clip))
     }
+
+    fn transcribe_batch(
+        &self,
+        model: &str,
+        clips: &[Clip],
+        cancel: &CancelHandle,
+    ) -> Vec<Result<Transcript, String>> {
+        self.append(&format!("batch {model} {}", clips.len()));
+        clips
+            .iter()
+            .map(|clip| self.transcribe(model, clip, cancel))
+            .collect()
+    }
 }
 
 fn transcript(text: &str, clip: &Clip) -> Transcript {

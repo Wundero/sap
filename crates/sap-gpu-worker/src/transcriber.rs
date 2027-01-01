@@ -11,7 +11,7 @@ use sap_processing::{
 };
 use serde_json::{Value, json};
 
-use crate::protocol::ClipPolicy;
+use crate::protocol::{Clip, ClipPolicy};
 use crate::supervisor::{GpuSupervisor, ModelLease};
 
 /// Converts signed 16-bit PCM into little-endian f32 bytes for the child protocol.
@@ -99,6 +99,17 @@ impl GpuTranscriber {
             _lease: lease,
         }
     }
+
+    fn snapshot_mismatch(&self) -> Option<String> {
+        let health = self.supervisor.health_snapshot();
+        let model = health.models.get(&self.model_id)?;
+        (model.version != self.info.version || model.precision != self.precision).then(|| {
+            format!(
+                "GPU model '{}' snapshot version '{}' precision '{}' was replaced by version '{}' precision '{}'; use the current pipeline snapshot",
+                self.model_id, self.info.version, self.precision, model.version, model.precision
+            )
+        })
+    }
 }
 
 #[async_trait]
@@ -108,14 +119,8 @@ impl Transcriber for GpuTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let health = self.supervisor.health_snapshot();
-        if let Some(model) = health.models.get(&self.model_id)
-            && (model.version != self.info.version || model.precision != self.precision)
-        {
-            return Err(TranscribeError::new(format!(
-                "GPU model '{}' snapshot version '{}' precision '{}' was replaced by version '{}' precision '{}'; use the current pipeline snapshot",
-                self.model_id, self.info.version, self.precision, model.version, model.precision
-            )));
+        if let Some(message) = self.snapshot_mismatch() {
+            return Err(TranscribeError::new(message));
         }
         let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
         let bytes = pcm16_to_f32_le(&pcm);
@@ -126,6 +131,76 @@ impl Transcriber for GpuTranscriber {
             .map_err(|error| TranscribeError::new(error.to_string()))?;
         ensure_model_provenance(&mut transcript, &self.models(), ModelPurpose::Asr);
         Ok(transcript)
+    }
+
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<Transcript, TranscribeError>> {
+        if clips.is_empty() {
+            return Vec::new();
+        }
+        if let Some(message) = self.snapshot_mismatch() {
+            return clips
+                .iter()
+                .map(|_| Err(TranscribeError::new(message.clone())))
+                .collect();
+        }
+        let mut slots: Vec<Option<Result<Transcript, TranscribeError>>> =
+            (0..clips.len()).map(|_| None).collect();
+        let mut valid_indices = Vec::new();
+        let mut valid_clips = Vec::new();
+        let clip_policy = clip_policy_for(policy);
+        for (index, audio) in clips.iter().enumerate() {
+            match decode_pcm16k(audio.bytes, audio.media_type).await {
+                Ok(pcm) => {
+                    valid_indices.push(index);
+                    valid_clips.push(Clip {
+                        audio: pcm16_to_f32_le(&pcm),
+                        policy: clip_policy.clone(),
+                    });
+                }
+                Err(error) => {
+                    slots[index] = Some(Err(error));
+                }
+            }
+        }
+        if !valid_clips.is_empty() {
+            match self
+                .supervisor
+                .transcribe_batch(&self.model_id, valid_clips)
+                .await
+            {
+                Ok(results) => {
+                    for (slot, result) in valid_indices.into_iter().zip(results) {
+                        slots[slot] = Some(match result {
+                            Ok(mut transcript) => {
+                                ensure_model_provenance(
+                                    &mut transcript,
+                                    &self.models(),
+                                    ModelPurpose::Asr,
+                                );
+                                Ok(transcript)
+                            }
+                            Err(message) => Err(TranscribeError::new(message)),
+                        });
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    for index in valid_indices {
+                        slots[index] = Some(Err(TranscribeError::new(message.clone())));
+                    }
+                }
+            }
+        }
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.unwrap_or_else(|| Err(TranscribeError::new("missing GPU batch result")))
+            })
+            .collect()
     }
 
     fn model_identity(&self) -> Value {

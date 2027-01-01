@@ -82,6 +82,7 @@ impl WorkHandler for TranscriptionHandler {
             .map_err(|_| HandlerError::new("invalid processing policy"))?;
         policy.validate().map_err(HandlerError::new)?;
         let mut policy = policy.resolved().for_channel();
+        crate::apply_tenant_batch_isolation(&mut policy, owner);
         let drafts = if policy.draft_hints {
             match self.store.get_job_session_id(owner, claim.job_id).await {
                 Ok(Some(session_id)) => self
@@ -191,9 +192,24 @@ impl WorkHandler for TranscriptionHandler {
             } else {
                 None
             };
+            let shadow_configured = match &self.pipeline {
+                Some(runtime) => runtime.has_shadow_models().await,
+                None => false,
+            };
+            let stream_input =
+                self.embedder.is_none() && !shadow_configured && self.transcriber.supports_reader();
             let mut transcript = if let Some(url) = source_url {
                 self.transcriber
                     .transcribe_source(&url, &policy)
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?
+            } else if stream_input {
+                let reader = audio_store
+                    .get(&audio.object_key)
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?;
+                self.transcriber
+                    .transcribe_reader(reader, &audio.media_type, &policy, Some(&stages))
                     .await
                     .map_err(|error| HandlerError::new(error.to_string()))?
             } else {
@@ -1021,6 +1037,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batched_worker_streams_input_and_keeps_usage_split_by_tenant() {
+        use sap_domain::{AppId, ResourceOwner, TenantId};
+        let (_guard, store, _db_lock) = test_store().await;
+        clear_local_quota(&store).await;
+        let other_tenant = TenantId::new();
+        let other_app = AppId::new();
+        let other_name = format!("other-{}", uuid::Uuid::new_v4());
+        store
+            .create_tenant(other_tenant, &other_name)
+            .await
+            .unwrap();
+        store
+            .create_app(other_app, other_tenant, &other_name)
+            .await
+            .unwrap();
+        let other_owner = ResourceOwner {
+            tenant_id: other_tenant,
+            app_id: other_app,
+        };
+        for tenant in [crate::auth::LOCAL_TENANT_ID, other_tenant] {
+            sqlx::query("DELETE FROM quota_policies WHERE tenant_id = $1")
+                .bind(tenant.0)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM quota_usage WHERE tenant_id = $1")
+                .bind(tenant.0)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM usage_events WHERE tenant_id = $1")
+                .bind(tenant.0)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            store
+                .set_quota_policy(
+                    tenant,
+                    "tenant",
+                    &tenant.to_string(),
+                    "processed_audio_seconds_month",
+                    100,
+                )
+                .await
+                .unwrap();
+        }
+        let root = std::env::temp_dir().join(format!("sap-worker-batch-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let local_job = queue_wav_audio_job(&store, &local, "tenant-local").await;
+        let other_job = queue_wav_audio_job_for(&store, &local, other_owner, "tenant-other").await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transcriber: Arc<dyn Transcriber> = Arc::new(ChunkedTranscriber::with_batching(
+            Box::new(StageAsr {
+                calls: calls.clone(),
+                fail_at: None,
+            }),
+            10_000,
+            sap_processing::BatchConfig {
+                batch_size: 4,
+                batch_wait_ms: 20,
+                max_parallel_segments: 4,
+                ..sap_processing::BatchConfig::default()
+            },
+        ));
+        assert!(transcriber.supports_reader());
+        let handler = TranscriptionHandler {
+            filter_invented_text: true,
+            store: store.clone(),
+            audio_stores,
+            transcriber,
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        let options = transcribe_options("batch-usage-test");
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        for (owner, job) in [
+            (crate::auth::LOCAL_OWNER, local_job),
+            (other_owner, other_job),
+        ] {
+            let snapshot = store.get_job(owner, job).await.unwrap().unwrap();
+            assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        }
+        for tenant in [crate::auth::LOCAL_TENANT_ID, other_tenant] {
+            let used: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(used), 0)::bigint FROM quota_usage \
+                 WHERE tenant_id = $1 AND dimension = 'processed_audio_seconds_month'",
+            )
+            .bind(tenant.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert_eq!(used, 1, "each tenant charges only its own recording");
+            let events: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM usage_events \
+                 WHERE tenant_id = $1 AND dimension = 'processed_audio_seconds_month'",
+            )
+            .bind(tenant.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert_eq!(events, 1, "one usage event per recording/tenant");
+        }
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
     async fn processed_audio_quota_reserves_before_model_and_retries_are_charged_once() {
         let (_guard, store, _db_lock) = test_store().await;
         clear_local_quota(&store).await;
@@ -1237,6 +1368,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     filter_invented_text: true,
                     gpu_worker: crate::config::GpuWorkerConfig::default(),
                     worker_role: false,
+                    asr_batch: sap_processing::BatchConfig::default(),
                 },
                 None,
                 sap_processing::DeploymentCompliance::default(),
@@ -2512,6 +2644,15 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         local: &Arc<LocalAudioStore>,
         label: &str,
     ) -> sap_domain::JobId {
+        queue_wav_audio_job_for(store, local, crate::auth::LOCAL_OWNER, label).await
+    }
+
+    async fn queue_wav_audio_job_for(
+        store: &Store,
+        local: &Arc<LocalAudioStore>,
+        owner: sap_domain::ResourceOwner,
+        label: &str,
+    ) -> sap_domain::JobId {
         let id = AudioObjectId::new();
         let key = format!("{label}-{id}.wav");
         let samples: Vec<i16> = (0..40_000)
@@ -2530,7 +2671,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         local.put(&key, &mut bytes).await.unwrap();
         store
             .create_audio(
-                crate::auth::LOCAL_OWNER,
+                owner,
                 &AudioObject {
                     id,
                     destination: "local".into(),
@@ -2542,11 +2683,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .await
             .unwrap();
         store
-            .create_job(
-                crate::auth::LOCAL_OWNER,
-                id,
-                serde_json::json!({"language": "en"}),
-            )
+            .create_job(owner, id, serde_json::json!({"language": "en"}))
             .await
             .unwrap()
     }
@@ -2650,6 +2787,78 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .map(|utterance| utterance["text"].as_str().unwrap())
             .collect();
         assert_eq!(texts, vec!["window-0", "window-2", "window-3 window-4"]);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn wrapped_non_streaming_transcriber_resumes_saved_asr_windows() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-stage-wrap-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let job = queue_wav_audio_job(&store, &local, "wrap").await;
+        let asr_calls = Arc::new(AtomicUsize::new(0));
+        let diarize_calls = Arc::new(AtomicUsize::new(0));
+        let active = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let wrapped = Arc::new(crate::cluster::LoadTrackingTranscriber::new(
+            stage_transcriber(asr_calls.clone(), Some(1), diarize_calls.clone(), None),
+            active,
+        ));
+        let first = TranscriptionHandler {
+            filter_invented_text: true,
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: wrapped.clone(),
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        let options = transcribe_options("stage-wrap-a");
+        assert!(run_once(&store, &first, &options).await.unwrap());
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 0);
+        let saved: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM processing_stage_results \
+             WHERE job_id = $1 AND stage = 'asr_window'",
+        )
+        .bind(job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(saved, 1, "wrapped non-streaming path must persist windows");
+
+        let retry = TranscriptionHandler {
+            filter_invented_text: true,
+            store: store.clone(),
+            audio_stores,
+            transcriber: wrapped,
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        assert!(
+            run_once(&store, &retry, &transcribe_options("stage-wrap-b"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            asr_calls.load(Ordering::SeqCst),
+            4,
+            "retry must skip the saved first window through LoadTrackingTranscriber"
+        );
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

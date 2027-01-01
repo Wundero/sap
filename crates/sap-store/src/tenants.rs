@@ -733,7 +733,12 @@ async fn tenant_deletion_plan_tx(
     let chunk_keys = sqlx::query(
         "SELECT s.destination, c.object_key \
          FROM session_chunks c JOIN sessions s ON s.id = c.session_id \
-         WHERE c.tenant_id = $1 ORDER BY s.destination, c.object_key",
+         WHERE c.tenant_id = $1 \
+         UNION \
+         SELECT s.destination, c.object_key \
+         FROM session_audio_cache c JOIN sessions s ON s.id = c.session_id \
+         WHERE c.tenant_id = $1 \
+         ORDER BY 1, 2",
     )
     .bind(id.0)
     .fetch_all(&mut **tx)

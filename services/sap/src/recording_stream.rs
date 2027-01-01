@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use crate::forward::LiveSocket as _;
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
@@ -19,7 +20,7 @@ use crate::auth::{Action, AuthCaller};
 use crate::recordings::{finalize_recording, snapshot};
 use crate::scheduling::{LivePermit, WorkClass};
 use crate::session::{LiveSession, send, validate_draft};
-use crate::upload::{parse_chunk, store_chunk};
+use crate::upload::parse_chunk;
 
 #[derive(Debug, Deserialize, Default, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -335,6 +336,16 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
         .await;
         return;
     };
+    let mut metered = crate::metering::MeteredSocket::new(
+        socket,
+        state.store.clone(),
+        owner,
+        user_ref.clone(),
+        Some(session.id.0),
+        Some(record.id.0),
+        state.audio_stores.classifier().client_class,
+    );
+    let socket = &mut metered;
     let existing_chunks = state
         .store
         .list_session_chunks(owner, session.id)
@@ -502,7 +513,16 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
                     }
                 };
                 let payload_len = parsed.payload.len();
-                match store_chunk(&state, owner, user_ref.as_deref(), session.id, &parsed).await {
+                match crate::upload::store_chunk_inner(
+                    &state,
+                    owner,
+                    user_ref.as_deref(),
+                    session.id,
+                    &parsed,
+                    false,
+                )
+                .await
+                {
                     Ok(ack) => {
                         let _ = send(socket, ack).await;
                         let track_key = (parsed.stream_id, parsed.channel_index);
@@ -725,13 +745,23 @@ async fn handle_draft(
         .map_err(|error| error.to_string())
 }
 
-async fn serve_events(
-    mut socket: WebSocket,
+async fn serve_events<S: crate::forward::LiveSocket>(
+    mut socket: S,
     state: AppState,
     owner: ResourceOwner,
     record: sap_store::RecordingRecord,
     after: i64,
 ) {
+    let mut metered = crate::metering::MeteredSocket::new(
+        &mut socket,
+        state.store.clone(),
+        owner,
+        None,
+        Some(record.session_id.0),
+        Some(record.id.0),
+        state.audio_stores.classifier().client_class,
+    );
+    let socket = &mut metered;
     let mut cursor = after;
     if let Ok(events) = state
         .store
@@ -741,7 +771,7 @@ async fn serve_events(
         for event in events {
             cursor = cursor.max(event.id);
             let _ = send(
-                &mut socket,
+                socket,
                 json!({"type": "event", "id": event.id, "event_type": event.event_type, "data": event.payload}),
             )
             .await;
@@ -752,11 +782,7 @@ async fn serve_events(
             if let Some(value) = snapshot["event_cursor"].as_i64() {
                 cursor = cursor.max(value);
             }
-            let _ = send(
-                &mut socket,
-                json!({"type": "snapshot", "recording": snapshot}),
-            )
-            .await;
+            let _ = send(socket, json!({"type": "snapshot", "recording": snapshot})).await;
         }
         Err(_) => return,
     }
@@ -784,7 +810,7 @@ async fn serve_events(
                 match state.store.tenant_is_active(owner.tenant_id).await {
                     Ok(true) => {}
                     Ok(false) => {
-                        crate::session::close_for_inactive_tenant(&mut socket).await;
+                        crate::session::close_for_inactive_tenant(socket).await;
                         break;
                     }
                     Err(_) => continue,
@@ -792,7 +818,7 @@ async fn serve_events(
                 match state.store.get_recording(owner, record.id).await {
                     Ok(Some(_)) => {}
                     Ok(None) => {
-                        let _ = send(&mut socket, json!({"type": "deleted"})).await;
+                        let _ = send(socket, json!({"type": "deleted"})).await;
                         break;
                     }
                     Err(_) => continue,
@@ -801,7 +827,7 @@ async fn serve_events(
                     for event in events {
                         cursor = cursor.max(event.id);
                         if send(
-                            &mut socket,
+                            socket,
                             json!({"type": "event", "id": event.id, "event_type": event.event_type, "data": event.payload}),
                         )
                         .await
@@ -815,7 +841,7 @@ async fn serve_events(
         }
     }
     if reconnecting {
-        crate::session::send_reconnect(&mut socket).await;
+        crate::session::send_reconnect(socket).await;
     }
 }
 

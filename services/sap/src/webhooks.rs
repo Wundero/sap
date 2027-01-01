@@ -8,6 +8,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit, Mac};
+use sap_domain::{NetworkClassifier, NetworkDirection};
 use sap_store::{ClaimedDelivery, ClaimedVerification, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -692,6 +693,7 @@ async fn deliver_verification(
     store: &Store,
     item: ClaimedVerification,
     transport: &dyn WebhookTransport,
+    classifier: &NetworkClassifier,
 ) {
     if dns_verification_required() {
         let Some(token) = item.dns_token.as_deref() else {
@@ -737,6 +739,23 @@ async fn deliver_verification(
         &item.secrets,
     )
     .await;
+    record_webhook_network(
+        store,
+        classifier,
+        item.tenant_id,
+        item.app_id,
+        &item.url,
+        "verification",
+        None,
+        &body,
+        result
+            .as_ref()
+            .ok()
+            .map(|response| response.body.as_slice()),
+        format!("network:webhook:verify:{}:out", item.endpoint_id),
+        format!("network:webhook:verify:{}:in", item.endpoint_id),
+    )
+    .await;
     match result {
         Ok(response) if (200..300).contains(&response.status) => {
             let echoed = serde_json::from_slice::<Value>(&response.body)
@@ -780,7 +799,77 @@ async fn deliver_verification(
     }
 }
 
-async fn deliver_event(store: &Store, item: ClaimedDelivery, transport: &dyn WebhookTransport) {
+#[allow(clippy::too_many_arguments)]
+async fn record_webhook_network(
+    store: &Store,
+    classifier: &NetworkClassifier,
+    tenant_id: Uuid,
+    app_id: Uuid,
+    url: &str,
+    delivery: &str,
+    delivery_id: Option<Uuid>,
+    request_body: &[u8],
+    response_body: Option<&[u8]>,
+    out_key: String,
+    in_key: String,
+) {
+    let class = classifier.classify_url(url);
+    let owner = crate::metering::owner_from_ids(tenant_id, app_id);
+    let base = delivery_id.unwrap_or_else(Uuid::now_v7);
+    let out_key = if delivery_id.is_some() {
+        format!("network:webhook:{base}:{delivery}:out")
+    } else {
+        format!("network:webhook:{delivery}:{out_key}:{base}")
+    };
+    let in_key = if delivery_id.is_some() {
+        format!("network:webhook:{base}:{delivery}:in")
+    } else {
+        format!("network:webhook:{delivery}:{in_key}:{base}")
+    };
+    crate::metering::record_network(
+        store,
+        owner,
+        "webhook",
+        NetworkDirection::Out,
+        class,
+        request_body.len() as u64,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        out_key,
+    )
+    .await;
+    if let Some(response_body) = response_body {
+        crate::metering::record_network(
+            store,
+            owner,
+            "webhook",
+            NetworkDirection::In,
+            class,
+            response_body.len() as u64,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            in_key,
+        )
+        .await;
+    }
+}
+
+async fn deliver_event(
+    store: &Store,
+    item: ClaimedDelivery,
+    transport: &dyn WebhookTransport,
+    classifier: &NetworkClassifier,
+) {
     let body = serde_json::to_vec(&json!({
         "id": item.event_id,
         "type": item.event_type,
@@ -796,6 +885,23 @@ async fn deliver_event(store: &Store, item: ClaimedDelivery, transport: &dyn Web
         &item.event_type,
         &body,
         &item.secrets,
+    )
+    .await;
+    record_webhook_network(
+        store,
+        classifier,
+        item.tenant_id,
+        item.app_id,
+        &item.url,
+        "attempt",
+        Some(item.id),
+        &body,
+        result
+            .as_ref()
+            .ok()
+            .map(|response| response.body.as_slice()),
+        format!("network:webhook:{}:{}:out", item.id, item.attempts),
+        format!("network:webhook:{}:{}:in", item.id, item.attempts),
     )
     .await;
     match result {
@@ -831,12 +937,16 @@ async fn deliver_event(store: &Store, item: ClaimedDelivery, transport: &dyn Web
     }
 }
 
-async fn process_once(store: &Store, transport: &dyn WebhookTransport) -> bool {
+async fn process_once_with_classifier(
+    store: &Store,
+    transport: &dyn WebhookTransport,
+    classifier: &NetworkClassifier,
+) -> bool {
     let mut worked = false;
     match store.claim_webhook_verification().await {
         Ok(Some(item)) => {
             worked = true;
-            deliver_verification(store, item, transport).await;
+            deliver_verification(store, item, transport, classifier).await;
         }
         Ok(None) => {}
         Err(error) => tracing::error!(%error, "failed to claim webhook verification"),
@@ -844,7 +954,7 @@ async fn process_once(store: &Store, transport: &dyn WebhookTransport) -> bool {
     match store.claim_webhook_delivery().await {
         Ok(Some(item)) => {
             worked = true;
-            deliver_event(store, item, transport).await;
+            deliver_event(store, item, transport, classifier).await;
         }
         Ok(None) => {}
         Err(error) => tracing::error!(%error, "failed to claim webhook delivery"),
@@ -857,18 +967,22 @@ async fn process_once(store: &Store, transport: &dyn WebhookTransport) -> bool {
 /// Test-only seam; production `run_worker` always uses the public HTTPS transport.
 #[doc(hidden)]
 pub async fn process_once_with_transport(store: &Store, transport: &dyn WebhookTransport) -> bool {
-    process_once(store, transport).await
+    process_once_with_classifier(store, transport, &NetworkClassifier::default()).await
 }
 
 /// Runs endpoint verification and event delivery until shutdown drains.
-pub async fn run_worker(store: Store, shutdown: crate::shutdown::Shutdown) {
+pub async fn run_worker(
+    store: Store,
+    classifier: NetworkClassifier,
+    shutdown: crate::shutdown::Shutdown,
+) {
     let transport = PublicHttpsTransport;
     let mut drain = shutdown.subscribe();
     loop {
         if drain.borrow().is_some() {
             return;
         }
-        if !process_once(&store, &transport).await {
+        if !process_once_with_classifier(&store, &transport, &classifier).await {
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_secs(1)) => {}
                 () = crate::shutdown::wait_for_drain(&mut drain) => return,

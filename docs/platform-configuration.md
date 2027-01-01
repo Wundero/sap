@@ -41,6 +41,14 @@ seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 detail_retention_seconds = 2592000 # usage detail retention; 0/omitted keeps detail
 rollup_retention_seconds = 31536000 # hourly/daily rollup retention; 0/omitted keeps rollups
 
+[network]
+region = "us-east-1" # deployment cloud region for network destination classification
+same_region_hosts = ["storage.internal.example"] # hosts/suffixes treated as same region
+# client_class = "internet" # client upload/download class; env SAP_CLIENT_NETWORK_CLASS
+# SAP_NETWORK_REGION and SAP_NETWORK_SAME_REGION_HOSTS override the above.
+# Audio destinations may set lifecycle_days to record the expected external
+# lifecycle expiration used when correcting earlier external deletions.
+
 [audit]
 retention_seconds = 189216000 # model audit retention; default six years
 

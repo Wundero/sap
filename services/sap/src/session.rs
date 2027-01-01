@@ -669,6 +669,8 @@ impl TrackAudioCache {
 
 struct LiveTrack {
     spool_path: std::path::PathBuf,
+    spool_started_at: std::time::SystemTime,
+    spool_bytes: u64,
     spool: Option<tokio::fs::File>,
     decoder: Option<StreamingAudioDecoder>,
     pending_pcm: Vec<i16>,
@@ -764,12 +766,15 @@ impl LiveTrack {
     }
 
     async fn push_encoded(&mut self, bytes: &[u8]) {
-        if let Some(spool) = &mut self.spool
-            && tokio::io::AsyncWriteExt::write_all(spool, bytes)
+        if let Some(spool) = &mut self.spool {
+            if tokio::io::AsyncWriteExt::write_all(spool, bytes)
                 .await
                 .is_err()
-        {
-            self.spool = None;
+            {
+                self.spool = None;
+            } else {
+                self.spool_bytes = self.spool_bytes.saturating_add(bytes.len() as u64);
+            }
         }
         let LiveTrack {
             decoder,
@@ -789,6 +794,7 @@ impl LiveTrack {
 }
 
 pub(crate) struct LiveSession {
+    store: sap_store::Store,
     owner: ResourceOwner,
     record: sap_store::SessionRecord,
     user_ref: Option<String>,
@@ -796,7 +802,6 @@ pub(crate) struct LiveSession {
     pipeline: Option<Arc<BuiltPipeline>>,
     transcriber: Option<Arc<dyn Transcriber>>,
     tracks: HashMap<TrackKey, LiveTrack>,
-    store: sap_store::Store,
     audio_store: Option<Arc<dyn sap_audio_store::AudioStore>>,
     cache_enabled: bool,
 }
@@ -805,6 +810,38 @@ impl Drop for LiveSession {
     fn drop(&mut self) {
         for track in self.tracks.values() {
             let _ = std::fs::remove_file(&track.spool_path);
+            if track.spool_bytes > 0
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                let store = self.store.clone();
+                let owner = self.owner;
+                let user_ref = self.user_ref.clone();
+                let session_id = self.record.id.0;
+                let bytes = track.spool_bytes;
+                let started = chrono::DateTime::<chrono::Utc>::from(track.spool_started_at)
+                    .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+                let ended = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+                let key = format!("temporary_disk:live:{session_id}:{}", uuid::Uuid::now_v7());
+                handle.spawn(async move {
+                    if let Err(error) = store
+                        .record_temporary_disk_usage(&sap_store::TemporaryDiskUsage {
+                            owner,
+                            user_ref,
+                            job_id: None,
+                            session_id: Some(session_id),
+                            recording_id: None,
+                            bytes,
+                            started_at: started,
+                            ended_at: ended,
+                            idempotency_key: Some(key),
+                            machine: None,
+                        })
+                        .await
+                    {
+                        tracing::warn!(%error, "temporary disk metering failed");
+                    }
+                });
+            }
         }
     }
 }
@@ -1111,6 +1148,8 @@ impl LiveSession {
                 LiveTrack {
                     last_audited_removals: Default::default(),
                     spool_path,
+                    spool_started_at: std::time::SystemTime::now(),
+                    spool_bytes: 0,
                     spool: Some(spool),
                     decoder,
                     pending_pcm,
@@ -1126,6 +1165,7 @@ impl LiveSession {
             );
         }
         Ok(Self {
+            store: state.store.clone(),
             owner,
             record,
             user_ref: subject_ref,
@@ -1133,7 +1173,6 @@ impl LiveSession {
             pipeline,
             transcriber,
             tracks,
-            store: state.store.clone(),
             audio_store,
             cache_enabled,
         })
@@ -1171,6 +1210,8 @@ impl LiveSession {
                 LiveTrack {
                     last_audited_removals: Default::default(),
                     spool_path,
+                    spool_started_at: std::time::SystemTime::now(),
+                    spool_bytes: 0,
                     spool: Some(spool),
                     decoder: StreamingAudioDecoder::new().ok(),
                     pending_pcm: Vec::new(),
@@ -1338,6 +1379,23 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
+            let stream_base_key = format!(
+                "network:model_call:live_stream:{}:{}:{}:{}:{}",
+                self.record.id.0, stream_id, channel_index, start_samples, end_samples
+            );
+            record_live_model_network(
+                state,
+                self.owner,
+                self.user_ref.as_deref(),
+                self.record.id.0,
+                transcriber.as_ref(),
+                (new_pcm.len() * 2) as u64,
+                serde_json::to_vec(&events)
+                    .map(|value| value.len() as u64)
+                    .unwrap_or(0),
+                &stream_base_key,
+            )
+            .await;
             usage_audio_seconds = Some(new_audio_seconds);
             let should_filter = events.iter().any(|event| {
                 matches!(
@@ -1392,6 +1450,23 @@ impl LiveSession {
                     }
                 };
                 usage_audio_seconds = Some(new_audio_seconds);
+                let window_base_key = format!(
+                    "network:model_call:live:{}:{}:{}:{}:{}",
+                    self.record.id.0, stream_id, channel_index, start_samples, end_samples
+                );
+                record_live_model_network(
+                    state,
+                    self.owner,
+                    self.user_ref.as_deref(),
+                    self.record.id.0,
+                    transcriber.as_ref(),
+                    wav.len() as u64,
+                    serde_json::to_vec(&window)
+                        .map(|value| value.len() as u64)
+                        .unwrap_or(0),
+                    &window_base_key,
+                )
+                .await;
                 let elapsed_ms = started.map(|started| {
                     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
                 });
@@ -1804,6 +1879,52 @@ pub(crate) async fn validate_draft(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn record_live_model_network(
+    state: &AppState,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
+    session_id: Uuid,
+    transcriber: &dyn Transcriber,
+    outbound_bytes: u64,
+    inbound_bytes: u64,
+    base_key: &str,
+) {
+    let identity = transcriber.model_identity();
+    let url = ["base_url", "url", "endpoint"]
+        .iter()
+        .find_map(|key| identity.get(*key).and_then(Value::as_str))
+        .map(str::to_owned);
+    let class = url
+        .as_deref()
+        .map_or(sap_domain::NetworkClass::Internet, |url| {
+            state.audio_stores.classifier().classify_url(url)
+        });
+    for (direction, bytes) in [
+        (sap_domain::NetworkDirection::Out, outbound_bytes),
+        (sap_domain::NetworkDirection::In, inbound_bytes),
+    ] {
+        crate::metering::record_network_quality(
+            &state.store,
+            owner,
+            "model_call",
+            direction,
+            class,
+            bytes,
+            url.as_deref(),
+            user_ref,
+            None,
+            Some(session_id),
+            None,
+            None,
+            None,
+            format!("{base_key}:{}", direction.as_str()),
+            sap_domain::UsageQuality::Estimated,
+        )
+        .await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1848,6 +1969,8 @@ mod tests {
             include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
         let mut track = LiveTrack {
             spool_path: std::env::temp_dir().join("unused-live-track.webm"),
+            spool_started_at: std::time::SystemTime::now(),
+            spool_bytes: 0,
             spool: None,
             decoder: Some(StreamingAudioDecoder::new().unwrap()),
             pending_pcm: Vec::new(),
@@ -2048,6 +2171,8 @@ mod tests {
             last_audited_removals: Default::default(),
             cache: None,
             spool_path: std::path::PathBuf::new(),
+            spool_started_at: std::time::SystemTime::now(),
+            spool_bytes: 0,
             spool: None,
             decoder: None,
             pending_pcm: Vec::new(),
@@ -2099,6 +2224,8 @@ mod tests {
             last_audited_removals: Default::default(),
             cache: None,
             spool_path: std::path::PathBuf::new(),
+            spool_started_at: std::time::SystemTime::now(),
+            spool_bytes: 0,
             spool: None,
             decoder: None,
             pending_pcm: Vec::new(),
@@ -2180,6 +2307,8 @@ mod tests {
             last_audited_removals: Default::default(),
             cache: None,
             spool_path: std::path::PathBuf::new(),
+            spool_started_at: std::time::SystemTime::now(),
+            spool_bytes: 0,
             spool: None,
             decoder: None,
             pending_pcm: Vec::new(),

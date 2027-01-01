@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::agent::SentenceAccumulator;
+use crate::agent::{AgentService, SentenceAccumulator};
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
+use crate::forward::LiveSocket as _;
 use crate::tts::TtsError;
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -636,6 +637,17 @@ pub(crate) async fn create_turn(
             sap_telemetry::with_measurement_attribution(attribution, agent.answer(&request.text))
                 .await
                 .map_err(ApiError::Upstream)?;
+        record_llm_network(
+            &state,
+            owner,
+            user_ref.as_deref(),
+            agent,
+            conversation.id.0,
+            request.text.len() as u64,
+            reply.len() as u64,
+            Uuid::now_v7().to_string(),
+        )
+        .await;
         let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
         llm_reservation.settle(tokens).await?;
         let usage = sap_store::NewUsageRecord::new(
@@ -758,6 +770,17 @@ pub(crate) async fn create_turn(
                         return Err(ApiError::Upstream(error));
                     }
                 };
+                record_llm_network(
+                    &state,
+                    owner,
+                    user_ref.as_deref(),
+                    agent,
+                    conversation.id.0,
+                    request.text.len() as u64,
+                    reply.len() as u64,
+                    format!("{}:{}", key, claim_token),
+                )
+                .await;
                 let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
                 if let Err(error) = llm_reservation.settle(tokens).await {
                     let _ = state
@@ -1044,6 +1067,16 @@ pub(crate) async fn handle_conversation_socket<S: crate::forward::LiveSocket>(
     else {
         return;
     };
+    let mut metered = crate::metering::MeteredSocket::new(
+        socket,
+        state.store.clone(),
+        owner,
+        user_ref.clone(),
+        Some(conversation.session_id.0),
+        None,
+        state.audio_stores.classifier().client_class,
+    );
+    let socket = &mut metered;
     let wake_phrases: Vec<String> = conversation
         .config
         .get("wake_phrases")
@@ -1160,12 +1193,13 @@ pub(crate) async fn handle_conversation_socket<S: crate::forward::LiveSocket>(
                         continue;
                     }
                 };
-                match crate::upload::store_chunk(
+                match crate::upload::store_chunk_inner(
                     &state,
                     owner,
                     user_ref.as_deref(),
                     session.id,
                     &chunk,
+                    false,
                 )
                 .await
                 {
@@ -1380,6 +1414,17 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
                 return None;
             }
         };
+    let stream_key = format!("{}:{}", conversation.id.0, Uuid::now_v7());
+    record_llm_outbound(
+        state,
+        owner,
+        user_ref,
+        agent,
+        conversation.id.0,
+        text.len() as u64,
+        &stream_key,
+    )
+    .await;
     let attribution = sap_telemetry::MeasurementAttribution {
         tenant_id: Some(owner.tenant_id.0),
         app_id: Some(owner.app_id.0),
@@ -1403,11 +1448,18 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
             }
         };
     let (sentence_tx, mut sentence_rx) = mpsc::unbounded_channel::<Result<String, String>>();
+    let inbound_store = state.store.clone();
+    let inbound_owner = owner;
+    let inbound_user_ref = user_ref.map(str::to_owned);
+    let inbound_key = stream_key.clone();
+    let inbound_conversation = conversation.id.0;
     tokio::spawn(async move {
         let mut accumulator = SentenceAccumulator::default();
+        let mut total_bytes = 0_u64;
         while let Some(token) = token_rx.recv().await {
             match token {
                 Ok(delta) => {
+                    total_bytes = total_bytes.saturating_add(delta.len() as u64);
                     for sentence in accumulator.push(&delta) {
                         if sentence_tx.send(Ok(sentence)).is_err() {
                             return;
@@ -1423,6 +1475,24 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
         if let Some(sentence) = accumulator.finish() {
             let _ = sentence_tx.send(Ok(sentence));
         }
+        crate::metering::record_network_quality(
+            &inbound_store,
+            inbound_owner,
+            "model_call",
+            sap_domain::NetworkDirection::In,
+            sap_domain::NetworkClass::Internet,
+            total_bytes,
+            None,
+            inbound_user_ref.as_deref(),
+            None,
+            None,
+            None,
+            Some(inbound_conversation),
+            None,
+            format!("network:model_call:chat:{inbound_key}:in"),
+            sap_domain::UsageQuality::Estimated,
+        )
+        .await;
     });
     let language = conversation.config.get("language").and_then(Value::as_str);
     let voice = conversation.config.get("voice").and_then(Value::as_str);
@@ -1574,6 +1644,78 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
     let _ = crate::session::send(socket, json!({"type": "assistant_text", "text": reply})).await;
     let _ = crate::session::send(socket, json!({"type": "tts_end"})).await;
     None
+}
+
+async fn record_llm_outbound(
+    state: &AppState,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
+    agent: &AgentService,
+    conversation_id: Uuid,
+    request_bytes: u64,
+    key: &str,
+) {
+    let class = state.audio_stores.classifier().classify_url(agent.url());
+    crate::metering::record_network_quality(
+        &state.store,
+        owner,
+        "model_call",
+        sap_domain::NetworkDirection::Out,
+        class,
+        request_bytes.saturating_add(256),
+        Some(agent.url()),
+        user_ref,
+        None,
+        None,
+        None,
+        Some(conversation_id),
+        None,
+        format!("network:model_call:chat:{key}:out"),
+        sap_domain::UsageQuality::Estimated,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_llm_network(
+    state: &AppState,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
+    agent: &AgentService,
+    conversation_id: Uuid,
+    request_bytes: u64,
+    response_bytes: u64,
+    key: String,
+) {
+    record_llm_outbound(
+        state,
+        owner,
+        user_ref,
+        agent,
+        conversation_id,
+        request_bytes,
+        &key,
+    )
+    .await;
+    let class = state.audio_stores.classifier().classify_url(agent.url());
+    crate::metering::record_network_quality(
+        &state.store,
+        owner,
+        "model_call",
+        sap_domain::NetworkDirection::In,
+        class,
+        response_bytes,
+        Some(agent.url()),
+        user_ref,
+        None,
+        None,
+        None,
+        Some(conversation_id),
+        None,
+        format!("network:model_call:chat:{key}:in"),
+        sap_domain::UsageQuality::Estimated,
+    )
+    .await;
 }
 
 #[cfg(test)]

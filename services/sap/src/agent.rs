@@ -36,6 +36,12 @@ impl AgentService {
         &self.model
     }
 
+    /// Returns the configured LLM service base URL.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     pub async fn answer(&self, user_text: &str) -> Result<String, String> {
         let mut call =
             sap_telemetry::model_call::ModelCall::start("chat", self.model.clone(), &self.url);

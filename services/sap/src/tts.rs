@@ -84,6 +84,18 @@ impl TtsService {
         self
     }
 
+    /// Returns the configured primary model endpoint, when present.
+    #[must_use]
+    pub fn primary_url(&self) -> Option<&str> {
+        self.primary_url.as_deref()
+    }
+
+    /// Returns the configured fallback model endpoint, when present.
+    #[must_use]
+    pub fn fallback_url(&self) -> Option<&str> {
+        self.fallback_url.as_deref()
+    }
+
     /// Returns the sender fed by Postgres TTS cancellation notifications.
     pub fn cancel_sender(&self) -> broadcast::Sender<Uuid> {
         self.cancel_tx.clone()
@@ -355,6 +367,24 @@ pub(crate) async fn tts_stream(
             }
             TtsError::Store(error) => ApiError::from(error),
         })?;
+    let result = record_tts_network(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        tts,
+        &request.text,
+        result,
+    )
+    .await;
+    let result = record_tts_network(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        tts,
+        &request.text,
+        result,
+    )
+    .await;
     state
         .store
         .append_usage_record(
@@ -628,6 +658,54 @@ pub(crate) async fn tts_stream_existing(
         .await?;
     reservation.commit().await?;
     Ok(tts_response(result))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_tts_network(
+    state: &AppState,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
+    tts: &TtsService,
+    text: &str,
+    mut result: TtsStream,
+) -> TtsStream {
+    let url = tts
+        .primary_url()
+        .or_else(|| tts.fallback_url())
+        .unwrap_or("");
+    let class = state.audio_stores.classifier().classify_url(url);
+    let base_key = format!("network:model_call:tts:{}", result.request_id);
+    crate::metering::record_network_quality(
+        &state.store,
+        owner,
+        "model_call",
+        sap_domain::NetworkDirection::Out,
+        class,
+        text.len() as u64 + 256,
+        Some(url),
+        user_ref,
+        None,
+        None,
+        None,
+        None,
+        None,
+        format!("{base_key}:out"),
+        sap_domain::UsageQuality::Estimated,
+    )
+    .await;
+    result.stream = crate::metering::metered_network_stream(
+        result.stream,
+        state.store.clone(),
+        owner,
+        "model_call",
+        sap_domain::NetworkDirection::In,
+        class,
+        Some(url.to_owned()),
+        user_ref.map(str::to_owned),
+        None,
+        format!("{base_key}:in"),
+    );
+    result
 }
 
 pub(crate) fn tts_response(result: TtsStream) -> Response {

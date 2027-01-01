@@ -12,15 +12,20 @@ use std::task::{Context, Poll};
 use async_trait::async_trait;
 use bytes::{Buf, Bytes, BytesMut};
 use futures_core::Stream;
+use object_store::ObjectStore;
 use object_store::ObjectStoreExt;
 use object_store::aws::AmazonS3;
 use object_store::aws::AmazonS3Builder;
 use object_store::aws::AmazonS3ConfigKey;
+use object_store::multipart::MultipartStore;
 use object_store::path::Path as ObjectPath;
 use object_store::signer::{Method, Signer};
 use tokio::io::{AsyncRead, ReadBuf};
 
-use crate::{AudioMetadata, AudioStore, AudioStoreError, ByteStream, validate_key};
+use crate::{
+    AudioMetadata, AudioStore, AudioStoreError, ByteStream, NoopUploadObserver, UploadObserver,
+    validate_key,
+};
 
 /// Chunk size buffered before a multipart upload part is sent.
 ///
@@ -263,13 +268,12 @@ fn map_object_store_error(key: &str, err: object_store::Error) -> AudioStoreErro
     }
 }
 
-#[async_trait]
-impl AudioStore for S3AudioStore {
-    #[tracing::instrument(level = "debug", skip_all, fields(key))]
-    async fn put(
+impl S3AudioStore {
+    async fn put_with_observer_inner(
         &self,
         key: &str,
         reader: &mut (dyn AsyncRead + Unpin + Send),
+        observer: &dyn UploadObserver,
     ) -> Result<AudioMetadata, AudioStoreError> {
         let path = Self::object_path(key)?;
         let mut buffer = BytesMut::new();
@@ -290,59 +294,106 @@ impl AudioStore for S3AudioStore {
 
         if buffer.len() < PART_SIZE {
             let payload = buffer.freeze();
-            self.store
-                .put(&path, payload.into())
+            let result = self.store.put(&path, payload.into()).await;
+            match result {
+                Ok(_) => {
+                    observer.request(key, total).await;
+                    Ok(AudioMetadata {
+                        key: key.to_owned(),
+                        size: total,
+                    })
+                }
+                Err(err) => {
+                    observer.request(key, total).await;
+                    Err(map_object_store_error(key, err))
+                }
+            }
+        } else {
+            let upload_id = self
+                .store
+                .create_multipart(&path)
                 .await
                 .map_err(|err| map_object_store_error(key, err))?;
-            return Ok(AudioMetadata {
-                key: key.to_owned(),
-                size: total,
-            });
-        }
-
-        let mut upload = self
-            .store
-            .put_multipart(&path)
-            .await
-            .map_err(|err| map_object_store_error(key, err))?;
-        let result = async {
+            observer.request(key, 0).await;
+            observer.multipart_started(key, &upload_id).await;
+            let mut parts = Vec::new();
             let mut part = buffer.freeze();
-            loop {
-                let mut next = BytesMut::new();
-                while next.len() < PART_SIZE {
-                    let start = next.len();
-                    next.resize(start + PART_SIZE - next.len(), 0);
-                    let read = read_into(reader, &mut next[start..]).await?;
-                    next.truncate(start + read);
-                    if read == 0 {
+            let mut part_index = 0_usize;
+            let result = async {
+                loop {
+                    let part_len = part.len() as u64;
+                    let id = self
+                        .store
+                        .put_part(&path, &upload_id, part_index, part.into())
+                        .await
+                        .map_err(|err| AudioStoreError::Io(io::Error::other(err)))?;
+                    observer.request(key, part_len).await;
+                    observer.multipart_part(key, &upload_id, part_len).await;
+                    parts.push(id);
+                    part_index += 1;
+                    let mut next = BytesMut::new();
+                    while next.len() < PART_SIZE {
+                        let start = next.len();
+                        next.resize(start + PART_SIZE - next.len(), 0);
+                        let read = read_into(reader, &mut next[start..]).await?;
+                        next.truncate(start + read);
+                        if read == 0 {
+                            break;
+                        }
+                        total += read as u64;
+                    }
+                    if next.is_empty() {
                         break;
                     }
-                    total += read as u64;
+                    part = next.freeze();
                 }
-                upload
-                    .put_part(part.into())
+                self.store
+                    .complete_multipart(&path, &upload_id, parts)
                     .await
                     .map_err(|err| AudioStoreError::Io(io::Error::other(err)))?;
-                if next.is_empty() {
-                    break;
-                }
-                part = next.freeze();
+                Ok::<(), AudioStoreError>(())
             }
-            upload
-                .complete()
-                .await
-                .map_err(|err| AudioStoreError::Io(io::Error::other(err)))?;
-            Ok::<(), AudioStoreError>(())
+            .await;
+            match result {
+                Ok(()) => {
+                    observer.request(key, 0).await;
+                    observer.multipart_finished(key, &upload_id, true).await;
+                    Ok(AudioMetadata {
+                        key: key.to_owned(),
+                        size: total,
+                    })
+                }
+                Err(err) => {
+                    let _ = self.store.abort_multipart(&path, &upload_id).await;
+                    observer.request(key, 0).await;
+                    observer.multipart_finished(key, &upload_id, false).await;
+                    Err(err)
+                }
+            }
         }
-        .await;
-        if let Err(err) = result {
-            let _ = upload.abort().await;
-            return Err(err);
-        }
-        Ok(AudioMetadata {
-            key: key.to_owned(),
-            size: total,
-        })
+    }
+}
+
+#[async_trait]
+impl AudioStore for S3AudioStore {
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
+    async fn put(
+        &self,
+        key: &str,
+        reader: &mut (dyn AsyncRead + Unpin + Send),
+    ) -> Result<AudioMetadata, AudioStoreError> {
+        self.put_with_observer_inner(key, reader, &NoopUploadObserver)
+            .await
+    }
+
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
+    async fn put_with_observer(
+        &self,
+        key: &str,
+        reader: &mut (dyn AsyncRead + Unpin + Send),
+        observer: &dyn UploadObserver,
+    ) -> Result<AudioMetadata, AudioStoreError> {
+        self.put_with_observer_inner(key, reader, observer).await
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(key))]
@@ -398,6 +449,38 @@ impl AudioStore for S3AudioStore {
             .await
             .map_err(|error| AudioStoreError::Io(io::Error::other(error)))?;
         Ok(Some(url.to_string()))
+    }
+
+    fn is_remote(&self) -> bool {
+        true
+    }
+
+    #[tracing::instrument(level = "debug", skip_all, fields(prefix))]
+    async fn list(&self, prefix: Option<&str>) -> Result<Vec<AudioMetadata>, AudioStoreError> {
+        let path = prefix.map(ObjectPath::from);
+        let mut stream = self.store.list(path.as_ref());
+        let mut objects = Vec::new();
+        loop {
+            let next = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await;
+            let Some(item) = next else { break };
+            match item {
+                Ok(meta) => objects.push(AudioMetadata {
+                    key: meta.location.to_string(),
+                    size: meta.size,
+                }),
+                Err(err) => return Err(AudioStoreError::Io(io::Error::other(err))),
+            }
+        }
+        Ok(objects)
+    }
+
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
+    async fn abort_multipart(&self, key: &str, upload_id: &str) -> Result<(), AudioStoreError> {
+        let path = Self::object_path(key)?;
+        self.store
+            .abort_multipart(&path, &upload_id.to_owned())
+            .await
+            .map_err(|err| map_object_store_error(key, err))
     }
 }
 

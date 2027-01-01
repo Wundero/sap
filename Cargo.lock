@@ -4827,6 +4827,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "object_store",
+ "sap-domain",
  "thiserror 2.0.24",
  "tokio",
  "tracing",

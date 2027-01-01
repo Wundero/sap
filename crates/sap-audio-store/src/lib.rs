@@ -7,17 +7,25 @@
 use std::io;
 use std::path::PathBuf;
 
+mod metering;
 mod registry;
 #[cfg(feature = "s3")]
 mod s3;
 
-pub use registry::AudioStoreRegistry;
+#[cfg(feature = "s3")]
+#[cfg(feature = "s3")]
+pub(crate) use metering::NoopUploadObserver;
+pub use metering::{AudioStoreMeter, MeteredAudioStore, UploadObserver};
+pub use registry::{AudioDestinationInfo, AudioStoreRegistry};
 
 #[cfg(feature = "s3")]
 pub use s3::{S3AudioStore, S3Credentials};
 
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use async_trait::async_trait;
-use tokio::io::AsyncRead;
+use tokio::io::{AsyncRead, ReadBuf};
 
 /// A boxed, streaming object byte reader.
 pub type ByteStream = Box<dyn AsyncRead + Unpin + Send>;
@@ -46,6 +54,9 @@ pub enum AudioStoreError {
     /// The store configuration is invalid.
     #[error("invalid audio store configuration: {0}")]
     InvalidConfig(String),
+    /// The store does not support this operation.
+    #[error("audio store operation is not supported: {0}")]
+    Unsupported(String),
 }
 
 /// An asynchronous object store for immutable audio bytes.
@@ -71,6 +82,62 @@ pub trait AudioStore: Send + Sync {
     /// Returns a temporary HTTP GET URL for `key`, when the destination supports it.
     async fn signed_get_url(&self, _key: &str) -> Result<Option<String>, AudioStoreError> {
         Ok(None)
+    }
+
+    /// Returns whether bytes move over a network to a remote destination.
+    fn is_remote(&self) -> bool {
+        false
+    }
+
+    /// Lists stored objects, optionally restricted to a key prefix.
+    async fn list(&self, _prefix: Option<&str>) -> Result<Vec<AudioMetadata>, AudioStoreError> {
+        Err(AudioStoreError::Unsupported("list".into()))
+    }
+
+    /// Aborts an in-progress multipart upload, when the destination supports it.
+    async fn abort_multipart(&self, _key: &str, _upload_id: &str) -> Result<(), AudioStoreError> {
+        Err(AudioStoreError::Unsupported("abort_multipart".into()))
+    }
+
+    /// Streams `reader` to `key` while reporting provider write requests and
+    /// multipart upload progress to `observer`.
+    async fn put_with_observer(
+        &self,
+        key: &str,
+        reader: &mut (dyn AsyncRead + Unpin + Send),
+        observer: &dyn UploadObserver,
+    ) -> Result<AudioMetadata, AudioStoreError> {
+        let mut counting = CountingReader {
+            inner: reader,
+            bytes: 0,
+        };
+        let result = self.put(key, &mut counting).await;
+        observer.request(key, counting.bytes).await;
+        result
+    }
+}
+
+struct CountingReader<'a> {
+    inner: &'a mut (dyn AsyncRead + Unpin + Send),
+    bytes: u64,
+}
+
+impl AsyncRead for CountingReader<'_> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        match Pin::new(&mut *self.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) => {
+                self.bytes = self
+                    .bytes
+                    .saturating_add(buf.filled().len().saturating_sub(before) as u64);
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
     }
 }
 
@@ -206,6 +273,57 @@ impl AudioStore for LocalAudioStore {
         tokio::fs::remove_file(&path)
             .await
             .map_err(|err| io_error(key, err))
+    }
+
+    #[tracing::instrument(level = "debug", skip_all, fields(prefix))]
+    async fn list(&self, prefix: Option<&str>) -> Result<Vec<AudioMetadata>, AudioStoreError> {
+        let mut objects = Vec::new();
+        let mut stack = vec![self.root.clone()];
+        while let Some(directory) = stack.pop() {
+            let mut entries = match tokio::fs::read_dir(&directory).await {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(AudioStoreError::Io(error)),
+            };
+            while let Some(entry) = entries.next_entry().await? {
+                let file_type = entry.file_type().await?;
+                let path = entry.path();
+                if file_type.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if name.starts_with(".sap-upload-") {
+                    continue;
+                }
+                let Ok(relative) = path.strip_prefix(&self.root) else {
+                    continue;
+                };
+                let key = relative
+                    .components()
+                    .filter_map(|component| match component {
+                        std::path::Component::Normal(part) => part.to_str(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if prefix.is_some_and(|prefix| !key.starts_with(prefix)) {
+                    continue;
+                }
+                let metadata = entry.metadata().await?;
+                objects.push(AudioMetadata {
+                    key,
+                    size: metadata.len(),
+                });
+            }
+        }
+        objects.sort_by(|left, right| left.key.cmp(&right.key));
+        Ok(objects)
     }
 }
 

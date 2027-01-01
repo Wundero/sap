@@ -647,6 +647,10 @@ impl Store {
             .bind(principal_id)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM recording_reconnect_tokens WHERE principal_id = $1")
+            .bind(principal_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(true)
     }
@@ -727,11 +731,17 @@ impl Store {
             "SELECT scope_kind, scope_id, dimension, window_start::text AS window_start, \
                     used, reserved \
              FROM quota_usage \
-             WHERE tenant_id = $1 AND window_start = CASE \
+             WHERE tenant_id = $1 AND dimension <> 'requests_per_minute' AND window_start = CASE \
                  WHEN dimension LIKE '%\\_month' THEN \
                      date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
                  ELSE to_timestamp(0) END \
-             ORDER BY scope_kind, scope_id, dimension",
+             UNION ALL \
+             SELECT scope_kind, scope_id, dimension, window_start::text AS window_start, \
+                    used, 0::bigint AS reserved \
+             FROM rate_limit_counters \
+             WHERE tenant_id = $1 AND dimension = 'requests_per_minute' \
+               AND window_start = date_trunc('minute', now()) \
+             ORDER BY 1, 2, 3",
         )
         .bind(tenant_id.0)
         .fetch_all(&self.pool)

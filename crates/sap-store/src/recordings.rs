@@ -1289,6 +1289,7 @@ pub async fn create_session_transcription_jobs_tx(
         owner.tenant_id,
         quota_reservation,
         rust_decimal::Decimal::ZERO,
+        false,
     )
     .await?;
     let source: Option<String> = sqlx::query_scalar(

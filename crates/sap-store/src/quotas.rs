@@ -99,7 +99,14 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
         reserve_quota_in_tx(&mut tx, id, owner, user_ref, requests, ttl_seconds).await?;
-        Store::reserve_spend_in_tx(&mut tx, owner.tenant_id, id, expected_tenant_price_usd).await?;
+        Store::reserve_spend_in_tx(
+            &mut tx,
+            owner.tenant_id,
+            id,
+            expected_tenant_price_usd,
+            true,
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -369,7 +376,7 @@ pub async fn reserve_quota_in_tx_with_spend(
     expected_tenant_price_usd: Decimal,
 ) -> Result<(), StoreError> {
     reserve_quota_in_tx(tx, id, owner, user_ref, requests, ttl_seconds).await?;
-    Store::reserve_spend_in_tx(tx, owner.tenant_id, id, expected_tenant_price_usd).await?;
+    Store::reserve_spend_in_tx(tx, owner.tenant_id, id, expected_tenant_price_usd, true).await?;
     Ok(())
 }
 

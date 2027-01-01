@@ -624,12 +624,23 @@ impl Store {
         .await?;
         let record = lock_spend_record_tx(&mut tx, tenant_id, now).await?;
         let status = status_from_record_tx(&mut tx, record, now).await?;
+        let (event_unit, event_length, event_anchor, event_effective_at) = match &pending {
+            Some(p) => (
+                p.unit,
+                p.length,
+                p.anchor_day,
+                Some(format_ts(p.effective_at)),
+            ),
+            None => (unit, period_length, anchor_day, None),
+        };
         let data = json!({
             "tenant_id": tenant_id.0,
-            "period_unit": unit.as_str(),
-            "period_length": period_length,
+            "period_unit": event_unit.as_str(),
+            "period_length": event_length,
+            "period_anchor_day": event_anchor,
             "period_start": format_ts(period_start),
             "next_reset_at": format_ts(next_reset),
+            "pending_effective_at": event_effective_at,
             "start_new_period_now": start_new_period_now,
         });
         crate::webhooks::emit_tenant_webhook_event_tx(
@@ -667,6 +678,7 @@ impl Store {
         tenant_id: TenantId,
         reservation_id: Uuid,
         expected_tenant_price_usd: Decimal,
+        enforce_limit: bool,
     ) -> Result<(), StoreError> {
         if expected_tenant_price_usd < Decimal::ZERO {
             return Err(StoreError::Validation(
@@ -676,7 +688,8 @@ impl Store {
         let now = Utc::now();
         let record = lock_spend_record_tx(tx, tenant_id, now).await?;
         let (spend, reserved) = spend_totals_tx(tx, &record, now).await?;
-        if let Some(limit) = record.effective_limit_usd()
+        if enforce_limit
+            && let Some(limit) = record.effective_limit_usd()
             && (spend >= limit || spend + reserved + expected_tenant_price_usd > limit)
         {
             return Err(StoreError::SpendLimitExceeded {

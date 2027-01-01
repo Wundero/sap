@@ -35,6 +35,7 @@ fn init_tracing() {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
+    sap_cpu::log_startup();
 
     let model_path = std::env::var("WHISPER_MODEL_PATH")
         .unwrap_or_else(|_| "/models/whisper-large-v3".to_string());

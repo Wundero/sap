@@ -4,8 +4,11 @@ Each releasable package has its own semantic version. The server, model service
 containers, and SDKs do not need matching version numbers.
 
 The current release automation calculates versions, writes changelogs, and opens a
-release pull request. Publishing binaries, container images, and SDK packages is
-handled separately and is not enabled yet.
+release pull request. Publishing binaries and SDK packages is handled separately and is
+not enabled yet. Container images are published by `.github/workflows/images.yml`
+(manually dispatched with a tag, or on `v*` tags): CPU images are published under one
+multi-arch manifest tag for `linux/amd64` and `linux/arm64`, while GPU images are
+published for `linux/amd64` only. Those images go to `ghcr.io/<owner>/<image>:<tag>`.
 
 ## Packages
 

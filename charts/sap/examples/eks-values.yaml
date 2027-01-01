@@ -83,9 +83,9 @@ modelServiceDefaults:
       persistentVolumeClaim:
         claimName: sap-models
 
-# Karpenter GPU nodes are tainted nvidia.com/gpu:NoSchedule; the GPU model values
-# already tolerate that taint. Keep nodeSelector empty so Karpenter provisions
-# from the GPU NodePool when a pod requests nvidia.com/gpu.
+# CPU workloads inherit the chart's arm64 nodeSelector; GPU model services inherit
+# amd64. Karpenter GPU nodes are tainted nvidia.com/gpu:NoSchedule and the GPU model
+# values already tolerate that taint. The amd64 selector matches the GPU NodePool.
 modelServices:
   vllm-qwen3-asr:
     image:

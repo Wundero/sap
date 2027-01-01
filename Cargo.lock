@@ -1770,8 +1770,6 @@ dependencies = [
 [[package]]
 name = "gemm-common"
 version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88027625910cc9b1085aaaa1c4bc46bb3a36aad323452b33c25b5e4e7c8e2a3e"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -3696,6 +3694,7 @@ dependencies = [
  "async-trait",
  "axum",
  "hound",
+ "sap-cpu",
  "sap-processing",
  "serde",
  "serde_json",
@@ -3717,6 +3716,7 @@ dependencies = [
  "futures-util",
  "hound",
  "reqwest",
+ "sap-cpu",
  "serde",
  "serde_json",
  "sherpa-onnx",
@@ -3736,6 +3736,7 @@ dependencies = [
  "hound",
  "reqwest",
  "sap-audio",
+ "sap-cpu",
  "serde",
  "serde_json",
  "sherpa-onnx",
@@ -4865,6 +4866,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sap-cpu"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "sap-domain"
 version = "0.1.0"
 dependencies = [
@@ -4947,6 +4955,7 @@ dependencies = [
  "sap-audio-store",
  "sap-candle",
  "sap-cluster",
+ "sap-cpu",
  "sap-domain",
  "sap-processing",
  "sap-store",

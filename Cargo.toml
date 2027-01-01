@@ -10,6 +10,11 @@ exclude = [
   "services/torch-chatterbox",
 ]
 
+[patch.crates-io]
+# gemm-common 0.19.0 omits #[target_feature(enable = "fp16")] on aarch64 f16
+# inline-asm helpers; see docs/discoveries/2026-12-31-gemm-common-fp16-target-feature.md.
+gemm-common = { path = "vendor/gemm-common" }
+
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["macros", "ws", "multipart"] }

@@ -72,7 +72,8 @@ audio with `ffmpeg`; the container image includes it, and host runs need it on `
 | [Repository audit](docs/specs/2026-12-23-repo-audit.md) | Old architecture audit |
 | [Configuration](docs/platform-configuration.md) | TOML and environment reference |
 | [Deployment](docs/platform-deployment.md) | Container image, Compose profiles, RTX 4090 run, credentials |
-| [Kubernetes/EKS](docs/platform-kubernetes.md) | Helm chart, Karpenter GPU nodes, workload identity, migrations, network policy |
+| [Kubernetes/EKS](docs/platform-kubernetes.md) | Helm chart, Karpenter CPU/GPU nodes, workload identity, migrations, network policy |
+| [ECS placement](docs/platform-ecs.md) | ARM64 CPU and x86_64 GPU task definition examples |
 | [Testing](docs/platform-testing.md) | Postgres and SeaweedFS test containers |
 | [Long-session E2E](docs/long-session-e2e.md) | Local hour/2-3h recording path and fake-model test |
 | [Sessions](docs/sessions.md) | Streaming input, drafts, provisional/final transcripts |

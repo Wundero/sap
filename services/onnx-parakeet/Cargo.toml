@@ -18,6 +18,7 @@ anyhow = { workspace = true }
 axum = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 sherpa-onnx = { workspace = true }
+sap-cpu = { path = "../../crates/sap-cpu" }
 hound = { workspace = true }
 async-trait = { workspace = true }
 futures-util = "0.3"

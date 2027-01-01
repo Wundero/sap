@@ -1,0 +1,145 @@
+name: Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag applied to every published image
+        required: true
+        default: edge
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  cpu-images:
+    name: CPU image (${{ matrix.image }} ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            image: sap-server
+            dockerfile: services/sap/Dockerfile
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            image: sap-server
+            dockerfile: services/sap/Dockerfile
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            image: onnx-whisper
+            dockerfile: services/onnx-whisper/Dockerfile
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            image: onnx-whisper
+            dockerfile: services/onnx-whisper/Dockerfile
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            image: onnx-parakeet
+            dockerfile: services/onnx-parakeet/Dockerfile
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            image: onnx-parakeet
+            dockerfile: services/onnx-parakeet/Dockerfile
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            image: onnx-diarization
+            dockerfile: services/onnx-diarization/Dockerfile
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            image: onnx-diarization
+            dockerfile: services/onnx-diarization/Dockerfile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set image namespace
+        run: echo "IMAGE_NAMESPACE=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+      - name: Build and push ${{ matrix.image }} (${{ matrix.arch }})
+        run: |
+          image="$REGISTRY/$IMAGE_NAMESPACE/${{ matrix.image }}"
+          docker buildx build \
+            --platform "${{ matrix.platform }}" \
+            --file "${{ matrix.dockerfile }}" \
+            --tag "$image:$IMAGE_TAG-${{ matrix.arch }}" \
+            --push \
+            .
+
+  cpu-manifests:
+    name: CPU manifest (${{ matrix.image }})
+    needs: cpu-images
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - sap-server
+          - onnx-whisper
+          - onnx-parakeet
+          - onnx-diarization
+    steps:
+      - name: Set image namespace
+        run: echo "IMAGE_NAMESPACE=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+      - name: Publish ${{ matrix.image }} multi-arch tag
+        run: |
+          image="$REGISTRY/$IMAGE_NAMESPACE/${{ matrix.image }}"
+          docker buildx imagetools create \
+            --tag "$image:$IMAGE_TAG" \
+            "$image:$IMAGE_TAG-amd64" \
+            "$image:$IMAGE_TAG-arm64"
+
+  gpu-images:
+    name: GPU image (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: vllm-qwen3-asr
+            context: services/vllm-qwen3-asr
+          - image: vllm-qwen3-tts
+            context: services/vllm-qwen3-tts
+          - image: torch-chatterbox
+            context: services/torch-chatterbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set image namespace
+        run: echo "IMAGE_NAMESPACE=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+      - name: Build and push ${{ matrix.image }} (amd64 only)
+        run: |
+          image="$REGISTRY/$IMAGE_NAMESPACE/${{ matrix.image }}"
+          docker buildx build \
+            --platform linux/amd64 \
+            --file "${{ matrix.context }}/Dockerfile" \
+            --tag "$image:$IMAGE_TAG" \
+            --push \
+            "${{ matrix.context }}"

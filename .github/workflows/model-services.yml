@@ -10,6 +10,8 @@ on:
       - "crates/sap-processing/**"
       - "crates/sap-audio/**"
       - "crates/sap-domain/**"
+      - "crates/sap-cpu/**"
+      - "scripts/install-sherpa-onnx.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -22,6 +24,8 @@ on:
       - "crates/sap-processing/**"
       - "crates/sap-audio/**"
       - "crates/sap-domain/**"
+      - "crates/sap-cpu/**"
+      - "scripts/install-sherpa-onnx.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -66,20 +70,15 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cargo-v3-
       - name: Install sherpa-onnx shared libraries
         run: |
-          case "$(uname -m)" in
-            x86_64) asset="sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2" ;;
-            aarch64) asset="sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2" ;;
-            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          curl -fsSL -o /tmp/sherpa-onnx.tar.bz2 \
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$asset"
-          sudo mkdir -p /opt/sherpa-onnx
-          sudo tar -xjf /tmp/sherpa-onnx.tar.bz2 -C /opt/sherpa-onnx --strip-components=1
-          rm /tmp/sherpa-onnx.tar.bz2
+          sudo env SHERPA_ONNX_ARCH="$(uname -m)" "$PWD/scripts/install-sherpa-onnx.sh" /opt/sherpa-onnx
           echo "SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/opt/sherpa-onnx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Format
+        run: cargo fmt -p sap-cpu -p onnx-whisper -p onnx-parakeet -p onnx-diarization -- --check
+      - name: Clippy sap-cpu
+        run: cargo clippy -p sap-cpu --all-targets -- -D warnings
       - name: Model service tests
-        run: cargo test -p onnx-whisper -p onnx-parakeet -p onnx-diarization
+        run: cargo test -p sap-cpu -p onnx-whisper -p onnx-parakeet -p onnx-diarization
       - name: Save Cargo cache
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -90,3 +89,37 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-${{ hashFiles('**/Cargo.lock') }}
+
+  cpu-images:
+    name: CPU model image (${{ matrix.image }} on ${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+        image:
+          - onnx-whisper
+          - onnx-parakeet
+          - onnx-diarization
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build ${{ matrix.image }} image
+        run: docker build -f "services/${{ matrix.image }}/Dockerfile" -t "${{ matrix.image }}:ci" .
+      - name: Verify image architecture and native libraries
+        run: |
+          case "$(uname -m)" in
+            x86_64) expected=amd64 ;;
+            aarch64) expected=arm64 ;;
+            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          actual="$(docker image inspect --format '{{.Architecture}}' "${{ matrix.image }}:ci")"
+          test "$actual" = "$expected"
+          docker run --rm --entrypoint sh "${{ matrix.image }}:ci" -c '
+            test -x "/usr/local/bin/'"${{ matrix.image }}"'"
+            ! ldd "/usr/local/bin/'"${{ matrix.image }}"'" | grep -q "not found"
+            ldconfig -p | grep -q sherpa-onnx || test -f /app/sherpa-onnx-lib/lib/libsherpa-onnx-c-api.so
+          '

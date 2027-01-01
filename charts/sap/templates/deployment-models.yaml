@@ -6,6 +6,7 @@
 {{- $envDefaults := include "sap.modelEnvDefaults" (dict "root" $root) | fromYaml }}
 {{- $env := mergeOverwrite $envDefaults (deepCopy ($svc.env | default dict)) }}
 {{- $resources := deepCopy ($svc.resources | default dict) }}
+{{- $nodeSelector := deepCopy ($svc.nodeSelector | default dict) }}
 {{- if $svc.gpu.enabled }}
 {{- $gpuCount := $svc.gpu.count | default 1 }}
 {{- $limits := get $resources "limits" | default dict }}
@@ -14,6 +15,8 @@
 {{- $_ := set $requests "nvidia.com/gpu" $gpuCount }}
 {{- $_ := set $resources "limits" $limits }}
 {{- $_ := set $resources "requests" $requests }}
+{{- /* GPU images are x86-only; GPU-enabled model services always land on amd64. */ -}}
+{{- $_ := set $nodeSelector "kubernetes.io/arch" "amd64" }}
 {{- end }}
 ---
 apiVersion: apps/v1
@@ -64,7 +67,7 @@ spec:
       {{- with $svc.runtimeClassName }}
       runtimeClassName: {{ . | quote }}
       {{- end }}
-      {{- with $svc.nodeSelector }}
+      {{- with $nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}

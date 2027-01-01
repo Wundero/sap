@@ -385,6 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         init_tracing(None, None);
+        sap_cpu::log_startup();
         let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
         Store::connect(&database_url).await?;
         return Ok(());
@@ -408,6 +409,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
+    sap_cpu::log_startup();
     let shutdown = Shutdown::new();
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()

@@ -72,6 +72,7 @@ fn diarization_num_threads() -> anyhow::Result<i32> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
+    sap_cpu::log_startup();
 
     let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
     let (diarizer, embedder): (Arc<dyn Diarizer>, Arc<dyn SpeakerEmbedder>) =

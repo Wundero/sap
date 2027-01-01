@@ -29,6 +29,45 @@ The same binary and image select roles with `SAP_ROLES`:
   `SAP_ASR_PRIMARY_URL`, or `SAP_ASR_TERTIARY_URL`).
 - `SAP_ROLES=api,worker` — both roles in one process.
 
+## Image architectures
+
+| Image | Architectures | Workload |
+|---|---|---|
+| `sap-server` | `linux/amd64`, `linux/arm64` | API, live, worker, migrations |
+| `onnx-whisper` | `linux/amd64`, `linux/arm64` | CPU Whisper ASR |
+| `onnx-parakeet` | `linux/amd64`, `linux/arm64` | CPU Parakeet ASR and live `/stream` |
+| `onnx-diarization` | `linux/amd64`, `linux/arm64` | CPU diarization and embeddings |
+| `vllm-qwen3-asr` | `linux/amd64` | NVIDIA GPU ASR |
+| `vllm-qwen3-tts` | `linux/amd64` | NVIDIA GPU TTS |
+| `torch-chatterbox` | `linux/amd64` | NVIDIA GPU TTS fallback |
+
+CPU images build and run on both x86_64 and ARM64. The three ONNX CPU Dockerfiles select
+the sherpa-onnx v2.0.4 archive for `TARGETARCH` (`amd64`/`arm64`) and verify its pinned
+SHA-256 checksum before extracting it. GPU images stay x86_64-only because AWS's ARM GPU
+instance family (G5g) has an older GPU with 16 GB of memory; schedule GPU work on x86
+machines.
+
+The `Images` workflow (`.github/workflows/images.yml`) publishes CPU images for both
+architectures under one tag by building natively on x86 and ARM runners and combining
+the per-architecture images with `docker buildx imagetools create`. Run it manually with
+a tag or push a `v*` tag; images are pushed to `ghcr.io/<owner>/<image>:<tag>` (the
+intermediate `-amd64`/`-arm64` tags are also pushed). GPU images are built and pushed for
+`linux/amd64` only. To build a multi-arch CPU image locally and push it:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -f services/onnx-whisper/Dockerfile -t "$REGISTRY/onnx-whisper:$TAG" --push .
+```
+
+ARM images build for the baseline `aarch64-unknown-linux-gnu` target; they do not enable
+Graviton-generation-specific target features. `sap-server` and the ONNX CPU services
+detect CPU features at runtime and log one `CPU detected` line at startup containing the
+architecture, CPU model (including Neoverse/Graviton part names), logical CPU count, and
+detected features. Check that line when Fargate places tasks on different Graviton
+generations.
+
+For ECS task definitions, see [platform-ecs.md](platform-ecs.md).
+
 All other configuration uses the same environment variables and `SAP_CONFIG` TOML file
 documented in [platform-configuration.md](platform-configuration.md). For a bootstrap
 run outside the default entrypoint, pass the subcommand after the image or service name

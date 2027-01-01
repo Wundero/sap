@@ -11,6 +11,7 @@ mod ledger;
 mod lifecycle;
 mod machines;
 mod oauth;
+mod oauth_registration;
 mod ops;
 mod performance;
 mod quotas;
@@ -48,6 +49,9 @@ pub use machines::{MachineHeartbeatRecord, MachineHourReconciliation};
 pub use oauth::{
     NewOAuthClient, NewOAuthClientKey, OAuthClientAuthRecord, OAuthClientKeyRecord,
     OAuthClientRecord, OAuthTokenPrincipal, create_oauth_client_tx,
+};
+pub use oauth_registration::{
+    NewOAuthRegistrationToken, OAuthClientUpdate, OAuthRegistrationTokenRecord, RegistrationLimits,
 };
 pub use ops::{
     AdminJobFilter, AdminJobModelRecord, AdminJobRecord, AdminModelEvaluationFilter,

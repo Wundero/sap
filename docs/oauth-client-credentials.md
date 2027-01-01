@@ -347,8 +347,77 @@ configured OIDC/SAML provider) is used only for people signing in to the admin
 panel slice. sap never accepts AWS IAM user passwords or permanent access keys
 as human login, and Identity Center is not used for service workload tokens.
 
-Dynamic client registration (RFC 7591/7592) is also a separate follow-up; today
-clients are created through the admin API.
+
+AWS SigV4/STS role exchange is a separate follow-up. Clients can also be registered
+through the dynamic registration endpoints below.
+
+## Dynamic client registration
+
+Dynamic registration is always gated by a tenant-created registration token; there is no
+open registration.
+
+### Registration tokens
+
+A `tenant_admin` credential with `clients:manage` creates tokens for one of its apps:
+
+- `POST /v1/apps/{app_id}/registration-tokens` — `name`, `allowed_scopes` (bounded by the
+  calling credential), `allowed_client_types` (`secret`, `private_key_jwt`, `workload`,
+  `aws_role`),
+  optional `expires_at` (default 24 hours, at most one year), and optional `max_uses`
+  (default 10). Returns the one-time `saprt_...` token and its metadata.
+- `GET /v1/apps/{app_id}/registration-tokens` — paginated list without token values.
+- `GET /v1/apps/{app_id}/registration-tokens/{token_id}` — token metadata.
+- `DELETE /v1/apps/{app_id}/registration-tokens/{token_id}` — revoke the token. Pass
+  `?revoke_clients=true` (or a JSON body `{"revoke_clients": true}`) to also revoke
+  every client created with that token and its secrets, keys, and tokens.
+
+`POST /oauth/register` (RFC 7591) requires `Authorization: Bearer <saprt token>` and
+JSON client metadata. Only `client_credentials` grant type and empty response types are
+accepted; browser redirect, `authorization_code`, and `refresh_token` requests return
+`unsupported_grant_type`/`invalid_client_metadata`. The registered client type and scopes
+can never exceed the registration token. Unknown metadata fields are ignored, and the
+response shows the metadata actually registered. Registration returns `201` with a
+one-time `client_secret` for secret clients, a one-time `sapra_...`
+`registration_access_token`, and `registration_client_uri`.
+
+RFC 7592 management uses the registration access token on `GET`, `PUT`, and `DELETE`
+`/oauth/register/{client_id}`. Updates are rechecked against the original registration
+token bounds and cannot change `client_type`. `DELETE` returns `204` and revokes the client
+and its tokens immediately. Registration, update, revocation, and metadata approvals are
+written to tenant audit history with the allowing registration token id (except metadata
+approvals, which record the approving tenant credential).
+
+### Client ID metadata documents
+
+Client ID metadata document support follows the current draft semantics (the client ID is
+an HTTPS URL serving client metadata) and is **off by default**
+(`SAP_OAUTH_CLIENT_METADATA_ENABLED=true` to enable). The tenant approves the URL first
+with `POST /v1/apps/{app_id}/oauth-client-metadata` (`url`, optional `allowed_scopes` and
+`allowed_client_types`, defaulting to the caller's app scopes and
+`private_key_jwt`/`workload`, or explicitly `aws_role`). Metadata document clients
+cannot use a shared secret.
+Fetches require HTTPS on port 443, resolve to public addresses only, never follow
+redirects, reject credentials/fragments, and cap response size at 64 KiB and time at 5
+seconds. Unknown metadata is ignored, document scopes are intersected with the approved
+scopes, and the response shows the client actually registered. Token requests use the
+metadata URL as `client_id` with `private_key_jwt` or workload assertions.
+
+### Browser and deferred grants
+
+`GET /oauth/authorize` returns `400 unsupported_response_type`, and `/oauth/token`
+rejects `authorization_code` and `refresh_token` with `400 unsupported_grant_type` and a
+clear description. `/.well-known/oauth-authorization-server` advertises
+`registration_endpoint`, `grant_types_supported: ["client_credentials"]`, empty
+`response_types_supported`, and `client_id_metadata_document_supported`.
+
+### Limits and expiry
+
+`SAP_OAUTH_MAX_CLIENTS_PER_APP` (default 100) caps active clients per app,
+`SAP_OAUTH_REGISTRATIONS_PER_MINUTE` (default 10) caps RFC 7591 registrations per app per
+minute, and `SAP_OAUTH_UNUSED_CLIENT_TTL_SECONDS` (default 30 days; `0` disables) expires
+dynamically registered clients automatically. Expired clients are rejected immediately
+and revoked by the periodic cleanup task; issuing a token refreshes a dynamic client's
+expiry. Reaching either limit returns `429 temporarily_unavailable`.
 
 ## Rotation, rate limits, and key URL safety
 

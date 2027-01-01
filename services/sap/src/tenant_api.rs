@@ -412,7 +412,7 @@ fn audit_event(event: AdminAuditEvent) -> ManagementEvent {
     }
 }
 
-async fn require_app(
+pub(crate) async fn require_app(
     state: &AppState,
     tenant_id: TenantId,
     app_id: Uuid,

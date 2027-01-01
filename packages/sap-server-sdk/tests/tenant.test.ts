@@ -92,4 +92,57 @@ describe("tenant app management client", () => {
       "https://sap.example.com/v1/management-history?limit=20&cursor=10",
     );
   });
+
+  test("covers registration tokens and metadata document approval", async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_tenant",
+      retry: { baseDelayMs: 0 },
+      fetch: async (input, init) => {
+        calls.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          body: init?.body,
+        });
+        return json({});
+      },
+    });
+
+    await client.apps.listRegistrationTokens("app-1", { limit: 5, cursor: "t1" });
+    await client.apps.getRegistrationToken("app-1", "token-1");
+    await client.apps.createRegistrationToken("app-1", {
+      allowed_scopes: ["jobs:read"],
+      allowed_client_types: ["secret"],
+      max_uses: 2,
+    });
+    await client.apps.revokeRegistrationToken("app-1", "token-1", {
+      revokeClients: true,
+    });
+    await client.apps.approveClientMetadataDocument("app-1", {
+      url: "https://client.example/metadata.json",
+      allowed_scopes: ["jobs:read"],
+      allowed_client_types: ["private_key_jwt"],
+    });
+
+    expect(calls[0]?.url).toBe(
+      "https://sap.example.com/v1/apps/app-1/registration-tokens?limit=5&cursor=t1",
+    );
+    expect(calls[1]?.url).toBe(
+      "https://sap.example.com/v1/apps/app-1/registration-tokens/token-1",
+    );
+    expect(calls[2]?.method).toBe("POST");
+    expect(JSON.parse(String(calls[2]?.body))).toMatchObject({
+      allowed_scopes: ["jobs:read"],
+      allowed_client_types: ["secret"],
+      max_uses: 2,
+    });
+    expect(calls[3]?.method).toBe("DELETE");
+    expect(calls[3]?.url).toBe(
+      "https://sap.example.com/v1/apps/app-1/registration-tokens/token-1?revoke_clients=true",
+    );
+    expect(calls[4]?.url).toBe(
+      "https://sap.example.com/v1/apps/app-1/oauth-client-metadata",
+    );
+  });
 });

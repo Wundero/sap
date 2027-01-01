@@ -326,6 +326,10 @@ key.
   role partition and credential region; `SAP_AWS_STS_ENDPOINT` optionally
   overrides it with an `https` origin. See
   [oauth-client-credentials.md](oauth-client-credentials.md#4-aws-iam-role-aws_role).
+- Dynamic OAuth client registration: `SAP_OAUTH_CLIENT_METADATA_ENABLED` (default
+  `false`), `SAP_OAUTH_MAX_CLIENTS_PER_APP` (default 100),
+  `SAP_OAUTH_REGISTRATIONS_PER_MINUTE` (default 10), and
+  `SAP_OAUTH_UNUSED_CLIENT_TTL_SECONDS` (default 30 days; `0` disables expiry).
 - Sysadmin changes are recorded in `admin_audit`.
 - External secret-manager references for configuration secrets are future work; protect
   process environment/config file permissions where secrets are supplied before startup.
@@ -336,9 +340,11 @@ These are intentionally not implemented yet and are documented so behavior is ex
 
 - OIDC identity binding supports existing app principals only. Admin credential creation
   does not have request idempotency keys; callers should resolve a conflict before retrying.
-- Dynamic client registration (#115) is a separate follow-up slice. OAuth clients and
-  AWS role mappings can be managed by sysadmins or, for their own apps, by
-  `tenant_admin` credentials through the tenant API above.
+- Dynamic client registration is implemented with tenant registration tokens, RFC
+  7591/7592, and opt-in client ID metadata documents; browser redirect grants remain
+  intentionally refused. OAuth clients and AWS role mappings can be managed by
+  sysadmins or, for their own apps, by `tenant_admin` credentials through the tenant API
+  above.
 - WebSocket message-rate limits (chunks/drafts/control frames per second) and a dedicated
   connections/minute rate dimension are not implemented. Concurrent connections are capped
   by `ws_connections`, and HTTP plus ticket handshakes use `requests_per_minute`.

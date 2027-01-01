@@ -55,6 +55,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/oauth/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browser redirect authorization is not supported */
+        get: operations["oauthAuthorize"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Register an OAuth client with an RFC 7591 initial access token */
+        post: operations["registerOAuthClient"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/register/{client_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a dynamically registered OAuth client (RFC 7592) */
+        get: operations["getRegisteredOAuthClient"];
+        /** Update a dynamically registered OAuth client (RFC 7592) */
+        put: operations["updateRegisteredOAuthClient"];
+        post?: never;
+        /** Revoke a dynamically registered OAuth client (RFC 7592) */
+        delete: operations["deleteRegisteredOAuthClient"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/oauth/token": {
         parameters: {
             query?: never;
@@ -247,6 +300,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/apps/{app_id}/oauth-client-metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a client ID metadata document URL for an app */
+        post: operations["approveClientMetadataDocument"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/apps/{app_id}/oauth-clients": {
         parameters: {
             query?: never;
@@ -295,6 +365,42 @@ export interface paths {
         /** Rotate an app OAuth client secret or signing key */
         post: operations["rotateAppOAuthClient"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/registration-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List an app's OAuth registration tokens */
+        get: operations["listRegistrationTokens"];
+        put?: never;
+        /** Create an OAuth dynamic registration token for an app */
+        post: operations["createRegistrationToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/registration-tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an app OAuth registration token without its value */
+        get: operations["getRegistrationToken"];
+        put?: never;
+        post?: never;
+        /** Revoke an app OAuth registration token */
+        delete: operations["revokeRegistrationToken"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1280,6 +1386,17 @@ export interface components {
              */
             webhook_endpoints: number;
         };
+        /** @description Request for a tenant to approve a client ID metadata document URL. */
+        ApproveMetadataDocument: {
+            /** @description Client types allowed for this URL; defaults to signing-key and workload clients. */
+            allowed_client_types?: components["schemas"]["OAuthClientKind"][] | null;
+            /** @description App scopes the metadata client may request; defaults to the caller's app scopes. */
+            allowed_scopes?: string[] | null;
+            /** @description Optional display name override when the document omits `client_name`. */
+            name?: string | null;
+            /** @description HTTPS URL used as the OAuth `client_id`. */
+            url: string;
+        };
         CandidateNames: string[];
         /** @description Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings. */
         ChannelSpeakers: {
@@ -1515,6 +1632,22 @@ export interface components {
                 remote: components["schemas"]["TrackRef"];
             }[];
         };
+        /** @description Request to create a tenant OAuth registration token for an app. */
+        CreateRegistrationToken: {
+            /** @description Client types clients created with this token may use. */
+            allowed_client_types: components["schemas"]["OAuthClientKind"][];
+            /** @description App scopes clients created with this token may request, bounded by the caller. */
+            allowed_scopes?: string[];
+            /** @description Optional expiry timestamp; defaults to 24 hours from creation. */
+            expires_at?: string | null;
+            /**
+             * Format: int64
+             * @description Maximum successful registrations; defaults to 10.
+             */
+            max_uses?: number | null;
+            /** @description Display name for the token. */
+            name?: string | null;
+        };
         CreateSession: {
             destination?: string;
             /**
@@ -1631,6 +1764,13 @@ export interface components {
             }[];
             /** Format: int64 */
             uploaded_bytes: number;
+        };
+        /** @description Response returned when a registration token is created. */
+        CreatedRegistrationToken: {
+            /** @description One-time bearer token value. */
+            registration_token: string;
+            /** @description Token metadata. */
+            token: components["schemas"]["RegistrationTokenInfo"];
         };
         CreatedSession: {
             /** Format: uuid */
@@ -2067,10 +2207,14 @@ export interface components {
         };
         /** @description Authorization server metadata response (RFC 8414). */
         OAuthAuthorizationServerMetadata: {
+            /** @description Whether client ID metadata document clients are enabled. */
+            client_id_metadata_document_supported: boolean;
             /** @description Supported grant types. */
             grant_types_supported: string[];
             /** @description Issuer identifier. */
             issuer: string;
+            /** @description Dynamic client registration endpoint URL (RFC 7591). */
+            registration_endpoint: string;
             /** @description Response types (empty because only client credentials are supported). */
             response_types_supported: string[];
             /** @description Supported scopes. */
@@ -2097,6 +2241,8 @@ export interface components {
             client_type: components["schemas"]["OAuthClientKind"];
             /** @description Creation timestamp. */
             created_at: string;
+            /** @description Expiry timestamp for dynamically registered clients. */
+            expires_at?: string | null;
             /**
              * Format: uuid
              * @description Client identifier used as the OAuth `client_id`.
@@ -2106,8 +2252,19 @@ export interface components {
             jwks_url?: string | null;
             /** @description Active registered signing keys. */
             keys: components["schemas"]["OAuthClientKeyInfo"][];
+            /** @description Last authentication or token issuance timestamp. */
+            last_used_at?: string | null;
+            /** @description Client ID metadata document URL for metadata-document clients. */
+            metadata_document_url?: string | null;
             /** @description Display name. */
             name: string;
+            /** @description How the client was registered. */
+            registration_source: components["schemas"]["OAuthClientRegistrationSource"];
+            /**
+             * Format: uuid
+             * @description Registration token that allowed this dynamic client, when applicable.
+             */
+            registration_token_id?: string | null;
             /** @description Revocation timestamp. */
             revoked_at?: string | null;
             /**
@@ -2147,6 +2304,38 @@ export interface components {
          * @enum {string}
          */
         OAuthClientKind: "secret" | "private_key_jwt" | "workload" | "aws_role";
+        /** @description RFC 7591/7592 client metadata request. Unknown fields are ignored. */
+        OAuthClientMetadataRequest: {
+            /** @description Asymmetric algorithms permitted for assertions or workload tokens. */
+            allowed_algorithms?: string[] | null;
+            /** @description Exact IAM role ARN for an `aws_role` client. */
+            aws_role_arn?: string | null;
+            /** @description Client identifier when supplied by a metadata document or update. */
+            client_id?: string | null;
+            /** @description Display name. */
+            client_name?: string | null;
+            client_type?: null | components["schemas"]["OAuthClientKind"];
+            /** @description Only `client_credentials` is accepted. */
+            grant_types?: string[] | null;
+            /** @description Public JWK Set for a signing-key client. */
+            jwks?: unknown;
+            /** @description JWKS URL for signing-key or workload clients. */
+            jwks_uri?: string | null;
+            /** @description Ignored because browser redirect flows are not supported. */
+            redirect_uris?: string[] | null;
+            /** @description Must be empty; browser response types are refused. */
+            response_types?: string[] | null;
+            /** @description Space-delimited app scopes within the registration token bounds. */
+            scope?: string | null;
+            /** @description `client_secret_basic`, `client_secret_post`, or `private_key_jwt`. */
+            token_endpoint_auth_method?: string | null;
+            /** @description Exact workload token audience. */
+            workload_audience?: string | null;
+            /** @description Exact workload token issuer. */
+            workload_issuer?: string | null;
+            /** @description Workload subject patterns. */
+            workload_subject_patterns?: string[] | null;
+        };
         /** @description Paginated OAuth client list. */
         OAuthClientPage: {
             /** @description Clients in newest-first order. */
@@ -2157,6 +2346,62 @@ export interface components {
              */
             next_cursor?: string | null;
         };
+        /** @description RFC 7591/7592 client metadata response showing what was actually registered. */
+        OAuthClientRegistrationResponse: {
+            /** @description Allowed assertion/token algorithms. */
+            allowed_algorithms: string[];
+            /** @description Exact IAM role ARN for an `aws_role` client. */
+            aws_role_arn?: string | null;
+            /** @description OAuth client identifier (`client_id`). */
+            client_id: string;
+            /**
+             * Format: int64
+             * @description Unix timestamp when the client was registered.
+             */
+            client_id_issued_at: number;
+            /** @description Registered display name. */
+            client_name: string;
+            /** @description One-time client secret for secret clients. */
+            client_secret?: string | null;
+            /**
+             * Format: int64
+             * @description Secret expiry (`0` means no expiry) for secret clients.
+             */
+            client_secret_expires_at?: number | null;
+            /** @description sap client authentication type. */
+            client_type: components["schemas"]["OAuthClientKind"];
+            /** @description Dynamic client expiry timestamp. */
+            expires_at?: string | null;
+            /** @description Registered grant types (always `client_credentials`). */
+            grant_types: string[];
+            /** @description Registered public JWKS document for signing-key clients. */
+            jwks?: unknown;
+            /** @description Registered JWKS URL for signing-key or workload clients. */
+            jwks_uri?: string | null;
+            /** @description Registered redirect URIs (always empty because browser flows are refused). */
+            redirect_uris: string[];
+            /** @description RFC 7592 registration access token (returned once on registration). */
+            registration_access_token?: string | null;
+            /** @description RFC 7592 client configuration URL. */
+            registration_client_uri?: string | null;
+            /** @description Registered response types (always empty). */
+            response_types: string[];
+            /** @description Registered space-delimited scopes. */
+            scope: string;
+            /** @description Token endpoint authentication method. */
+            token_endpoint_auth_method: string;
+            /** @description Workload token audience. */
+            workload_audience?: string | null;
+            /** @description Workload token issuer. */
+            workload_issuer?: string | null;
+            /** @description Workload subject patterns. */
+            workload_subject_patterns?: string[] | null;
+        };
+        /**
+         * @description How an OAuth client was registered.
+         * @enum {string}
+         */
+        OAuthClientRegistrationSource: "management" | "rfc7591" | "metadata_document";
         /** @description One registered public signing key supplied by an admin. */
         OAuthJwkInput: {
             /** @description Asymmetric algorithm the key signs with. */
@@ -2428,6 +2673,55 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        /** @description Non-secret metadata for a registration token. */
+        RegistrationTokenInfo: {
+            /** @description Allowed client types. */
+            allowed_client_types: components["schemas"]["OAuthClientKind"][];
+            /** @description Allowed app scopes. */
+            allowed_scopes: string[];
+            /**
+             * Format: uuid
+             * @description Owning app.
+             */
+            app_id: string;
+            /** @description Creation timestamp. */
+            created_at: string;
+            /** @description Whether the token has expired. */
+            expired: boolean;
+            /** @description Expiry timestamp. */
+            expires_at: string;
+            /**
+             * Format: uuid
+             * @description Token identifier.
+             */
+            id: string;
+            /** @description Last successful use timestamp. */
+            last_used_at?: string | null;
+            /**
+             * Format: int64
+             * @description Maximum successful registrations.
+             */
+            max_uses: number;
+            /** @description Display name. */
+            name: string;
+            /** @description Revocation timestamp. */
+            revoked_at?: string | null;
+            /**
+             * Format: int64
+             * @description Successful registrations so far.
+             */
+            uses_count: number;
+        };
+        /** @description Paginated registration token list. */
+        RegistrationTokenPage: {
+            /** @description Tokens in newest-first order. */
+            items: components["schemas"]["RegistrationTokenInfo"][];
+            /**
+             * Format: uuid
+             * @description Last token id when another page may exist.
+             */
+            next_cursor?: string | null;
+        };
         RetryRecordingTranscription: {
             policy?: components["schemas"]["TranscribePolicy"];
         };
@@ -2439,6 +2733,16 @@ export interface components {
         };
         /** @description Response returned when a client is revoked. */
         RevokedOAuthClient: {
+            /** @description Always true for a successful revocation. */
+            revoked: boolean;
+        };
+        /** @description Response returned when a registration token is revoked. */
+        RevokedRegistrationToken: {
+            /**
+             * Format: int64
+             * @description Number of OAuth clients revoked with the token.
+             */
+            clients_revoked: number;
             /** @description Always true for a successful revocation. */
             revoked: boolean;
         };
@@ -3019,6 +3323,236 @@ export interface operations {
                 content?: never;
             };
             /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    oauthAuthorize: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browser redirect flows are refused with unsupported_response_type */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    registerOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthClientMetadataRequest"];
+            };
+        };
+        responses: {
+            /** @description Client registered */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientRegistrationResponse"];
+                };
+            };
+            /** @description Invalid client metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid or exhausted registration token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Registration limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getRegisteredOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered client metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientRegistrationResponse"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid registration access token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateRegisteredOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthClientMetadataRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated client metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientRegistrationResponse"];
+                };
+            };
+            /** @description Invalid client metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid registration access token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteRegisteredOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Client revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid registration access token */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -3850,6 +4384,56 @@ export interface operations {
             };
         };
     };
+    approveClientMetadataDocument: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveMetadataDocument"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listAppOAuthClients: {
         parameters: {
             query?: {
@@ -4072,6 +4656,204 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RotatedOAuthClient"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listRegistrationTokens: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationTokenPage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createRegistrationToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRegistrationToken"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedRegistrationToken"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getRegistrationToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationTokenInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revokeRegistrationToken: {
+        parameters: {
+            query?: {
+                /** @description Also revoke OAuth clients created with this token. */
+                revoke_clients?: boolean;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedRegistrationToken"];
                 };
             };
             /** @description Invalid request */

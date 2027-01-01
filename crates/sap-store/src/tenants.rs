@@ -702,6 +702,7 @@ impl Store {
             "DELETE FROM audio_objects WHERE tenant_id = $1",
             "DELETE FROM quota_policies WHERE tenant_id = $1",
             "DELETE FROM rate_limit_counters WHERE tenant_id = $1",
+            "DELETE FROM oauth_registration_tokens WHERE tenant_id = $1",
             "DELETE FROM oauth_clients WHERE tenant_id = $1",
             "DELETE FROM api_keys WHERE principal_id IN \
                  (SELECT id FROM principals WHERE tenant_id = $1)",

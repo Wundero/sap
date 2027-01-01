@@ -31,6 +31,14 @@ use crate::auth::{app_scopes, generate_api_key, hash_credential};
 const FAILED_ATTEMPT_LIMIT: i64 = 20;
 /// Maximum JWKS document size accepted from a key URL.
 const MAX_JWKS_BYTES: usize = 128 * 1024;
+/// Maximum client ID metadata document size accepted from a metadata URL.
+const MAX_METADATA_BYTES: usize = 64 * 1024;
+/// Default maximum active OAuth clients per app.
+const DEFAULT_MAX_CLIENTS_PER_APP: i64 = 100;
+/// Default maximum RFC 7591 registrations per app per minute.
+const DEFAULT_REGISTRATIONS_PER_MINUTE: i64 = 10;
+/// Default lifetime of an unused dynamically registered client (30 days).
+const DEFAULT_UNUSED_CLIENT_TTL_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Minimum interval between refreshes that look for a new `kid` at the same URL.
 const JWKS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// Maximum configured JWKS cache lifetime.
@@ -47,7 +55,7 @@ const AWS_STS_TIMESTAMP_SKEW_SECONDS: i64 = 300;
 /// Maximum STS response body accepted during verification.
 const MAX_STS_RESPONSE_BYTES: u64 = 64 * 1024;
 
-/// Authorization server issuer and key caching settings.
+/// Authorization server issuer, key caching, and dynamic registration settings.
 #[derive(Debug, Clone)]
 pub struct OAuthConfig {
     /// Public issuer URL used in metadata and `private_key_jwt` audience validation.
@@ -56,6 +64,14 @@ pub struct OAuthConfig {
     pub jwks_cache_ttl: Duration,
     /// Optional STS endpoint override for private deployments and tests.
     pub aws_sts_endpoint: Option<String>,
+    /// Whether client ID metadata document clients are enabled (off by default).
+    pub client_metadata_enabled: bool,
+    /// Maximum active OAuth clients per app.
+    pub max_clients_per_app: i64,
+    /// Maximum RFC 7591 registrations per app per minute.
+    pub registrations_per_minute: i64,
+    /// Lifetime of an unused dynamically registered client; zero disables automatic expiry.
+    pub unused_client_ttl_seconds: i64,
 }
 
 impl Default for OAuthConfig {
@@ -64,6 +80,10 @@ impl Default for OAuthConfig {
             issuer: "https://sap.local".into(),
             jwks_cache_ttl: Duration::from_secs(60),
             aws_sts_endpoint: None,
+            client_metadata_enabled: false,
+            max_clients_per_app: DEFAULT_MAX_CLIENTS_PER_APP,
+            registrations_per_minute: DEFAULT_REGISTRATIONS_PER_MINUTE,
+            unused_client_ttl_seconds: DEFAULT_UNUSED_CLIENT_TTL_SECONDS,
         }
     }
 }
@@ -112,6 +132,8 @@ pub struct OAuthAuthorizationServerMetadata {
     pub issuer: String,
     /// Token endpoint URL.
     pub token_endpoint: String,
+    /// Dynamic client registration endpoint URL (RFC 7591).
+    pub registration_endpoint: String,
     /// Supported grant types.
     pub grant_types_supported: Vec<String>,
     /// Supported token endpoint authentication methods.
@@ -120,6 +142,8 @@ pub struct OAuthAuthorizationServerMetadata {
     pub scopes_supported: Vec<String>,
     /// Response types (empty because only client credentials are supported).
     pub response_types_supported: Vec<String>,
+    /// Whether client ID metadata document clients are enabled.
+    pub client_id_metadata_document_supported: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -170,11 +194,11 @@ impl TokenFailure {
         }
     }
 
-    fn unsupported_grant_type() -> Self {
+    fn unsupported_grant_type(description: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             error: "unsupported_grant_type",
-            description: Some("only client_credentials is supported".into()),
+            description: Some(description.into()),
             auth_failure: false,
             basic_challenge: false,
         }
@@ -417,6 +441,98 @@ impl JwksFetcher for SafeJwksFetcher {
     }
 }
 
+/// Fetches a client ID metadata document from a client-provided URL.
+#[async_trait::async_trait]
+pub trait ClientMetadataFetcher: Send + Sync {
+    /// Fetches and parses a client metadata document.
+    async fn fetch_metadata(&self, url: &str) -> Result<Value, String>;
+}
+
+/// Default SSRF-safe metadata fetcher: HTTPS only, public addresses only, no redirects,
+/// bounded response size and request time.
+pub struct SafeClientMetadataFetcher {
+    timeout: Duration,
+    max_bytes: usize,
+    allow_loopback_test: bool,
+}
+
+impl Default for SafeClientMetadataFetcher {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(5),
+            max_bytes: MAX_METADATA_BYTES,
+            allow_loopback_test: false,
+        }
+    }
+}
+
+impl SafeClientMetadataFetcher {
+    /// Creates a production metadata fetcher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait::async_trait]
+impl ClientMetadataFetcher for SafeClientMetadataFetcher {
+    async fn fetch_metadata(&self, url: &str) -> Result<Value, String> {
+        let parsed = if self.allow_loopback_test {
+            reqwest::Url::parse(url).map_err(|_| "metadata URL is not a valid URL".to_owned())?
+        } else {
+            validate_key_url(url).map_err(|error| error.replace("key URL", "metadata URL"))?
+        };
+        let (host, addresses) = validate_public_resolution(&parsed, self.allow_loopback_test)
+            .await
+            .map_err(|error| error.replace("key URL", "metadata URL"))?;
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(self.timeout)
+            .connect_timeout(self.timeout.min(Duration::from_secs(3)));
+        if !matches!(parsed.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))) {
+            builder = builder.resolve_to_addrs(&host, &addresses);
+        }
+        let client = builder
+            .build()
+            .map_err(|_| "metadata URL client could not be created".to_owned())?;
+        let response = client
+            .get(parsed)
+            .send()
+            .await
+            .map_err(|_| "metadata URL request failed".to_owned())?;
+        if response.status().is_redirection() {
+            return Err("metadata URL redirects are not allowed".into());
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "metadata URL returned HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > self.max_bytes as u64)
+        {
+            return Err("metadata URL response is too large".into());
+        }
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| "metadata URL response failed".to_owned())?;
+            if body.len().saturating_add(chunk.len()) > self.max_bytes {
+                return Err("metadata URL response is too large".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let value: Value = serde_json::from_slice(&body)
+            .map_err(|_| "metadata URL did not return valid JSON".to_owned())?;
+        if !value.is_object() {
+            return Err("metadata URL must return a JSON object".into());
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Clone)]
 struct CachedJwks {
     fetched_at: Instant,
@@ -429,6 +545,7 @@ pub struct OAuthService {
     store: Store,
     config: OAuthConfig,
     fetcher: Arc<dyn JwksFetcher>,
+    metadata_fetcher: Arc<dyn ClientMetadataFetcher>,
     jwks_cache: Arc<tokio::sync::RwLock<HashMap<String, CachedJwks>>>,
     jwks_refresh: Arc<tokio::sync::Mutex<HashMap<String, Instant>>>,
     jwks_lock: Arc<tokio::sync::Mutex<()>>,
@@ -436,7 +553,7 @@ pub struct OAuthService {
 }
 
 impl OAuthService {
-    /// Creates the service with the default safe JWKS fetcher.
+    /// Creates the service with the default safe JWKS and metadata fetchers.
     #[must_use]
     pub fn new(store: Store, config: OAuthConfig) -> Self {
         Self {
@@ -446,6 +563,7 @@ impl OAuthService {
                 ..config
             },
             fetcher: Arc::new(SafeJwksFetcher::new()),
+            metadata_fetcher: Arc::new(SafeClientMetadataFetcher::new()),
             jwks_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             jwks_refresh: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             jwks_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -463,6 +581,41 @@ impl OAuthService {
     pub fn with_jwks_fetcher(mut self, fetcher: Arc<dyn JwksFetcher>) -> Self {
         self.fetcher = fetcher;
         self
+    }
+
+    /// Replaces the metadata document fetcher (used by tests to inject offline metadata).
+    #[must_use]
+    pub fn with_metadata_fetcher(mut self, fetcher: Arc<dyn ClientMetadataFetcher>) -> Self {
+        self.metadata_fetcher = fetcher;
+        self
+    }
+
+    /// Returns whether client ID metadata document clients are enabled.
+    #[must_use]
+    pub fn client_metadata_enabled(&self) -> bool {
+        self.config.client_metadata_enabled
+    }
+
+    /// Returns the dynamic registration limits.
+    #[must_use]
+    pub(crate) fn registration_limits(&self) -> sap_store::RegistrationLimits {
+        sap_store::RegistrationLimits {
+            max_clients_per_app: self.config.max_clients_per_app.max(1),
+            registrations_per_minute: self.config.registrations_per_minute.max(1),
+        }
+    }
+
+    /// Returns the configured unused-client lifetime, when expiration is enabled.
+    #[must_use]
+    pub(crate) fn unused_client_ttl_seconds(&self) -> Option<i64> {
+        (self.config.unused_client_ttl_seconds > 0).then_some(self.config.unused_client_ttl_seconds)
+    }
+
+    /// Fetches a client ID metadata document with SSRF and size/time protections.
+    pub(crate) async fn fetch_client_metadata(&self, url: &str) -> Result<Value, String> {
+        validate_configured_key_url(url)
+            .map_err(|error| error.replace("key URL", "metadata URL"))?;
+        self.metadata_fetcher.fetch_metadata(url).await
     }
 
     /// Returns the configured issuer with no trailing slash.
@@ -485,6 +638,7 @@ impl OAuthService {
         OAuthAuthorizationServerMetadata {
             issuer: self.issuer().to_owned(),
             token_endpoint: self.token_endpoint(),
+            registration_endpoint: format!("{}/oauth/register", self.issuer()),
             grant_types_supported: vec!["client_credentials".into()],
             token_endpoint_auth_methods_supported: vec![
                 "client_secret_basic".into(),
@@ -493,6 +647,7 @@ impl OAuthService {
             ],
             scopes_supported: scopes,
             response_types_supported: Vec::new(),
+            client_id_metadata_document_supported: self.config.client_metadata_enabled,
         }
     }
 
@@ -507,7 +662,18 @@ impl OAuthService {
             .map(String::as_str)
             .ok_or_else(|| TokenFailure::invalid_request("grant_type is required"))?;
         if grant_type != "client_credentials" {
-            return Err(TokenFailure::unsupported_grant_type());
+            let description = match grant_type {
+                "authorization_code" => {
+                    "authorization_code grant and browser redirect flows are not supported; only client_credentials is supported"
+                }
+                "refresh_token" => {
+                    "refresh_token grant is not supported; only client_credentials is supported"
+                }
+                _ => {
+                    "only client_credentials is supported; browser redirect flows are not supported"
+                }
+            };
+            return Err(TokenFailure::unsupported_grant_type(description));
         }
         let basic = parse_basic_auth(headers)?;
         let form_client_id = form.get("client_id").map(String::as_str);
@@ -530,16 +696,30 @@ impl OAuthService {
                 None,
             ),
         };
-        let client_uuid = uuid::Uuid::parse_str(&client_id_raw)
-            .map_err(|_| TokenFailure::invalid_client("unknown client", basic_auth))?;
-        let client_id = OAuthClientId(client_uuid);
-        let record = self
-            .store
-            .oauth_client_auth_record(client_id)
-            .await
-            .map_err(|_| TokenFailure::invalid_client("client lookup failed", basic_auth))?
-            .ok_or_else(|| TokenFailure::invalid_client("unknown client", basic_auth))?;
-        if record.client.revoked_at.is_some() || record.tenant_state != TenantState::Active {
+        let client_uuid = uuid::Uuid::parse_str(&client_id_raw).ok();
+        let client_id = client_uuid.map(OAuthClientId);
+        let record = match client_id {
+            Some(client_id) => self
+                .store
+                .oauth_client_auth_record(client_id)
+                .await
+                .map_err(|_| TokenFailure::invalid_client("client lookup failed", basic_auth))?,
+            None if self.config.client_metadata_enabled
+                && client_id_raw.starts_with("https://") =>
+            {
+                self.store
+                    .oauth_client_auth_record_by_external_id(&client_id_raw)
+                    .await
+                    .map_err(|_| TokenFailure::invalid_client("client lookup failed", basic_auth))?
+            }
+            None => None,
+        }
+        .ok_or_else(|| TokenFailure::invalid_client("unknown client", basic_auth))?;
+        let client_id = record.client.id;
+        if record.client.revoked_at.is_some()
+            || record.client.expired
+            || record.tenant_state != TenantState::Active
+        {
             return Err(TokenFailure::invalid_client(
                 "client or tenant is not active",
                 basic_auth,
@@ -663,6 +843,7 @@ impl OAuthService {
                 record.client.app_id,
                 &scopes,
                 OAUTH_ACCESS_TOKEN_TTL_SECONDS,
+                self.unused_client_ttl_seconds(),
             )
             .await
             .map_err(|error| match error {
@@ -731,9 +912,14 @@ impl OAuthService {
             .filter(|kid| !kid.is_empty())
             .ok_or_else(|| "client assertion kid is required".to_owned())?;
 
+        let assertion_client_id = record
+            .client
+            .external_client_id
+            .clone()
+            .unwrap_or_else(|| record.client.id.to_string());
         let (expected_issuer, expected_audiences, max_lifetime) = match record.client.client_type {
             OAuthClientKind::PrivateKeyJwt => (
-                record.client.id.to_string(),
+                assertion_client_id.clone(),
                 vec![
                     self.issuer().to_owned(),
                     self.token_endpoint(),
@@ -790,7 +976,7 @@ impl OAuthService {
             return Err("client assertion iat is in the future".into());
         }
         if record.client.client_type == OAuthClientKind::PrivateKeyJwt
-            && claims.sub != record.client.id.to_string()
+            && claims.sub != assertion_client_id
         {
             return Err("client assertion subject must equal client_id".into());
         }
@@ -1374,6 +1560,33 @@ pub(crate) async fn authorization_server_metadata(
     Json(state.auth.oauth_service().metadata())
 }
 
+/// `GET /oauth/authorize` refuses browser redirect authorization flows.
+#[utoipa::path(
+    get,
+    path = "/oauth/authorize",
+    operation_id = "oauthAuthorize",
+    tag = "oauth",
+    summary = "Browser redirect authorization is not supported",
+    responses(
+        (status = 400, description = "Browser redirect flows are refused with unsupported_response_type")
+    )
+)]
+pub(crate) async fn authorize() -> Response {
+    let mut response = (
+        StatusCode::BAD_REQUEST,
+        Json(OAuthErrorResponse {
+            error: "unsupported_response_type",
+            error_description: Some(
+                "browser redirect authorization flows are not supported; use grant_type=client_credentials"
+                    .into(),
+            ),
+        }),
+    )
+        .into_response();
+    no_store(&mut response);
+    response
+}
+
 /// `POST /oauth/token` with `grant_type=client_credentials`.
 #[utoipa::path(
     post,
@@ -1616,5 +1829,91 @@ mod tests {
             .await
             .unwrap();
         assert!(set.keys.is_empty());
+    }
+
+    #[tokio::test]
+    async fn safe_metadata_fetcher_blocks_internal_addresses_redirects_oversize_and_timeout() {
+        let fetcher = SafeClientMetadataFetcher::new();
+        for url in [
+            "http://127.0.0.1/metadata.json",
+            "https://127.0.0.1/metadata.json",
+            "https://10.0.0.1/metadata.json",
+            "https://[::1]/metadata.json",
+            "https://169.254.169.254/latest/meta-data",
+            "https://localhost/metadata.json",
+        ] {
+            assert!(fetcher.fetch_metadata(url).await.is_err(), "accepted {url}");
+        }
+
+        let loopback = SafeClientMetadataFetcher {
+            timeout: Duration::from_millis(100),
+            max_bytes: 64,
+            allow_loopback_test: true,
+        };
+        let redirect = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("location", "https://example.com/md"),
+            )
+            .mount(&redirect)
+            .await;
+        let error = loopback
+            .fetch_metadata(&format!(
+                "http://{}/metadata.json",
+                redirect.uri().trim_start_matches("http://")
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.contains("redirect"), "{error}");
+
+        let large = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("{\"pad\":\"".to_owned() + &"x".repeat(200) + "\"}"),
+            )
+            .mount(&large)
+            .await;
+        let error = loopback
+            .fetch_metadata(&format!(
+                "http://{}/metadata.json",
+                large.uri().trim_start_matches("http://")
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+
+        let slow = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(300))
+                    .set_body_json(json!({"client_name": "slow"})),
+            )
+            .mount(&slow)
+            .await;
+        assert!(
+            loopback
+                .fetch_metadata(&format!(
+                    "http://{}/metadata.json",
+                    slow.uri().trim_start_matches("http://")
+                ))
+                .await
+                .is_err()
+        );
+
+        let ok = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"client_name": "ok"})))
+            .mount(&ok)
+            .await;
+        let document = loopback
+            .fetch_metadata(&format!(
+                "http://{}/metadata.json",
+                ok.uri().trim_start_matches("http://")
+            ))
+            .await
+            .unwrap();
+        assert_eq!(document["client_name"], "ok");
     }
 }

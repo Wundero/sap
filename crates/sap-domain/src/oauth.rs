@@ -49,6 +49,41 @@ impl OAuthClientKind {
     }
 }
 
+/// How an OAuth client was registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthClientRegistrationSource {
+    /// Created through the admin or tenant management API.
+    Management,
+    /// Created through RFC 7591 dynamic client registration.
+    Rfc7591,
+    /// Approved from a client ID metadata document URL.
+    MetadataDocument,
+}
+
+impl OAuthClientRegistrationSource {
+    /// Returns the database value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Management => "management",
+            Self::Rfc7591 => "rfc7591",
+            Self::MetadataDocument => "metadata_document",
+        }
+    }
+
+    /// Parses a stored registration source.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "management" => Some(Self::Management),
+            "rfc7591" => Some(Self::Rfc7591),
+            "metadata_document" => Some(Self::MetadataDocument),
+            _ => None,
+        }
+    }
+}
+
 /// Returns whether `alg` is an allowed asymmetric signing algorithm.
 #[must_use]
 pub fn validate_oauth_algorithm(alg: &str) -> bool {

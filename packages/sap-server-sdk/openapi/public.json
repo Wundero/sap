@@ -163,6 +163,47 @@
         ],
         "type": "object"
       },
+      "ApproveMetadataDocument": {
+        "additionalProperties": false,
+        "description": "Request for a tenant to approve a client ID metadata document URL.",
+        "properties": {
+          "allowed_client_types": {
+            "description": "Client types allowed for this URL; defaults to signing-key and workload clients.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientKind"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "allowed_scopes": {
+            "description": "App scopes the metadata client may request; defaults to the caller's app scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Optional display name override when the document omits `client_name`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "HTTPS URL used as the OAuth `client_id`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
       "CandidateNames": {
         "items": {
           "maxLength": 128,
@@ -862,6 +903,52 @@
         ],
         "type": "object"
       },
+      "CreateRegistrationToken": {
+        "additionalProperties": false,
+        "description": "Request to create a tenant OAuth registration token for an app.",
+        "properties": {
+          "allowed_client_types": {
+            "description": "Client types clients created with this token may use.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientKind"
+            },
+            "type": "array"
+          },
+          "allowed_scopes": {
+            "description": "App scopes clients created with this token may request, bounded by the caller.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expires_at": {
+            "description": "Optional expiry timestamp; defaults to 24 hours from creation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_uses": {
+            "description": "Maximum successful registrations; defaults to 10.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Display name for the token.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "allowed_client_types"
+        ],
+        "type": "object"
+      },
       "CreateSession": {
         "additionalProperties": false,
         "properties": {
@@ -1277,6 +1364,24 @@
           "events_url",
           "chunk_url",
           "finalize_url"
+        ],
+        "type": "object"
+      },
+      "CreatedRegistrationToken": {
+        "description": "Response returned when a registration token is created.",
+        "properties": {
+          "registration_token": {
+            "description": "One-time bearer token value.",
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/RegistrationTokenInfo",
+            "description": "Token metadata."
+          }
+        },
+        "required": [
+          "registration_token",
+          "token"
         ],
         "type": "object"
       },
@@ -2478,6 +2583,10 @@
       "OAuthAuthorizationServerMetadata": {
         "description": "Authorization server metadata response (RFC 8414).",
         "properties": {
+          "client_id_metadata_document_supported": {
+            "description": "Whether client ID metadata document clients are enabled.",
+            "type": "boolean"
+          },
           "grant_types_supported": {
             "description": "Supported grant types.",
             "items": {
@@ -2487,6 +2596,10 @@
           },
           "issuer": {
             "description": "Issuer identifier.",
+            "type": "string"
+          },
+          "registration_endpoint": {
+            "description": "Dynamic client registration endpoint URL (RFC 7591).",
             "type": "string"
           },
           "response_types_supported": {
@@ -2518,10 +2631,12 @@
         "required": [
           "issuer",
           "token_endpoint",
+          "registration_endpoint",
           "grant_types_supported",
           "token_endpoint_auth_methods_supported",
           "scopes_supported",
-          "response_types_supported"
+          "response_types_supported",
+          "client_id_metadata_document_supported"
         ],
         "type": "object"
       },
@@ -2562,6 +2677,13 @@
             "description": "Creation timestamp.",
             "type": "string"
           },
+          "expires_at": {
+            "description": "Expiry timestamp for dynamically registered clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "description": "Client identifier used as the OAuth `client_id`.",
             "format": "uuid",
@@ -2581,9 +2703,35 @@
             },
             "type": "array"
           },
+          "last_used_at": {
+            "description": "Last authentication or token issuance timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metadata_document_url": {
+            "description": "Client ID metadata document URL for metadata-document clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "description": "Display name.",
             "type": "string"
+          },
+          "registration_source": {
+            "$ref": "#/components/schemas/OAuthClientRegistrationSource",
+            "description": "How the client was registered."
+          },
+          "registration_token_id": {
+            "description": "Registration token that allowed this dynamic client, when applicable.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "revoked_at": {
             "description": "Revocation timestamp.",
@@ -2629,6 +2777,7 @@
           "allowed_algorithms",
           "workload_subject_patterns",
           "keys",
+          "registration_source",
           "created_at"
         ],
         "type": "object"
@@ -2690,6 +2839,132 @@
         ],
         "type": "string"
       },
+      "OAuthClientMetadataRequest": {
+        "description": "RFC 7591/7592 client metadata request. Unknown fields are ignored.",
+        "properties": {
+          "allowed_algorithms": {
+            "description": "Asymmetric algorithms permitted for assertions or workload tokens.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "aws_role_arn": {
+            "description": "Exact IAM role ARN for an `aws_role` client.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_id": {
+            "description": "Client identifier when supplied by a metadata document or update.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_name": {
+            "description": "Display name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OAuthClientKind",
+                "description": "sap client type (`secret`, `private_key_jwt`, or `workload`)."
+              }
+            ]
+          },
+          "grant_types": {
+            "description": "Only `client_credentials` is accepted.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "jwks": {
+            "description": "Public JWK Set for a signing-key client."
+          },
+          "jwks_uri": {
+            "description": "JWKS URL for signing-key or workload clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_uris": {
+            "description": "Ignored because browser redirect flows are not supported.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "response_types": {
+            "description": "Must be empty; browser response types are refused.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "scope": {
+            "description": "Space-delimited app scopes within the registration token bounds.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "token_endpoint_auth_method": {
+            "description": "`client_secret_basic`, `client_secret_post`, or `private_key_jwt`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_audience": {
+            "description": "Exact workload token audience.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_issuer": {
+            "description": "Exact workload token issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_subject_patterns": {
+            "description": "Workload subject patterns.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "OAuthClientPage": {
         "description": "Paginated OAuth client list.",
         "properties": {
@@ -2713,6 +2988,163 @@
           "items"
         ],
         "type": "object"
+      },
+      "OAuthClientRegistrationResponse": {
+        "description": "RFC 7591/7592 client metadata response showing what was actually registered.",
+        "properties": {
+          "allowed_algorithms": {
+            "description": "Allowed assertion/token algorithms.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "aws_role_arn": {
+            "description": "Exact IAM role ARN for an `aws_role` client.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_id": {
+            "description": "OAuth client identifier (`client_id`).",
+            "type": "string"
+          },
+          "client_id_issued_at": {
+            "description": "Unix timestamp when the client was registered.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "client_name": {
+            "description": "Registered display name.",
+            "type": "string"
+          },
+          "client_secret": {
+            "description": "One-time client secret for secret clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_secret_expires_at": {
+            "description": "Secret expiry (`0` means no expiry) for secret clients.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "client_type": {
+            "$ref": "#/components/schemas/OAuthClientKind",
+            "description": "sap client authentication type."
+          },
+          "expires_at": {
+            "description": "Dynamic client expiry timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "grant_types": {
+            "description": "Registered grant types (always `client_credentials`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "jwks": {
+            "description": "Registered public JWKS document for signing-key clients."
+          },
+          "jwks_uri": {
+            "description": "Registered JWKS URL for signing-key or workload clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "redirect_uris": {
+            "description": "Registered redirect URIs (always empty because browser flows are refused).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "registration_access_token": {
+            "description": "RFC 7592 registration access token (returned once on registration).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registration_client_uri": {
+            "description": "RFC 7592 client configuration URL.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "response_types": {
+            "description": "Registered response types (always empty).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope": {
+            "description": "Registered space-delimited scopes.",
+            "type": "string"
+          },
+          "token_endpoint_auth_method": {
+            "description": "Token endpoint authentication method.",
+            "type": "string"
+          },
+          "workload_audience": {
+            "description": "Workload token audience.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_issuer": {
+            "description": "Workload token issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_subject_patterns": {
+            "description": "Workload subject patterns.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client_id",
+          "client_id_issued_at",
+          "client_name",
+          "client_type",
+          "token_endpoint_auth_method",
+          "grant_types",
+          "response_types",
+          "redirect_uris",
+          "scope",
+          "allowed_algorithms"
+        ],
+        "type": "object"
+      },
+      "OAuthClientRegistrationSource": {
+        "description": "How an OAuth client was registered.",
+        "enum": [
+          "management",
+          "rfc7591",
+          "metadata_document"
+        ],
+        "type": "string"
       },
       "OAuthJwkInput": {
         "additionalProperties": false,
@@ -3652,6 +4084,112 @@
         ],
         "type": "object"
       },
+      "RegistrationTokenInfo": {
+        "description": "Non-secret metadata for a registration token.",
+        "properties": {
+          "allowed_client_types": {
+            "description": "Allowed client types.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientKind"
+            },
+            "type": "array"
+          },
+          "allowed_scopes": {
+            "description": "Allowed app scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app_id": {
+            "description": "Owning app.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "expired": {
+            "description": "Whether the token has expired.",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "description": "Expiry timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Token identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_used_at": {
+            "description": "Last successful use timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_uses": {
+            "description": "Maximum successful registrations.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "Revocation timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uses_count": {
+            "description": "Successful registrations so far.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "app_id",
+          "name",
+          "allowed_scopes",
+          "allowed_client_types",
+          "expires_at",
+          "max_uses",
+          "uses_count",
+          "created_at",
+          "expired"
+        ],
+        "type": "object"
+      },
+      "RegistrationTokenPage": {
+        "description": "Paginated registration token list.",
+        "properties": {
+          "items": {
+            "description": "Tokens in newest-first order.",
+            "items": {
+              "$ref": "#/components/schemas/RegistrationTokenInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Last token id when another page may exist.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "RetryRecordingTranscription": {
         "additionalProperties": false,
         "properties": {
@@ -3693,6 +4231,26 @@
         },
         "required": [
           "revoked"
+        ],
+        "type": "object"
+      },
+      "RevokedRegistrationToken": {
+        "description": "Response returned when a registration token is revoked.",
+        "properties": {
+          "clients_revoked": {
+            "description": "Number of OAuth clients revoked with the token.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "revoked": {
+            "description": "Always true for a successful revocation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked",
+          "clients_revoked"
         ],
         "type": "object"
       },
@@ -5194,6 +5752,250 @@
         ]
       }
     },
+    "/oauth/authorize": {
+      "get": {
+        "operationId": "oauthAuthorize",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "Browser redirect flows are refused with unsupported_response_type"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Browser redirect authorization is not supported",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
+    "/oauth/register": {
+      "post": {
+        "operationId": "registerOAuthClient",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientMetadataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientRegistrationResponse"
+                }
+              }
+            },
+            "description": "Client registered"
+          },
+          "400": {
+            "description": "Invalid client metadata"
+          },
+          "401": {
+            "description": "Invalid or exhausted registration token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "429": {
+            "description": "Registration limit reached"
+          }
+        },
+        "summary": "Register an OAuth client with an RFC 7591 initial access token",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
+    "/oauth/register/{client_id}": {
+      "delete": {
+        "operationId": "deleteRegisteredOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Client revoked"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid registration access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Revoke a dynamically registered OAuth client (RFC 7592)",
+        "tags": [
+          "oauth"
+        ]
+      },
+      "get": {
+        "operationId": "getRegisteredOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientRegistrationResponse"
+                }
+              }
+            },
+            "description": "Registered client metadata"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid registration access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read a dynamically registered OAuth client (RFC 7592)",
+        "tags": [
+          "oauth"
+        ]
+      },
+      "put": {
+        "operationId": "updateRegisteredOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthClientMetadataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientRegistrationResponse"
+                }
+              }
+            },
+            "description": "Updated client metadata"
+          },
+          "400": {
+            "description": "Invalid client metadata"
+          },
+          "401": {
+            "description": "Invalid registration access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Update a dynamically registered OAuth client (RFC 7592)",
+        "tags": [
+          "oauth"
+        ]
+      }
+    },
     "/oauth/token": {
       "post": {
         "operationId": "oauthToken",
@@ -6195,6 +6997,68 @@
         ]
       }
     },
+    "/v1/apps/{app_id}/oauth-client-metadata": {
+      "post": {
+        "operationId": "approveClientMetadataDocument",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveMetadataDocument"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Approve a client ID metadata document URL for an app",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
     "/v1/apps/{app_id}/oauth-clients": {
       "get": {
         "operationId": "listAppOAuthClients",
@@ -6522,6 +7386,267 @@
           }
         },
         "summary": "Rotate an app OAuth client secret or signing key",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/registration-tokens": {
+      "get": {
+        "operationId": "listRegistrationTokens",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items to return (1-100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationTokenPage"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List an app's OAuth registration tokens",
+        "tags": [
+          "apps"
+        ]
+      },
+      "post": {
+        "operationId": "createRegistrationToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRegistrationToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedRegistrationToken"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create an OAuth dynamic registration token for an app",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/registration-tokens/{token_id}": {
+      "delete": {
+        "operationId": "revokeRegistrationToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Also revoke OAuth clients created with this token.",
+            "in": "query",
+            "name": "revoke_clients",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedRegistrationToken"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Revoke an app OAuth registration token",
+        "tags": [
+          "apps"
+        ]
+      },
+      "get": {
+        "operationId": "getRegistrationToken",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationTokenInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read an app OAuth registration token without its value",
         "tags": [
           "apps"
         ]

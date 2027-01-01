@@ -29,6 +29,7 @@ pub mod model_pipeline;
 pub mod models;
 pub mod oauth;
 pub mod oauth_admin;
+pub mod oauth_registration;
 pub mod openapi;
 pub mod quotas;
 pub mod recording_stream;

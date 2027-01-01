@@ -6,6 +6,8 @@ import {
   CreateManagedAppSchema,
   CreateManagedOAuthClientSchema,
   CreateRecordingSchema,
+  CreateRegistrationTokenSchema,
+  ApproveMetadataDocumentSchema,
   CreateSessionSchema,
   CreateSpeakerSchema,
   CreateTtsResourceSchema,
@@ -31,6 +33,7 @@ import {
 import type {
   AddedSpeakerSample,
   AllowedNamePage,
+  ApproveMetadataDocumentInput,
   AppDeletionImpact,
   BinaryBody,
   ChunkAck,
@@ -42,6 +45,7 @@ import type {
   CreateManagedAppKeyInput,
   CreateManagedOAuthClientInput,
   CreateRecordingGrantInput,
+  CreateRegistrationTokenInput,
   CreateRecordingInput,
   CreateSessionInput,
   CreateSpeakerInput,
@@ -51,6 +55,7 @@ import type {
   CreatedLiveTicket,
   CreatedManagedKey,
   CreatedManagedOAuthClient,
+  CreatedRegistrationToken,
   CreatedRecording,
   CreatedRecordingGrant,
   CreatedSession,
@@ -79,9 +84,12 @@ import type {
   RecordingEvents,
   RecordingPage,
   RecordingTranscript,
+  RegistrationTokenInfo,
+  RegistrationTokenPage,
   RevokedGrant,
   RevokedManagedKey,
   RevokedManagedOAuthClient,
+  RevokedRegistrationToken,
   RotateManagedKeyInput,
   RotateManagedOAuthClientInput,
   RotatedManagedOAuthClient,
@@ -152,6 +160,8 @@ const createManagedAppKeyInput = CreateAppKeySchema;
 const rotateManagedKeyInput = RotateKeySchema;
 const createManagedOAuthClientInput = CreateManagedOAuthClientSchema;
 const rotateManagedOAuthClientInput = RotateOAuthClientSchema;
+const createRegistrationTokenInput = CreateRegistrationTokenSchema;
+const approveMetadataDocumentInput = ApproveMetadataDocumentSchema;
 const updateAppLimitInput = UpdateAppLimitSchema;
 
 function queryString(
@@ -857,6 +867,71 @@ export function createSapClient(options: SapClientOptions) {
       return transport.request({
         method: "DELETE",
         path: `/v1/apps/${encodeURIComponent(appId)}/oauth-clients/${encodeURIComponent(clientId)}`,
+        options: request,
+      });
+    },
+    listRegistrationTokens(
+      appId: string,
+      listOptions: { limit?: number; cursor?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<RegistrationTokenPage> {
+      const query = queryString({
+        limit: listOptions.limit,
+        cursor: listOptions.cursor,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/registration-tokens${query}`,
+        options: request,
+      });
+    },
+    getRegistrationToken(
+      appId: string,
+      tokenId: string,
+      request: RequestOptions = {},
+    ): Promise<RegistrationTokenInfo> {
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/registration-tokens/${encodeURIComponent(tokenId)}`,
+        options: request,
+      });
+    },
+    async createRegistrationToken(
+      appId: string,
+      input: CreateRegistrationTokenInput,
+      request: RequestOptions = {},
+    ): Promise<CreatedRegistrationToken> {
+      const body = createRegistrationTokenInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/apps/${encodeURIComponent(appId)}/registration-tokens`,
+        body,
+        options: request,
+      });
+    },
+    revokeRegistrationToken(
+      appId: string,
+      tokenId: string,
+      revokeOptions: { revokeClients?: boolean } = {},
+      request: RequestOptions = {},
+    ): Promise<RevokedRegistrationToken> {
+      const query = revokeOptions.revokeClients ? "?revoke_clients=true" : "";
+      return transport.request({
+        method: "DELETE",
+        path: `/v1/apps/${encodeURIComponent(appId)}/registration-tokens/${encodeURIComponent(tokenId)}${query}`,
+        options: request,
+      });
+    },
+    async approveClientMetadataDocument(
+      appId: string,
+      input: ApproveMetadataDocumentInput,
+      request: RequestOptions = {},
+    ): Promise<ManagedOAuthClientInfo> {
+      const body = approveMetadataDocumentInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/apps/${encodeURIComponent(appId)}/oauth-client-metadata`,
+        body,
         options: request,
       });
     },

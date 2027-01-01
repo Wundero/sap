@@ -774,6 +774,11 @@ export interface ManagedOAuthClientInfo {
   workload_subject_patterns: string[];
   aws_role_arn: string | null;
   keys: OAuthClientKeyInfo[];
+  registration_source: "management" | "rfc7591" | "metadata_document";
+  registration_token_id: string | null;
+  metadata_document_url: string | null;
+  expires_at: string | null;
+  last_used_at: string | null;
   created_at: string;
   revoked_at: string | null;
 }
@@ -814,6 +819,53 @@ export interface RotatedManagedOAuthClient {
 
 export interface RevokedManagedOAuthClient {
   revoked: boolean;
+}
+
+export type OAuthClientType = "secret" | "private_key_jwt" | "workload" | "aws_role";
+
+export interface RegistrationTokenInfo {
+  id: string;
+  app_id: string;
+  name: string;
+  allowed_scopes: string[];
+  allowed_client_types: OAuthClientType[];
+  expires_at: string;
+  max_uses: number;
+  uses_count: number;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  expired: boolean;
+}
+
+export interface CreateRegistrationTokenInput {
+  name?: string;
+  allowed_scopes?: string[];
+  allowed_client_types: OAuthClientType[];
+  expires_at?: string;
+  max_uses?: number;
+}
+
+export interface CreatedRegistrationToken {
+  registration_token: string;
+  token: RegistrationTokenInfo;
+}
+
+export interface RegistrationTokenPage {
+  items: RegistrationTokenInfo[];
+  next_cursor: string | null;
+}
+
+export interface RevokedRegistrationToken {
+  revoked: boolean;
+  clients_revoked: number;
+}
+
+export interface ApproveMetadataDocumentInput {
+  url: string;
+  allowed_scopes?: string[] | null;
+  allowed_client_types?: OAuthClientType[] | null;
+  name?: string | null;
 }
 
 export interface AllowedNamePage {

@@ -115,6 +115,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  approveClientMetadataDocument: {
+    operationId: "approveClientMetadataDocument",
+    method: "POST",
+    path: "/v1/apps/{app_id}/oauth-client-metadata",
+    summary: "Approve a client ID metadata document URL for an app",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   attachConversationStream: {
     operationId: "attachConversationStream",
     method: "GET",
@@ -310,6 +325,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  createRegistrationToken: {
+    operationId: "createRegistrationToken",
+    method: "POST",
+    path: "/v1/apps/{app_id}/registration-tokens",
+    summary: "Create an OAuth dynamic registration token for an app",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   createSession: {
     operationId: "createSession",
     method: "POST",
@@ -437,6 +467,21 @@ export const operations = {
     summary: "Delete a recording",
     tag: "recordings",
     pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: null,
+    successStatus: 204,
+    websocket: false,
+  },
+  deleteRegisteredOAuthClient: {
+    operationId: "deleteRegisteredOAuthClient",
+    method: "DELETE",
+    path: "/oauth/register/{client_id}",
+    summary: "Revoke a dynamically registered OAuth client (RFC 7592)",
+    tag: "oauth",
+    pathParams: ["client_id"],
     queryParams: [],
     headerParams: ["Sap-User-Reference"],
     hasRequestBody: false,
@@ -670,6 +715,36 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getRegisteredOAuthClient: {
+    operationId: "getRegisteredOAuthClient",
+    method: "GET",
+    path: "/oauth/register/{client_id}",
+    summary: "Read a dynamically registered OAuth client (RFC 7592)",
+    tag: "oauth",
+    pathParams: ["client_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getRegistrationToken: {
+    operationId: "getRegistrationToken",
+    method: "GET",
+    path: "/v1/apps/{app_id}/registration-tokens/{token_id}",
+    summary: "Read an app OAuth registration token without its value",
+    tag: "apps",
+    pathParams: ["app_id", "token_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getSession: {
     operationId: "getSession",
     method: "GET",
@@ -880,6 +955,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listRegistrationTokens: {
+    operationId: "listRegistrationTokens",
+    method: "GET",
+    path: "/v1/apps/{app_id}/registration-tokens",
+    summary: "List an app's OAuth registration tokens",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: ["limit", "cursor"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listTranscriptRevisions: {
     operationId: "listTranscriptRevisions",
     method: "GET",
@@ -955,6 +1045,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  oauthAuthorize: {
+    operationId: "oauthAuthorize",
+    method: "GET",
+    path: "/oauth/authorize",
+    summary: "Browser redirect authorization is not supported",
+    tag: "oauth",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: null,
+    successStatus: 200,
+    websocket: false,
+  },
   oauthToken: {
     operationId: "oauthToken",
     method: "POST",
@@ -1015,6 +1120,21 @@ export const operations = {
     successStatus: 202,
     websocket: false,
   },
+  registerOAuthClient: {
+    operationId: "registerOAuthClient",
+    method: "POST",
+    path: "/oauth/register",
+    summary: "Register an OAuth client with an RFC 7591 initial access token",
+    tag: "oauth",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 201,
+    websocket: false,
+  },
   retranscribeRecording: {
     operationId: "retranscribeRecording",
     method: "POST",
@@ -1069,6 +1189,21 @@ export const operations = {
     pathParams: ["grant_id"],
     queryParams: [],
     headerParams: ["Idempotency-Key", "Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  revokeRegistrationToken: {
+    operationId: "revokeRegistrationToken",
+    method: "DELETE",
+    path: "/v1/apps/{app_id}/registration-tokens/{token_id}",
+    summary: "Revoke an app OAuth registration token",
+    tag: "apps",
+    pathParams: ["app_id", "token_id"],
+    queryParams: ["revoke_clients"],
+    headerParams: ["Sap-User-Reference"],
     hasRequestBody: false,
     requestContentType: null,
     responseContentType: "application/json",
@@ -1225,6 +1360,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  updateRegisteredOAuthClient: {
+    operationId: "updateRegisteredOAuthClient",
+    method: "PUT",
+    path: "/oauth/register/{client_id}",
+    summary: "Update a dynamically registered OAuth client (RFC 7592)",
+    tag: "oauth",
+    pathParams: ["client_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   uploadAudio: {
     operationId: "uploadAudio",
     method: "POST",
@@ -1299,6 +1449,7 @@ export interface GeneratedClientOptions {
 
 export interface GeneratedClient {
   addSpeakerSample(...args: OperationArgs<"addSpeakerSample">): Promise<OperationResponse<"addSpeakerSample">>;
+  approveClientMetadataDocument(...args: OperationArgs<"approveClientMetadataDocument">): Promise<OperationResponse<"approveClientMetadataDocument">>;
   attachConversationStream(...args: OperationArgs<"attachConversationStream">): Promise<OperationResponse<"attachConversationStream">>;
   attachSessionStream(...args: OperationArgs<"attachSessionStream">): Promise<OperationResponse<"attachSessionStream">>;
   cancelTts(...args: OperationArgs<"cancelTts">): Promise<OperationResponse<"cancelTts">>;
@@ -1312,6 +1463,7 @@ export interface GeneratedClient {
   createLiveTicket(...args: OperationArgs<"createLiveTicket">): Promise<OperationResponse<"createLiveTicket">>;
   createRecording(...args: OperationArgs<"createRecording">): Promise<OperationResponse<"createRecording">>;
   createRecordingGrant(...args: OperationArgs<"createRecordingGrant">): Promise<OperationResponse<"createRecordingGrant">>;
+  createRegistrationToken(...args: OperationArgs<"createRegistrationToken">): Promise<OperationResponse<"createRegistrationToken">>;
   createSession(...args: OperationArgs<"createSession">): Promise<OperationResponse<"createSession">>;
   createSpeaker(...args: OperationArgs<"createSpeaker">): Promise<OperationResponse<"createSpeaker">>;
   createSpeakerGrant(...args: OperationArgs<"createSpeakerGrant">): Promise<OperationResponse<"createSpeakerGrant">>;
@@ -1321,6 +1473,7 @@ export interface GeneratedClient {
   createWebhookEndpoint(...args: OperationArgs<"createWebhookEndpoint">): Promise<OperationResponse<"createWebhookEndpoint">>;
   deleteApp(...args: OperationArgs<"deleteApp">): Promise<OperationResponse<"deleteApp">>;
   deleteRecording(...args: OperationArgs<"deleteRecording">): Promise<OperationResponse<"deleteRecording">>;
+  deleteRegisteredOAuthClient(...args: OperationArgs<"deleteRegisteredOAuthClient">): Promise<OperationResponse<"deleteRegisteredOAuthClient">>;
   deleteSpeaker(...args: OperationArgs<"deleteSpeaker">): Promise<OperationResponse<"deleteSpeaker">>;
   deleteSpeakerSample(...args: OperationArgs<"deleteSpeakerSample">): Promise<OperationResponse<"deleteSpeakerSample">>;
   deleteWebhookEndpoint(...args: OperationArgs<"deleteWebhookEndpoint">): Promise<OperationResponse<"deleteWebhookEndpoint">>;
@@ -1336,6 +1489,8 @@ export interface GeneratedClient {
   getRecording(...args: OperationArgs<"getRecording">): Promise<OperationResponse<"getRecording">>;
   getRecordingAudio(...args: OperationArgs<"getRecordingAudio">): Promise<OperationResponse<"getRecordingAudio">>;
   getRecordingTranscript(...args: OperationArgs<"getRecordingTranscript">): Promise<OperationResponse<"getRecordingTranscript">>;
+  getRegisteredOAuthClient(...args: OperationArgs<"getRegisteredOAuthClient">): Promise<OperationResponse<"getRegisteredOAuthClient">>;
+  getRegistrationToken(...args: OperationArgs<"getRegistrationToken">): Promise<OperationResponse<"getRegistrationToken">>;
   getSession(...args: OperationArgs<"getSession">): Promise<OperationResponse<"getSession">>;
   getSessionTranscript(...args: OperationArgs<"getSessionTranscript">): Promise<OperationResponse<"getSessionTranscript">>;
   getSpeaker(...args: OperationArgs<"getSpeaker">): Promise<OperationResponse<"getSpeaker">>;
@@ -1350,19 +1505,23 @@ export interface GeneratedClient {
   listModels(...args: OperationArgs<"listModels">): Promise<OperationResponse<"listModels">>;
   listRecordingEvents(...args: OperationArgs<"listRecordingEvents">): Promise<OperationResponse<"listRecordingEvents">>;
   listRecordings(...args: OperationArgs<"listRecordings">): Promise<OperationResponse<"listRecordings">>;
+  listRegistrationTokens(...args: OperationArgs<"listRegistrationTokens">): Promise<OperationResponse<"listRegistrationTokens">>;
   listTranscriptRevisions(...args: OperationArgs<"listTranscriptRevisions">): Promise<OperationResponse<"listTranscriptRevisions">>;
   listWebhookDeliveries(...args: OperationArgs<"listWebhookDeliveries">): Promise<OperationResponse<"listWebhookDeliveries">>;
   listWebhookEndpoints(...args: OperationArgs<"listWebhookEndpoints">): Promise<OperationResponse<"listWebhookEndpoints">>;
   metrics(...args: OperationArgs<"metrics">): Promise<OperationResponse<"metrics">>;
   oauthAuthorizationServerMetadata(...args: OperationArgs<"oauthAuthorizationServerMetadata">): Promise<OperationResponse<"oauthAuthorizationServerMetadata">>;
+  oauthAuthorize(...args: OperationArgs<"oauthAuthorize">): Promise<OperationResponse<"oauthAuthorize">>;
   oauthToken(...args: OperationArgs<"oauthToken">): Promise<OperationResponse<"oauthToken">>;
   openapiPublic(...args: OperationArgs<"openapiPublic">): Promise<OperationResponse<"openapiPublic">>;
   ready(...args: OperationArgs<"ready">): Promise<OperationResponse<"ready">>;
   redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
+  registerOAuthClient(...args: OperationArgs<"registerOAuthClient">): Promise<OperationResponse<"registerOAuthClient">>;
   retranscribeRecording(...args: OperationArgs<"retranscribeRecording">): Promise<OperationResponse<"retranscribeRecording">>;
   revokeAppKey(...args: OperationArgs<"revokeAppKey">): Promise<OperationResponse<"revokeAppKey">>;
   revokeAppOAuthClient(...args: OperationArgs<"revokeAppOAuthClient">): Promise<OperationResponse<"revokeAppOAuthClient">>;
   revokeGrant(...args: OperationArgs<"revokeGrant">): Promise<OperationResponse<"revokeGrant">>;
+  revokeRegistrationToken(...args: OperationArgs<"revokeRegistrationToken">): Promise<OperationResponse<"revokeRegistrationToken">>;
   rotateAppKey(...args: OperationArgs<"rotateAppKey">): Promise<OperationResponse<"rotateAppKey">>;
   rotateAppOAuthClient(...args: OperationArgs<"rotateAppOAuthClient">): Promise<OperationResponse<"rotateAppOAuthClient">>;
   rotateWebhookSecret(...args: OperationArgs<"rotateWebhookSecret">): Promise<OperationResponse<"rotateWebhookSecret">>;
@@ -1373,6 +1532,7 @@ export interface GeneratedClient {
   streamTts(...args: OperationArgs<"streamTts">): Promise<OperationResponse<"streamTts">>;
   updateApp(...args: OperationArgs<"updateApp">): Promise<OperationResponse<"updateApp">>;
   updateAppLimit(...args: OperationArgs<"updateAppLimit">): Promise<OperationResponse<"updateAppLimit">>;
+  updateRegisteredOAuthClient(...args: OperationArgs<"updateRegisteredOAuthClient">): Promise<OperationResponse<"updateRegisteredOAuthClient">>;
   uploadAudio(...args: OperationArgs<"uploadAudio">): Promise<OperationResponse<"uploadAudio">>;
   uploadRecordingChunk(...args: OperationArgs<"uploadRecordingChunk">): Promise<OperationResponse<"uploadRecordingChunk">>;
   uploadTurnAudio(...args: OperationArgs<"uploadTurnAudio">): Promise<OperationResponse<"uploadTurnAudio">>;
@@ -1462,6 +1622,7 @@ async function executeOperation<K extends PublicOperationId>(
 export function createGeneratedClient(options: GeneratedClientOptions): GeneratedClient {
   return {
     addSpeakerSample: (...args) => executeOperation(options, "addSpeakerSample", ...args),
+    approveClientMetadataDocument: (...args) => executeOperation(options, "approveClientMetadataDocument", ...args),
     attachConversationStream: (...args) => executeOperation(options, "attachConversationStream", ...args),
     attachSessionStream: (...args) => executeOperation(options, "attachSessionStream", ...args),
     cancelTts: (...args) => executeOperation(options, "cancelTts", ...args),
@@ -1475,6 +1636,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     createLiveTicket: (...args) => executeOperation(options, "createLiveTicket", ...args),
     createRecording: (...args) => executeOperation(options, "createRecording", ...args),
     createRecordingGrant: (...args) => executeOperation(options, "createRecordingGrant", ...args),
+    createRegistrationToken: (...args) => executeOperation(options, "createRegistrationToken", ...args),
     createSession: (...args) => executeOperation(options, "createSession", ...args),
     createSpeaker: (...args) => executeOperation(options, "createSpeaker", ...args),
     createSpeakerGrant: (...args) => executeOperation(options, "createSpeakerGrant", ...args),
@@ -1484,6 +1646,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     createWebhookEndpoint: (...args) => executeOperation(options, "createWebhookEndpoint", ...args),
     deleteApp: (...args) => executeOperation(options, "deleteApp", ...args),
     deleteRecording: (...args) => executeOperation(options, "deleteRecording", ...args),
+    deleteRegisteredOAuthClient: (...args) => executeOperation(options, "deleteRegisteredOAuthClient", ...args),
     deleteSpeaker: (...args) => executeOperation(options, "deleteSpeaker", ...args),
     deleteSpeakerSample: (...args) => executeOperation(options, "deleteSpeakerSample", ...args),
     deleteWebhookEndpoint: (...args) => executeOperation(options, "deleteWebhookEndpoint", ...args),
@@ -1499,6 +1662,8 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getRecording: (...args) => executeOperation(options, "getRecording", ...args),
     getRecordingAudio: (...args) => executeOperation(options, "getRecordingAudio", ...args),
     getRecordingTranscript: (...args) => executeOperation(options, "getRecordingTranscript", ...args),
+    getRegisteredOAuthClient: (...args) => executeOperation(options, "getRegisteredOAuthClient", ...args),
+    getRegistrationToken: (...args) => executeOperation(options, "getRegistrationToken", ...args),
     getSession: (...args) => executeOperation(options, "getSession", ...args),
     getSessionTranscript: (...args) => executeOperation(options, "getSessionTranscript", ...args),
     getSpeaker: (...args) => executeOperation(options, "getSpeaker", ...args),
@@ -1513,19 +1678,23 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listModels: (...args) => executeOperation(options, "listModels", ...args),
     listRecordingEvents: (...args) => executeOperation(options, "listRecordingEvents", ...args),
     listRecordings: (...args) => executeOperation(options, "listRecordings", ...args),
+    listRegistrationTokens: (...args) => executeOperation(options, "listRegistrationTokens", ...args),
     listTranscriptRevisions: (...args) => executeOperation(options, "listTranscriptRevisions", ...args),
     listWebhookDeliveries: (...args) => executeOperation(options, "listWebhookDeliveries", ...args),
     listWebhookEndpoints: (...args) => executeOperation(options, "listWebhookEndpoints", ...args),
     metrics: (...args) => executeOperation(options, "metrics", ...args),
     oauthAuthorizationServerMetadata: (...args) => executeOperation(options, "oauthAuthorizationServerMetadata", ...args),
+    oauthAuthorize: (...args) => executeOperation(options, "oauthAuthorize", ...args),
     oauthToken: (...args) => executeOperation(options, "oauthToken", ...args),
     openapiPublic: (...args) => executeOperation(options, "openapiPublic", ...args),
     ready: (...args) => executeOperation(options, "ready", ...args),
     redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),
+    registerOAuthClient: (...args) => executeOperation(options, "registerOAuthClient", ...args),
     retranscribeRecording: (...args) => executeOperation(options, "retranscribeRecording", ...args),
     revokeAppKey: (...args) => executeOperation(options, "revokeAppKey", ...args),
     revokeAppOAuthClient: (...args) => executeOperation(options, "revokeAppOAuthClient", ...args),
     revokeGrant: (...args) => executeOperation(options, "revokeGrant", ...args),
+    revokeRegistrationToken: (...args) => executeOperation(options, "revokeRegistrationToken", ...args),
     rotateAppKey: (...args) => executeOperation(options, "rotateAppKey", ...args),
     rotateAppOAuthClient: (...args) => executeOperation(options, "rotateAppOAuthClient", ...args),
     rotateWebhookSecret: (...args) => executeOperation(options, "rotateWebhookSecret", ...args),
@@ -1536,6 +1705,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     streamTts: (...args) => executeOperation(options, "streamTts", ...args),
     updateApp: (...args) => executeOperation(options, "updateApp", ...args),
     updateAppLimit: (...args) => executeOperation(options, "updateAppLimit", ...args),
+    updateRegisteredOAuthClient: (...args) => executeOperation(options, "updateRegisteredOAuthClient", ...args),
     uploadAudio: (...args) => executeOperation(options, "uploadAudio", ...args),
     uploadRecordingChunk: (...args) => executeOperation(options, "uploadRecordingChunk", ...args),
     uploadTurnAudio: (...args) => executeOperation(options, "uploadTurnAudio", ...args),

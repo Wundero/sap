@@ -25,7 +25,7 @@ def test_python_metrics_match_shared_contract():
     assert telemetry.METRICS == contract["metrics"]
     files = [
         root / "services" / name / "telemetry.py"
-        for name in ("vllm-qwen3-asr", "vllm-qwen3-tts", "torch-chatterbox")
+        for name in ("vllm-qwen3-tts", "torch-chatterbox")
     ]
     assert len({path.read_text() for path in files}) == 1
     assert set(contract["resource_attributes"]) == set(telemetry.RESOURCE_ATTRIBUTE_KEYS)

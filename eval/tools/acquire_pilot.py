@@ -67,16 +67,8 @@ def normalize_spdx(value):
     return _SPDX_ALIASES.get(value.strip().upper(), value.strip())
 
 
-def license_review_status(source):
-    """Return ``approved`` or ``needs_review`` from a source's licence record."""
-    review = source.get("license_review")
-    if not isinstance(review, dict):
-        return "needs_review"
-    for field in ("checked", "evidence", "notes"):
-        value = review.get(field)
-        if not isinstance(value, str) or not value.strip():
-            return "needs_review"
-    license_info = source.get("license")
+def license_spdx_status(license_info):
+    """Return ``approved`` only when the licence and all components are approved."""
     if not isinstance(license_info, dict):
         return "needs_review"
     components = [license_info]
@@ -89,11 +81,21 @@ def license_review_status(source):
         if not isinstance(component, dict):
             return "needs_review"
         spdx = component.get("spdx")
-        if not isinstance(spdx, str):
-            return "needs_review"
-        if normalize_spdx(spdx) not in APPROVED_LICENSES:
+        if not isinstance(spdx, str) or normalize_spdx(spdx) not in APPROVED_LICENSES:
             return "needs_review"
     return "approved"
+
+
+def license_review_status(source):
+    """Return ``approved`` or ``needs_review`` from a source's licence record."""
+    review = source.get("license_review")
+    if not isinstance(review, dict):
+        return "needs_review"
+    for field in ("checked", "evidence", "notes"):
+        value = review.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return "needs_review"
+    return license_spdx_status(source.get("license"))
 
 TARGET_CATEGORIES = (
     "read_speech",

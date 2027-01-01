@@ -548,6 +548,100 @@ class ExportSafeguardTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in selected], ["allowed"])
         self.assertEqual(dropped[0]["reason"], "not_allowed_training")
 
+    def test_manifest_item_component_license_needs_review(self):
+        manifest = {
+            "sources": {"example": {"allowed_uses": ["training"]}},
+            "items": [
+                manifest_item("approved-component", "s-ok", audio_sha="1" * 64)
+                | {
+                    "license": {
+                        "spdx": "CC-BY-4.0",
+                        "url": "https://creativecommons.org/licenses/by/4.0/",
+                        "attribution": "Example",
+                        "components": [
+                            {
+                                "spdx": "CC-BY-SA-4.0",
+                                "url": "https://example.test/labels",
+                            }
+                        ],
+                    }
+                },
+                manifest_item("cc0-component", "s-review", audio_sha="2" * 64)
+                | {
+                    "license": {
+                        "spdx": "CC-BY-4.0",
+                        "url": "https://creativecommons.org/licenses/by/4.0/",
+                        "attribution": "Example",
+                        "components": [
+                            {
+                                "spdx": "CC0-1.0",
+                                "url": "https://example.test/audio",
+                            }
+                        ],
+                    }
+                },
+            ],
+        }
+        selected, dropped = acquire_bulk.select_training_entries(
+            self.export_sources(), manifest=manifest
+        )
+        self.assertEqual([row["id"] for row in selected], ["approved-component"])
+        self.assertEqual(
+            {(row["id"], row["reason"]) for row in dropped},
+            {("cc0-component", "license_needs_review")},
+        )
+
+    def test_test_split_video_ids_forbid_shared_video_clips(self):
+        manifest = {
+            "sources": {"example": {"allowed_uses": ["training"]}},
+            "items": [
+                manifest_item(
+                    "manifest-test",
+                    "s-test",
+                    "test",
+                    video_id="v-test",
+                    audio_sha="1" * 64,
+                ),
+                manifest_item(
+                    "manifest-dev",
+                    "s-manifest-dev",
+                    "dev",
+                    video_id="v-test",
+                    audio_sha="2" * 64,
+                ),
+            ],
+        }
+        rows = [
+            index_row(
+                "index-test",
+                session_id="s-index-test",
+                split="test",
+                video_id="v-index",
+                audio_sha="3" * 64,
+            ),
+            index_row(
+                "index-dev",
+                session_id="s-index-dev",
+                split="train",
+                video_id="v-index",
+                audio_sha="4" * 64,
+            ),
+            index_row(
+                "keep",
+                session_id="s-keep",
+                split="train",
+                video_id="v-keep",
+                audio_sha="5" * 64,
+            ),
+        ]
+        selected, dropped = acquire_bulk.select_training_entries(
+            self.export_sources(), manifest=manifest, index_rows=rows
+        )
+        self.assertEqual([row["id"] for row in selected], ["keep"])
+        reasons = {row["id"]: row["reason"] for row in dropped}
+        self.assertEqual(reasons["manifest-dev"], "test_or_golden_session")
+        self.assertEqual(reasons["index-dev"], "test_or_golden_session")
+
     def test_needs_review_license_is_dropped(self):
         rows = [
             index_row("ok", audio_sha="a" * 64),

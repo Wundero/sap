@@ -515,11 +515,7 @@ def _normalize_components(license_info):
         normalized = {
             "spdx": spdx,
             "url": component.get("url", ""),
-            "status": (
-                "approved"
-                if spdx in acquire_pilot.APPROVED_LICENSES
-                else "needs_review"
-            ),
+            "status": acquire_pilot.license_spdx_status(component),
         }
         if component.get("name"):
             normalized["name"] = component["name"]
@@ -568,10 +564,7 @@ def _manifest_entries(manifest, spec, embedded_sources):
         if effective_uses is not None and "training" not in effective_uses:
             drop_reason = "not_allowed_training"
         license_info = item.get("license") or {}
-        spdx = acquire_pilot.normalize_spdx(license_info.get("spdx", ""))
-        license_status = (
-            "approved" if spdx in acquire_pilot.APPROVED_LICENSES else "needs_review"
-        )
+        license_status = acquire_pilot.license_spdx_status(license_info)
         reference = item.get("reference", {}) or {}
         segments = reference.get("segments") or []
         languages = {
@@ -853,22 +846,29 @@ def select_training_entries(
     golden_ids, forbidden_sessions, golden_video_ids = _forbidden_from_golden(
         golden_manifest
     )
+    forbidden_video_ids = set(golden_video_ids)
     for item in (manifest or {}).get("items", []):
-        if item.get("split") == "test" or item.get("id") in golden_ids:
+        if (
+            item.get("split") == "test"
+            or item.get("id") in golden_ids
+            or item.get("session") in forbidden_sessions
+            or item.get("video_id") in forbidden_video_ids
+        ):
             if item.get("session"):
                 forbidden_sessions.add(item["session"])
-        if item.get("video_id") in golden_video_ids and item.get("session"):
-            forbidden_sessions.add(item["session"])
+            if item.get("video_id"):
+                forbidden_video_ids.add(item["video_id"])
     for row in index_rows or []:
         if (
             row.get("split") == "test"
             or row.get("id") in golden_ids
             or row.get("session_id") in forbidden_sessions
+            or row.get("video_id") in forbidden_video_ids
         ):
             if row.get("session_id"):
                 forbidden_sessions.add(row["session_id"])
-        if row.get("video_id") in golden_video_ids and row.get("session_id"):
-            forbidden_sessions.add(row["session_id"])
+            if row.get("video_id"):
+                forbidden_video_ids.add(row["video_id"])
     # Sessions collected above can apply to rows from the other input.
     golden_sessions = {
         item.get("session")
@@ -903,7 +903,7 @@ def select_training_entries(
             entry.get("split") == "test"
             or entry.get("session_id") in forbidden_sessions
             or entry.get("id") in golden_ids
-            or entry.get("video_id") in golden_video_ids
+            or entry.get("video_id") in forbidden_video_ids
         ):
             dropped.append(_dropped_entry(entry, "test_or_golden_session"))
             continue

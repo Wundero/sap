@@ -474,6 +474,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/contacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List tenant email contacts */
+        get: operations["listEmailContacts"];
+        put?: never;
+        /** Add a tenant email contact */
+        post: operations["createEmailContact"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/contacts/{contact_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a tenant email contact */
+        delete: operations["deleteEmailContact"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/contacts/{contact_id}/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get tenant contact message preferences */
+        get: operations["getContactPreferences"];
+        /** Update tenant contact message preferences */
+        put: operations["updateContactPreferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/contacts/{contact_id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resend a contact verification link */
+        post: operations["resendContactVerification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -604,6 +674,57 @@ export interface paths {
         get: operations["getCosts"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/email/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send an allowlisted panel email message */
+        post: operations["sendPanelEmailMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/email/unsubscribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unsubscribe from an optional email message */
+        post: operations["unsubscribeEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/email/verifications/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify an email address with a single-use token */
+        post: operations["confirmEmailVerification"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1491,6 +1612,22 @@ export interface components {
             reason?: string;
             zero_retention?: boolean;
         };
+        /** @description Optional message preferences for one tenant contact. */
+        ContactMessagePreferences: {
+            /** @description Contact address. */
+            address: string;
+            /** @description Receive optional budget alerts. */
+            budget_alert: boolean;
+            /**
+             * Format: uuid
+             * @description Contact identifier.
+             */
+            contact_id: string;
+            /** @description Receive optional credential-created notices. */
+            credential_created: boolean;
+            /** @description Receive optional credential-expiring notices. */
+            credential_expiring: boolean;
+        };
         Conversation: {
             config: {
                 [key: string]: unknown;
@@ -1657,6 +1794,13 @@ export interface components {
             /** Format: double */
             wake_phrase_tolerance?: number;
             wake_phrases?: string[];
+        };
+        /** @description Request to add an unverified tenant contact. */
+        CreateEmailContactRequest: {
+            /** @description Email address to verify. */
+            address: string;
+            /** @description `billing`, `security`, or `general`. */
+            purpose: string;
         };
         CreateJob: {
             /** Format: uuid */
@@ -1931,6 +2075,9 @@ export interface components {
             /** @description What was removed with the app. */
             impact: components["schemas"]["AppDeletionImpact"];
         };
+        DeletedResource: {
+            deleted: boolean;
+        };
         /** @description An untrusted provisional transcript range supplied by a client. */
         DraftAnnotation: {
             /**
@@ -1965,6 +2112,73 @@ export interface components {
             stream_id: number;
             /** @description Draft text. Never authoritative and never passed to agent tools. */
             text: string;
+        };
+        /** @description Accepted verification resend or panel message. */
+        EmailAccepted: {
+            /** @description Always true for an accepted request. */
+            accepted: boolean;
+            /**
+             * Format: int64
+             * @description Verification link lifetime in seconds, for verification resends.
+             */
+            expires_in_seconds: number | null;
+        };
+        /** @description A tenant email contact visible to its tenant. */
+        EmailContactInfo: {
+            /** @description Normalized address. */
+            address: string;
+            /** @description Creation timestamp. */
+            created_at: string;
+            /**
+             * Format: uuid
+             * @description Contact identifier.
+             */
+            id: string;
+            /** @description `billing`, `security`, or `general`. */
+            purpose: string;
+            /** @description Last update timestamp. */
+            updated_at: string;
+            /** @description Whether the address has been verified. */
+            verified: boolean;
+            /** @description Verification timestamp, when verified. */
+            verified_at: string | null;
+        };
+        /** @description List of tenant email contacts. */
+        EmailContactList: {
+            /** @description Contacts in creation order. */
+            items: components["schemas"]["EmailContactInfo"][];
+        };
+        /** @description Request to apply an unsubscribe token. */
+        EmailUnsubscribeRequest: {
+            /** @description Opaque token from an unsubscribe link. */
+            token: string;
+        };
+        /** @description Result of applying an unsubscribe token. */
+        EmailUnsubscribed: {
+            /** @description Always true for a well-formed request. */
+            unsubscribed: boolean;
+        };
+        /** @description Request to consume an email verification token. */
+        EmailVerificationConfirmRequest: {
+            /** @description Opaque token from a verification link. */
+            token: string;
+        };
+        /** @description Confirmation that a verification token was consumed. */
+        EmailVerificationConfirmed: {
+            /**
+             * Format: uuid
+             * @description Verified contact, when the token targeted a contact.
+             */
+            contact_id: string | null;
+            /** @description `contact` or `signup`. */
+            purpose: string;
+            /**
+             * Format: uuid
+             * @description Owning tenant, when the token was tenant-scoped.
+             */
+            tenant_id: string | null;
+            /** @description Always true after a successful confirmation. */
+            verified: boolean;
         };
         FinalizeRecording: {
             checksum_sha256?: string;
@@ -2553,6 +2767,15 @@ export interface components {
         };
         OpenApiDocument: {
             [key: string]: unknown;
+        };
+        /** @description Restricted panel message request. No free-text fields are accepted. */
+        PanelEmailMessageRequest: {
+            /** @description Allowlisted message type. */
+            message_type: string;
+            /** @description Recipient address. */
+            recipient: string;
+            /** @description Optional opaque panel token appended to the configured link. */
+            token?: string | null;
         };
         /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; codes are canonicalized to primary subtags and deduplicated, a single language hint takes precedence, unknown or malformed codes are rejected, and unsupported models or streaming paths report that they ignore the list. */
         Policy: {
@@ -3282,6 +3505,15 @@ export interface components {
             limit_value: number;
             /** @description App-local user reference for a user limit; omit for an app limit. */
             user_ref?: string | null;
+        };
+        /** @description Request to change optional preferences for one tenant contact. */
+        UpdateContactMessagePreferences: {
+            /** @description Receive optional budget alerts. */
+            budget_alert?: boolean | null;
+            /** @description Receive optional credential-created notices. */
+            credential_created?: boolean | null;
+            /** @description Receive optional credential-expiring notices. */
+            credential_expiring?: boolean | null;
         };
         /** @description Request to conditionally rename an app. */
         UpdateManagedApp: {
@@ -5277,6 +5509,286 @@ export interface operations {
             };
         };
     };
+    listEmailContacts: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailContactList"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createEmailContact: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEmailContactRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailContactInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteEmailContact: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                contact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedResource"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getContactPreferences: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                contact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactMessagePreferences"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateContactPreferences: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                contact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateContactMessagePreferences"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContactMessagePreferences"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resendContactVerification: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                contact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailAccepted"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     createConversation: {
         parameters: {
             query?: never;
@@ -5664,6 +6176,150 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CostReportResponse"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sendPanelEmailMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PanelEmailMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailAccepted"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    unsubscribeEmail: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailUnsubscribeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailUnsubscribed"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    confirmEmailVerification: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailVerificationConfirmRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailVerificationConfirmed"];
                 };
             };
             /** @description Invalid request */

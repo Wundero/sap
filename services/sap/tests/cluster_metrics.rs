@@ -59,6 +59,7 @@ async fn state(
         filter_invented_text: true,
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     }
 }
 

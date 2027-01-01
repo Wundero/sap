@@ -5,6 +5,7 @@ mod audit;
 mod auth;
 mod corrections;
 mod costs;
+mod email;
 mod grants;
 mod idempotency;
 mod ledger;
@@ -36,6 +37,12 @@ pub use auth::{ApiKeyPrincipal, OidcPrincipal};
 pub use corrections::{CorrectionEnqueueOutcome, CorrectionWindowCounts, CorrectionWindowRecord};
 pub use costs::{
     CostGeneration, CostMarkupRecord, CostRecalculation, MachineCostReconciliationResult,
+};
+pub use email::{
+    ClaimedEmail, EMAIL_RETRY_WINDOW_HOURS, EmailFailureKind, EmailPriority, EmailStatsFilter,
+    EmailStatsRow, EmailSuppressionRecord, MAX_EMAIL_ATTEMPTS, NewEmailMessage,
+    encryption_key_from_environment as email_encryption_key_from_environment,
+    normalize_email_address, redact_email_addresses,
 };
 pub use grants::{
     ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,
@@ -399,6 +406,7 @@ fn validate_embedding(embedding: &[f32]) -> Result<Vec<f64>, StoreError> {
 pub struct Store {
     pool: PgPool,
     webhook_key: Option<[u8; 32]>,
+    email_key: Option<[u8; 32]>,
 }
 
 async fn trace_db<T>(
@@ -436,8 +444,9 @@ impl Store {
     /// Connects to Postgres and applies embedded migrations.
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
-        let key = webhooks::encryption_key_from_environment()?;
-        Self::connect_with_webhook_key(database_url, key).await
+        let webhook_key = webhooks::encryption_key_from_environment()?;
+        let email_key = email::encryption_key_from_environment()?;
+        Self::connect_with_keys(database_url, webhook_key, email_key).await
     }
 
     /// Connects with an explicit key for encrypting webhook signing secrets.
@@ -446,9 +455,24 @@ impl Store {
         database_url: &str,
         webhook_key: Option<[u8; 32]>,
     ) -> Result<Self, StoreError> {
+        let email_key = email::encryption_key_from_environment()?;
+        Self::connect_with_keys(database_url, webhook_key, email_key).await
+    }
+
+    /// Connects with explicit keys for webhook and email encryption.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn connect_with_keys(
+        database_url: &str,
+        webhook_key: Option<[u8; 32]>,
+        email_key: Option<[u8; 32]>,
+    ) -> Result<Self, StoreError> {
         let pool = PgPool::connect(database_url).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool, webhook_key })
+        Ok(Self {
+            pool,
+            webhook_key,
+            email_key,
+        })
     }
 
     /// Connects to Postgres without applying migrations.
@@ -458,11 +482,13 @@ impl Store {
     /// advisory lock, so any number of processes can safely migrate concurrently.
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn connect_without_migrations(database_url: &str) -> Result<Self, StoreError> {
-        let key = webhooks::encryption_key_from_environment()?;
+        let webhook_key = webhooks::encryption_key_from_environment()?;
+        let email_key = email::encryption_key_from_environment()?;
         let pool = PgPool::connect(database_url).await?;
         Ok(Self {
             pool,
-            webhook_key: key,
+            webhook_key,
+            email_key,
         })
     }
 

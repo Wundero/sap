@@ -53,6 +53,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     });
     (store, app)
 }

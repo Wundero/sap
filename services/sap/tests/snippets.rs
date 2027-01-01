@@ -61,6 +61,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -192,6 +193,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let no_embedder_address = listener.local_addr().unwrap();

@@ -292,6 +292,7 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
         filter_invented_text: true,
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     };
     owner_forward.install(owner_state);
     let gateway_state = api::AppState {
@@ -314,6 +315,7 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
         filter_invented_text: true,
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     };
     gateway_forward.install(gateway_state.clone());
     let app = api::router(gateway_state);

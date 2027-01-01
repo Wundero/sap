@@ -348,6 +348,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         audit: Default::default(),
         settings: Default::default(),
         scheduling: Default::default(),
+        email: None,
         shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")

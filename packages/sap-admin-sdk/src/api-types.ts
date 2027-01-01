@@ -16,6 +16,10 @@ export interface components {
     AdminCostRow: { app_id: string | null; attributed_raw_cost_usd: string; billing_class: string | null; bucket_start: string; category: string | null; dimension: string | null; estimated: boolean; estimated_records: number; idle_raw_cost_usd: string; machine: string | null; markup_usd: string; model: string | null; operation: string | null; overhead_cause: string | null; overhead_raw_cost_usd: string; provisional_records: number; raw_cost_usd: string; record_count: number; recording_id: string | null; resource_type: string | null; settling: boolean; tenant_id: string | null; tenant_price_usd: string; unpriced: boolean; unpriced_records: number; user_id: string | null; };
     AdminCostTotals: { attributed_raw_cost_usd: string; estimated_records: number; idle_raw_cost_usd: string; markup_usd: string; overhead_raw_cost_usd: string; provisional_records: number; raw_cost_usd: string; record_count: number; tenant_price_usd: string; unpriced_records: number; };
     AdminCredentialList: { credentials: Array<components["schemas"]["ApiKeyInfo"]>; next_cursor?: string | null; };
+    AdminEmailStats: { backend: string | null; configured: boolean; rows: Array<components["schemas"]["AdminEmailStatsRow"]>; };
+    AdminEmailStatsRow: { attempts: number; blocked: number; bounced: number; complained: number; cost_usd: string; failed: number; message_type: string; pending: number; sent: number; tenant_id: string | null; total: number; };
+    AdminEmailSuppression: { address_hash: string; cleared_at: string | null; created_at: string; provider_message_id: string | null; reason: string; updated_at: string; };
+    AdminEmailSuppressionList: { suppressions: Array<components["schemas"]["AdminEmailSuppression"]>; };
     AdminJobDetail: { app_id: string; audio_id: string | null; created_at: string; error_code: string | null; id: string; models: Array<components["schemas"]["AdminJobModel"]>; priority: number; queue: string; session_id: string | null; status: string; tenant_id: string; updated_at: string; };
     AdminJobInfo: { app_id: string; audio_id: string | null; created_at: string; error_code: string | null; id: string; priority: number; queue: string; session_id: string | null; status: string; tenant_id: string; updated_at: string; };
     AdminJobList: { jobs: Array<components["schemas"]["AdminJobInfo"]>; next_cursor: string | null; };
@@ -475,6 +479,42 @@ export interface operations {
         requestBody?: { content: { "application/json": components["schemas"]["RotateKey"] } };
         responses: {
         200: { content: { "application/json": components["schemas"]["CreatedKey"] } };
+        };
+    };
+    getAdminEmailStats: {
+        parameters: {
+            query?: { tenant_id?: string; message_type?: string; after?: string; before?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminEmailStats"] } };
+        };
+    };
+    listAdminEmailSuppressions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminEmailSuppressionList"] } };
+        };
+    };
+    clearAdminEmailSuppression: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { address_hash: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["DeletedResource"] } };
         };
     };
     listAdminJobs: {

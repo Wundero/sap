@@ -160,6 +160,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  clearAdminEmailSuppression: {
+    operationId: "clearAdminEmailSuppression",
+    method: "DELETE",
+    path: "/v1/admin/email/suppressions/{address_hash}",
+    summary: "Clear an email bounce or complaint suppression",
+    tag: "admin",
+    pathParams: ["address_hash"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   createAdminCredential: {
     operationId: "createAdminCredential",
     method: "POST",
@@ -408,6 +423,21 @@ export const operations = {
     tag: "admin",
     pathParams: ["key_id"],
     queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getAdminEmailStats: {
+    operationId: "getAdminEmailStats",
+    method: "GET",
+    path: "/v1/admin/email/stats",
+    summary: "Get admin email delivery statistics",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["tenant_id", "message_type", "after", "before"],
     headerParams: [],
     hasRequestBody: false,
     requestContentType: null,
@@ -693,6 +723,21 @@ export const operations = {
     tag: "admin",
     pathParams: [],
     queryParams: ["limit", "cursor"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminEmailSuppressions: {
+    operationId: "listAdminEmailSuppressions",
+    method: "GET",
+    path: "/v1/admin/email/suppressions",
+    summary: "List email bounce and complaint suppressions",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
     headerParams: [],
     hasRequestBody: false,
     requestContentType: null,
@@ -1467,6 +1512,7 @@ export interface GeneratedClient {
   allowDestination(...args: OperationArgs<"allowDestination">): Promise<OperationResponse<"allowDestination">>;
   allowSpeakerSource(...args: OperationArgs<"allowSpeakerSource">): Promise<OperationResponse<"allowSpeakerSource">>;
   bindOidcIdentity(...args: OperationArgs<"bindOidcIdentity">): Promise<OperationResponse<"bindOidcIdentity">>;
+  clearAdminEmailSuppression(...args: OperationArgs<"clearAdminEmailSuppression">): Promise<OperationResponse<"clearAdminEmailSuppression">>;
   createAdminCredential(...args: OperationArgs<"createAdminCredential">): Promise<OperationResponse<"createAdminCredential">>;
   createApp(...args: OperationArgs<"createApp">): Promise<OperationResponse<"createApp">>;
   createAppKey(...args: OperationArgs<"createAppKey">): Promise<OperationResponse<"createAppKey">>;
@@ -1484,6 +1530,7 @@ export interface GeneratedClient {
   exportSettings(...args: OperationArgs<"exportSettings">): Promise<OperationResponse<"exportSettings">>;
   getAdminClusterState(...args: OperationArgs<"getAdminClusterState">): Promise<OperationResponse<"getAdminClusterState">>;
   getAdminCredential(...args: OperationArgs<"getAdminCredential">): Promise<OperationResponse<"getAdminCredential">>;
+  getAdminEmailStats(...args: OperationArgs<"getAdminEmailStats">): Promise<OperationResponse<"getAdminEmailStats">>;
   getAdminJob(...args: OperationArgs<"getAdminJob">): Promise<OperationResponse<"getAdminJob">>;
   getAdminModel(...args: OperationArgs<"getAdminModel">): Promise<OperationResponse<"getAdminModel">>;
   getAdminPerformance(...args: OperationArgs<"getAdminPerformance">): Promise<OperationResponse<"getAdminPerformance">>;
@@ -1503,6 +1550,7 @@ export interface GeneratedClient {
   listAdminAudit(...args: OperationArgs<"listAdminAudit">): Promise<OperationResponse<"listAdminAudit">>;
   listAdminCosts(...args: OperationArgs<"listAdminCosts">): Promise<OperationResponse<"listAdminCosts">>;
   listAdminCredentials(...args: OperationArgs<"listAdminCredentials">): Promise<OperationResponse<"listAdminCredentials">>;
+  listAdminEmailSuppressions(...args: OperationArgs<"listAdminEmailSuppressions">): Promise<OperationResponse<"listAdminEmailSuppressions">>;
   listAdminJobs(...args: OperationArgs<"listAdminJobs">): Promise<OperationResponse<"listAdminJobs">>;
   listAdminMachineCosts(...args: OperationArgs<"listAdminMachineCosts">): Promise<OperationResponse<"listAdminMachineCosts">>;
   listAdminModelAudit(...args: OperationArgs<"listAdminModelAudit">): Promise<OperationResponse<"listAdminModelAudit">>;
@@ -1641,6 +1689,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     allowDestination: (...args) => executeOperation(options, "allowDestination", ...args),
     allowSpeakerSource: (...args) => executeOperation(options, "allowSpeakerSource", ...args),
     bindOidcIdentity: (...args) => executeOperation(options, "bindOidcIdentity", ...args),
+    clearAdminEmailSuppression: (...args) => executeOperation(options, "clearAdminEmailSuppression", ...args),
     createAdminCredential: (...args) => executeOperation(options, "createAdminCredential", ...args),
     createApp: (...args) => executeOperation(options, "createApp", ...args),
     createAppKey: (...args) => executeOperation(options, "createAppKey", ...args),
@@ -1658,6 +1707,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     exportSettings: (...args) => executeOperation(options, "exportSettings", ...args),
     getAdminClusterState: (...args) => executeOperation(options, "getAdminClusterState", ...args),
     getAdminCredential: (...args) => executeOperation(options, "getAdminCredential", ...args),
+    getAdminEmailStats: (...args) => executeOperation(options, "getAdminEmailStats", ...args),
     getAdminJob: (...args) => executeOperation(options, "getAdminJob", ...args),
     getAdminModel: (...args) => executeOperation(options, "getAdminModel", ...args),
     getAdminPerformance: (...args) => executeOperation(options, "getAdminPerformance", ...args),
@@ -1677,6 +1727,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listAdminAudit: (...args) => executeOperation(options, "listAdminAudit", ...args),
     listAdminCosts: (...args) => executeOperation(options, "listAdminCosts", ...args),
     listAdminCredentials: (...args) => executeOperation(options, "listAdminCredentials", ...args),
+    listAdminEmailSuppressions: (...args) => executeOperation(options, "listAdminEmailSuppressions", ...args),
     listAdminJobs: (...args) => executeOperation(options, "listAdminJobs", ...args),
     listAdminMachineCosts: (...args) => executeOperation(options, "listAdminMachineCosts", ...args),
     listAdminModelAudit: (...args) => executeOperation(options, "listAdminModelAudit", ...args),

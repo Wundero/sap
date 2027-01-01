@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 pub mod admin;
+pub mod admin_email;
 pub mod admin_ops;
 pub mod admin_privacy;
 pub mod admin_reporting;
@@ -18,6 +19,7 @@ pub mod conversations;
 pub mod correction;
 pub mod costs;
 pub mod docs;
+pub mod email;
 pub mod forward;
 pub mod gpu_bench;
 pub mod grants;

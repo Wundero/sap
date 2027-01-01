@@ -17,6 +17,8 @@ thiserror.workspace = true
 async-stream = "0.3"
 base64.workspace = true
 async-trait.workspace = true
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "rustls", "default-https-client", "credentials-process"] }
+aws-sdk-sesv2 = { version = "1", default-features = false, features = ["rt-tokio", "rustls"] }
 axum.workspace = true
 bytes = "1"
 chrono.workspace = true
@@ -24,6 +26,10 @@ futures-util = "0.3"
 hmac = "0.13"
 hickory-resolver = "0.26"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls"] }
+rsa = { version = "0.10", features = ["sha1"] }
+sha1 = "0.11"
+x509-parser = "0.18"
 sap-audio-store = { path = "../../crates/sap-audio-store", features = ["s3"] }
 sap-asr-eval = { path = "../../crates/sap-asr-eval" }
 sap-candle = { path = "../../crates/sap-candle" }

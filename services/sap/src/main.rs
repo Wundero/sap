@@ -330,6 +330,45 @@ async fn run_models_command(args: &[String]) -> Result<String, Box<dyn std::erro
     Ok(output)
 }
 
+async fn run_email_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    if args.first().map(String::as_str) != Some("test") {
+        return Err("usage: sap email test --to <address> [--tenant <uuid>]".into());
+    }
+    let mut to = None;
+    let mut tenant = None;
+    let mut index = 1;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag {
+            "--to" => to = Some(value.clone()),
+            "--tenant" => tenant = Some(value.parse::<uuid::Uuid>()?),
+            other => return Err(format!("unknown email test option: {other}").into()),
+        }
+        index += 2;
+    }
+    let to = to.ok_or("--to <address> is required")?;
+    let Some(email_config) = sap_server::config::email_config_from_environment()
+        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?
+    else {
+        return Err("email is not configured; set email.backend to ses or smtp".into());
+    };
+    let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+    let store = Store::connect(&database_url).await?;
+    let runtime = sap_server::email::EmailRuntime::build(email_config).await?;
+    let result =
+        sap_server::email::send_test_email(&store, &runtime, &to, tenant.map(sap_domain::TenantId))
+            .await
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    println!(
+        "sent test email id={} provider_message_id={}",
+        result.id, result.provider_message_id
+    );
+    Ok(())
+}
+
 async fn shutdown_signal() -> std::io::Result<()> {
     let ctrl_c = async {
         tokio::signal::ctrl_c().await?;
@@ -509,6 +548,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         run_audit_command(&args).await?;
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("email") {
+        init_tracing(Some("warn"), None);
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        if let Err(error) = run_email_command(&args).await {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
     sap_cpu::log_startup();
@@ -534,6 +582,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Store::connect_without_migrations(&config.database_url).await?
     };
+    let email_runtime = sap_server::email::build_runtime(&config).await?;
     let audio_stores = config.audio_stores.clone().with_meter(Arc::new(
         sap_server::metering::StoreAudioMeter::from_registry(
             store.clone(),
@@ -603,6 +652,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let cleanup_store = store.clone();
+    let email_retention = std::time::Duration::from_secs(
+        config
+            .email
+            .as_ref()
+            .map_or(30 * 24 * 60 * 60, |email| email.retention_seconds),
+    );
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
@@ -618,6 +673,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Err(error) = cleanup_store.prune_expired_oauth_state().await {
                 tracing::warn!(%error, "oauth state cleanup failed");
+            }
+            if let Err(error) = cleanup_store.prune_email_outbox(email_retention).await {
+                tracing::warn!(%error, "email outbox retention cleanup failed");
             }
         }
     });
@@ -935,6 +993,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             filter_invented_text: config.filter_invented_text,
             audit: config.audit.clone(),
             settings: settings_runtime.clone(),
+            email: email_runtime.clone(),
             scheduling: scheduling.clone(),
             shutdown: shutdown.clone(),
         });
@@ -984,6 +1043,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             speech_second_check: config.speech_second_check,
             audit: config.audit.clone(),
             settings: settings_runtime.clone(),
+            email: email_runtime.clone(),
             scheduling: scheduling.clone(),
             shutdown: shutdown.clone(),
         };
@@ -1047,6 +1107,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         drain_tasks.spawn(async move {
             webhook::run_worker(webhook_store, webhook_classifier, webhook_shutdown).await;
         });
+        if let Some(email_runtime) = email_runtime.clone() {
+            let email_store = store.clone();
+            let email_shutdown = shutdown.clone();
+            drain_tasks.spawn(async move {
+                sap_server::email::run_worker(email_store, email_runtime, email_shutdown).await;
+            });
+        }
         let worker_compliance_profile = if model_runtime.is_some() {
             None
         } else {

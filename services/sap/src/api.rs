@@ -41,6 +41,7 @@ pub struct AppState {
     pub filter_invented_text: bool,
     pub audit: crate::config::AuditConfig,
     pub settings: crate::settings::SettingsRuntime,
+    pub email: Option<Arc<crate::email::EmailRuntime>>,
     pub scheduling: Arc<crate::scheduling::SchedulingState>,
     pub shutdown: crate::shutdown::Shutdown,
 }
@@ -88,7 +89,7 @@ fn register_public_routes(
     router: Router<AppState>,
     inventory: &mut Vec<(&'static str, &'static str)>,
 ) -> Router<AppState> {
-    register_routes!(
+    let router = register_routes!(
         router,
         inventory,
         "/health" => [get: health],
@@ -106,6 +107,10 @@ fn register_public_routes(
             put: crate::oauth_registration::update_registered_oauth_client,
             delete: crate::oauth_registration::delete_registered_oauth_client
         ],
+    );
+    router.route(
+        "/v1/email/ses/notifications",
+        post(crate::email::ses_notifications),
     )
 }
 
@@ -448,6 +453,11 @@ fn register_admin_protected_routes(
         ],
         "/v1/admin/oauth-clients/{client_id}/rotate" => [
             post: crate::oauth_admin::rotate_oauth_client
+        ],
+        "/v1/admin/email/stats" => [get: crate::admin_email::email_stats],
+        "/v1/admin/email/suppressions" => [get: crate::admin_email::list_suppressions],
+        "/v1/admin/email/suppressions/{address_hash}" => [
+            delete: crate::admin_email::clear_suppression
         ],
     )
 }

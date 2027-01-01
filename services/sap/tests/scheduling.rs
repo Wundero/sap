@@ -209,6 +209,7 @@ fn app_state(fixture: &Fixture, scheduling: Arc<SchedulingState>, live: bool) ->
         audit: Default::default(),
         settings: Default::default(),
         scheduling,
+        email: None,
     }
 }
 

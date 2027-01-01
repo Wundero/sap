@@ -126,6 +126,7 @@ async fn state(store: &Store, local: Arc<dyn AudioStore>) -> api::AppState {
         scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     }
 }
 

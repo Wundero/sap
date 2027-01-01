@@ -1692,6 +1692,7 @@ asr = [
                     flag_reasons: Vec::new(),
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                     language: Some("en".into()),
                     language_confidence: Some(1.0),
                     language_source: Some(sap_domain::LanguageSource::Detected),

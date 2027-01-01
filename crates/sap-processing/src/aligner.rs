@@ -476,6 +476,7 @@ mod tests {
             flag_reasons: Vec::new(),
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
             language: language.map(str::to_owned),
             language_confidence: language.map(|_| 1.0),
             language_source: language.map(|_| sap_domain::LanguageSource::Detected),

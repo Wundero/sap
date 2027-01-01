@@ -1,0 +1,202 @@
+{{- if .Values.gpuWorker.enabled }}
+{{- $defaults := include "sap.gpuWorkerEnvDefaults" . | fromYaml }}
+{{- $env := mergeOverwrite $defaults (deepCopy (.Values.gpuWorker.env | default dict)) }}
+{{- $gpuConfigMap := include "sap.gpuWorkerConfigMapName" . }}
+{{- $sapConfigMap := include "sap.configMapName" . }}
+{{- if not (or $gpuConfigMap $sapConfigMap) }}
+{{- fail "gpuWorker.enabled=true requires gpuWorker.config with a [pipeline] (recommended) or sapConfig; gpuWorker is disabled by default because no GPU pipeline is configured" }}
+{{- end }}
+{{- $gpuConfigInline := and .Values.gpuWorker.config.create .Values.gpuWorker.config.toml (not .Values.gpuWorker.config.existingConfigMap) }}
+{{- $sapConfigInline := and .Values.sapConfig.create .Values.sapConfig.toml (not .Values.sapConfig.existingConfigMap) }}
+{{- if and $gpuConfigInline (not (contains "[pipeline]" .Values.gpuWorker.config.toml)) }}
+{{- fail "gpuWorker.config.toml must include a [pipeline] section when gpuWorker.enabled=true" }}
+{{- end }}
+{{- if and $sapConfigInline (not $gpuConfigMap) (not (contains "[pipeline]" .Values.sapConfig.toml)) }}
+{{- fail "sapConfig.toml must include a [pipeline] section when gpuWorker.enabled=true uses sapConfig" }}
+{{- end }}
+{{- $configMap := $gpuConfigMap }}
+{{- $configMount := .Values.gpuWorker.config.mountPath | default "/etc/sap" }}
+{{- if not $configMap }}
+{{- $configMap = $sapConfigMap }}
+{{- $configMount = .Values.sapConfig.mountPath }}
+{{- end }}
+{{- $audioClaim := include "sap.audioClaimName" . }}
+{{- $resources := deepCopy (.Values.gpuWorker.resources | default dict) }}
+{{- if .Values.gpuWorker.gpu.enabled }}
+{{- $gpuCount := .Values.gpuWorker.gpu.count | default 1 }}
+{{- $limits := get $resources "limits" | default dict }}
+{{- $requests := get $resources "requests" | default dict }}
+{{- $_ := set $limits "nvidia.com/gpu" $gpuCount }}
+{{- $_ := set $requests "nvidia.com/gpu" $gpuCount }}
+{{- $_ := set $resources "limits" $limits }}
+{{- $_ := set $resources "requests" $requests }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sap.fullname" . }}-gpu-worker
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: gpu-worker
+spec:
+  replicas: {{ .Values.gpuWorker.replicaCount }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  selector:
+    matchLabels:
+      {{- include "sap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: gpu-worker
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: gpu-worker
+        {{- with .Values.gpuWorker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{ $podAnnotations := mergeOverwrite (dict "prometheus.io/scrape" "true" "prometheus.io/path" "/metrics" "prometheus.io/port" (.Values.gpuWorker.healthPort | default 8081 | toString)) (deepCopy (.Values.gpuWorker.podAnnotations | default dict)) }}
+      annotations:
+        {{- toYaml $podAnnotations | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "sap.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ default .Values.shutdown.terminationGracePeriodSeconds .Values.gpuWorker.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with .Values.gpuWorker.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpuWorker.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.gpuWorker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpuWorker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpuWorker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpuWorker.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gpuWorker.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: gpu-worker
+          image: {{ .Values.gpuWorker.image.repository }}:{{ .Values.gpuWorker.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.gpuWorker.image.pullPolicy }}
+          ports:
+            - name: health
+              containerPort: {{ .Values.gpuWorker.healthPort | default 8081 }}
+              protocol: TCP
+          env:
+            {{- range $name := keys $env | sortAlpha }}
+            - name: {{ $name }}
+              value: {{ index $env $name | toString | quote }}
+            {{- end }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "databaseUrl" | quote }}
+            - name: SAP_WORKER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "workerKey" | quote }}
+                  optional: true
+            - name: SAP_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "internalToken" | quote }}
+                  optional: true
+            - name: SAP_WEBHOOK_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "webhookEncryptionKey" | quote }}
+                  optional: true
+            {{- if .Values.gpuWorker.workerId }}
+            - name: SAP_WORKER_ID
+              value: {{ .Values.gpuWorker.workerId | quote }}
+            {{- else }}
+            - name: SAP_WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- with .Values.gpuWorker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.gpuWorker.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.gpuWorker.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.gpuWorker.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.gpuWorker.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $resources | nindent 12 }}
+          {{- with .Values.gpuWorker.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.gpuWorker.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or $configMap $audioClaim .Values.gpuWorker.volumeMounts }}
+          volumeMounts:
+            {{- if $configMap }}
+            - name: sap-config
+              mountPath: {{ $configMount | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if $audioClaim }}
+            - name: sap-audio
+              mountPath: {{ .Values.audio.dir | quote }}
+            {{- end }}
+            {{- with .Values.gpuWorker.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+      {{- if or $configMap $audioClaim .Values.gpuWorker.volumes }}
+      volumes:
+        {{- if $configMap }}
+        - name: sap-config
+          configMap:
+            name: {{ $configMap }}
+        {{- end }}
+        {{- if $audioClaim }}
+        - name: sap-audio
+          persistentVolumeClaim:
+            claimName: {{ $audioClaim }}
+        {{- end }}
+        {{- with .Values.gpuWorker.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+{{- end }}

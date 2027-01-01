@@ -160,6 +160,21 @@ export const operations = {
     successStatus: 204,
     websocket: false,
   },
+  clusterMetrics: {
+    operationId: "clusterMetrics",
+    method: "GET",
+    path: "/v1/cluster/metrics",
+    summary: "Read per-model cluster metrics",
+    tag: "system",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: null,
+    successStatus: 200,
+    websocket: false,
+  },
   createConversation: {
     operationId: "createConversation",
     method: "POST",
@@ -685,6 +700,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  metrics: {
+    operationId: "metrics",
+    method: "GET",
+    path: "/metrics",
+    summary: "Prometheus metrics including GPU worker model health",
+    tag: "system",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "text/plain",
+    successStatus: 200,
+    websocket: false,
+  },
   openapiPublic: {
     operationId: "openapiPublic",
     method: "GET",
@@ -927,6 +957,7 @@ export interface GeneratedClient {
   attachConversationStream(...args: OperationArgs<"attachConversationStream">): Promise<OperationResponse<"attachConversationStream">>;
   attachSessionStream(...args: OperationArgs<"attachSessionStream">): Promise<OperationResponse<"attachSessionStream">>;
   cancelTts(...args: OperationArgs<"cancelTts">): Promise<OperationResponse<"cancelTts">>;
+  clusterMetrics(...args: OperationArgs<"clusterMetrics">): Promise<OperationResponse<"clusterMetrics">>;
   createConversation(...args: OperationArgs<"createConversation">): Promise<OperationResponse<"createConversation">>;
   createConversationGrant(...args: OperationArgs<"createConversationGrant">): Promise<OperationResponse<"createConversationGrant">>;
   createJob(...args: OperationArgs<"createJob">): Promise<OperationResponse<"createJob">>;
@@ -962,6 +993,7 @@ export interface GeneratedClient {
   listTranscriptRevisions(...args: OperationArgs<"listTranscriptRevisions">): Promise<OperationResponse<"listTranscriptRevisions">>;
   listWebhookDeliveries(...args: OperationArgs<"listWebhookDeliveries">): Promise<OperationResponse<"listWebhookDeliveries">>;
   listWebhookEndpoints(...args: OperationArgs<"listWebhookEndpoints">): Promise<OperationResponse<"listWebhookEndpoints">>;
+  metrics(...args: OperationArgs<"metrics">): Promise<OperationResponse<"metrics">>;
   openapiPublic(...args: OperationArgs<"openapiPublic">): Promise<OperationResponse<"openapiPublic">>;
   ready(...args: OperationArgs<"ready">): Promise<OperationResponse<"ready">>;
   redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
@@ -1065,6 +1097,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     attachConversationStream: (...args) => executeOperation(options, "attachConversationStream", ...args),
     attachSessionStream: (...args) => executeOperation(options, "attachSessionStream", ...args),
     cancelTts: (...args) => executeOperation(options, "cancelTts", ...args),
+    clusterMetrics: (...args) => executeOperation(options, "clusterMetrics", ...args),
     createConversation: (...args) => executeOperation(options, "createConversation", ...args),
     createConversationGrant: (...args) => executeOperation(options, "createConversationGrant", ...args),
     createJob: (...args) => executeOperation(options, "createJob", ...args),
@@ -1100,6 +1133,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listTranscriptRevisions: (...args) => executeOperation(options, "listTranscriptRevisions", ...args),
     listWebhookDeliveries: (...args) => executeOperation(options, "listWebhookDeliveries", ...args),
     listWebhookEndpoints: (...args) => executeOperation(options, "listWebhookEndpoints", ...args),
+    metrics: (...args) => executeOperation(options, "metrics", ...args),
     openapiPublic: (...args) => executeOperation(options, "openapiPublic", ...args),
     ready: (...args) => executeOperation(options, "ready", ...args),
     redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),

@@ -58,6 +58,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });
@@ -188,6 +189,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });

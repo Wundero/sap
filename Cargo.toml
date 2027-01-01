@@ -13,6 +13,11 @@ exclude = [
 # gemm-common 0.19.0 omits #[target_feature(enable = "fp16")] on aarch64 f16
 # inline-asm helpers; see docs/discoveries/2026-12-31-gemm-common-fp16-target-feature.md.
 gemm-common = { path = "vendor/gemm-common" }
+# Temporary pin: transcribe.cpp fork with allowed_languages support (see THIRD_PARTY_NOTICES.md).
+# Remove once upstream transcribe-cpp 0.6.x+ includes the option (issue #174).
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -64,10 +69,3 @@ lto = true
 codegen-units = 1
 # In-process model backends rely on catch_unwind/task isolation; abort would take down sap.
 panic = "unwind"
-
-# Temporary pin: transcribe.cpp fork with allowed_languages support (see THIRD_PARTY_NOTICES.md).
-# Remove once upstream transcribe-cpp 0.6.x+ includes the option (issue #174).
-[patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
-transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }

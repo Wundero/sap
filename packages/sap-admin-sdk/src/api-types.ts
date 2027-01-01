@@ -32,6 +32,19 @@ export interface components {
     AdminModelShadowResultList: { next_cursor: string | null; results: Array<components["schemas"]["AdminModelShadowResult"]>; };
     AdminModelVersionInfo: { activated_at: string; active: boolean; checksum: string; model_id: string; model_version: string; retired_at: string | null; };
     AdminModelVersionList: { versions: Array<components["schemas"]["AdminModelVersionInfo"]>; };
+    AdminSettingsAlert: { attempted_version: number; created_at: string; error: string; id: number; last_good_version: number; node_id: string; };
+    AdminSettingsCurrent: { locked: Array<string>; settings: unknown; version: number; };
+    AdminSettingsExport: { toml: string; version: number; };
+    AdminSettingsHistory: { next_cursor: number | null; versions: Array<components["schemas"]["AdminSettingsVersion"]>; };
+    AdminSettingsNodeStatus: { applied_version: number; last_error: string | null; last_good_version: number; node_id: string; reported_at: string; role: string; };
+    AdminSettingsPreviewRequest: { reason?: string; settings: unknown; };
+    AdminSettingsRestoreRequest: { expected_version: number; reason: string; };
+    AdminSettingsSaved: { applied: boolean; apply_error: string | null; settings: unknown; validation: unknown; version: number; };
+    AdminSettingsSaveRequest: { expected_version: number; reason: string; settings: unknown; };
+    AdminSettingsStatus: { alerts: Array<components["schemas"]["AdminSettingsAlert"]>; applied_version: number; nodes: Array<components["schemas"]["AdminSettingsNodeStatus"]>; };
+    AdminSettingsVersion: { after: unknown; author: string; before: unknown; created_at: string; reason: string; restored_from: number | null; validation: unknown; version: number; };
+    AdminTenantSettings: { allowed_models: Array<string>; compliance_level: string | null; limits: Record<string, number>; markup_bps: number | null; reason: string | null; spend_reset_period: string | null; tenant_id: string; updated_at: string; updated_by: string | null; };
+    AdminTenantSettingsRequest: { allowed_models?: Array<string> | null; compliance_level?: string; limits?: Record<string, number> | null; markup_bps?: number; reason?: string; spend_reset_period?: string; };
     AdminWorkerInfo: { active_leases: number; kinds: Array<string>; oldest_lease_expires_at: string | null; queues: Array<string>; worker_id: string; };
     AdminWorkerList: { workers: Array<components["schemas"]["AdminWorkerInfo"]>; };
     AdminWorkQueue: { failed: number; leased: number; oldest_pending_at: string | null; pending: number; queue: string; succeeded: number; };
@@ -56,6 +69,7 @@ export interface components {
     CreateModelEvaluation: { candidate_system: string; checksum: string; current_system: string; golden_commit: string; golden_version: string; metrics: Array<components["schemas"]["AdminModelEvaluationMetric"]>; missing_items?: number; model_id: string; model_version: string; passed: boolean; split: string; };
     CreateTenant: { name: string; state?: "pending" | "active" | "suspended" | "deleting"; };
     CreateTenantKey: { expires_at?: string | null; role?: string; scopes?: Array<string>; };
+    DangerousChange: { loosens_compliance: boolean; shortens_audit_retention: boolean; };
     DeletedResource: { deleted: boolean; };
     DestinationInfo: { name: string; };
     DestinationList: { destinations: Array<components["schemas"]["DestinationInfo"]>; next_cursor?: string | null; };
@@ -68,6 +82,7 @@ export interface components {
     RevokedKey: { revoked: boolean; };
     RotateKey: { overlap_seconds?: number; };
     SetQuota: { app_id?: string | null; dimension: string; limit_value: number; tenant_id: string; user_ref?: string | null; };
+    SettingChange: { after: unknown; before: unknown; key: string; locked: boolean; };
     SpeakerSourceInfo: { name: string; };
     SpeakerSourceList: { next_cursor?: string | null; sources: Array<components["schemas"]["SpeakerSourceInfo"]>; };
     TenantApiKeyInfo: { created_at: string; expires_at?: string | null; id: string; last_used_at?: string | null; principal_id: string; revoked_at?: string | null; role: string; scopes: Array<string>; };
@@ -81,6 +96,7 @@ export interface components {
     UpdateOidcIdentity: { disabled?: boolean | null; role?: "member" | "viewer"; scopes?: Array<string> | null; };
     UpdateQuota: { limit_value: number; };
     UpdateTenant: { name?: string | null; state?: "pending" | "active" | "suspended" | "deleting"; };
+    ValidationOutcome: { changes: Array<components["schemas"]["SettingChange"]>; dangerous: components["schemas"]["DangerousChange"]; errors: Array<string>; valid: boolean; warnings: Array<string>; };
     };
 }
 
@@ -721,6 +737,102 @@ export interface operations {
         200: { content: { "application/json": components["schemas"]["QuotaPolicyInfo"] } };
         };
     };
+    getSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminSettingsCurrent"] } };
+        };
+    };
+    saveSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["AdminSettingsSaveRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminSettingsSaved"] } };
+        };
+    };
+    exportSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminSettingsExport"] } };
+        };
+    };
+    listSettingsHistory: {
+        parameters: {
+            query?: { limit?: number; before?: number; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminSettingsHistory"] } };
+        };
+    };
+    getSettingsVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { version: number; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminSettingsVersion"] } };
+        };
+    };
+    previewSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["AdminSettingsPreviewRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["ValidationOutcome"] } };
+        };
+    };
+    restoreSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { version: number; };
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["AdminSettingsRestoreRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminSettingsSaved"] } };
+        };
+    };
+    getSettingsStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminSettingsStatus"] } };
+        };
+    };
     listTenants: {
         parameters: {
             query?: { state?: components["schemas"]["TenantState"]; limit?: number; cursor?: string; };
@@ -815,6 +927,42 @@ export interface operations {
         requestBody?: { content: { "application/json": components["schemas"]["CreateTenantKey"] } };
         responses: {
         200: { content: { "application/json": components["schemas"]["CreatedKey"] } };
+        };
+    };
+    getTenantSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminTenantSettings"] } };
+        };
+    };
+    putTenantSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["AdminTenantSettingsRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminTenantSettings"] } };
+        };
+    };
+    deleteTenantSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["DeletedResource"] } };
         };
     };
     suspendTenant: {

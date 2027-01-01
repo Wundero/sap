@@ -84,7 +84,7 @@ export type OperationArgs<K extends AdminOperationId> = RequiresRequest<K> exten
   : [request?: OperationRequest<K>];
 
 export interface OperationMetadata {
-  readonly operationId: PublicOperationId;
+  readonly operationId: AdminOperationId;
   readonly method: HttpMethod;
   readonly path: string;
   readonly summary: string;
@@ -340,6 +340,36 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  deleteTenantSettings: {
+    operationId: "deleteTenantSettings",
+    method: "DELETE",
+    path: "/v1/admin/tenants/{tenant_id}/settings",
+    summary: "Delete per-tenant settings overrides",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  exportSettings: {
+    operationId: "exportSettings",
+    method: "GET",
+    path: "/v1/admin/settings/export",
+    summary: "Export current runtime settings as TOML",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getAdminClusterState: {
     operationId: "getAdminClusterState",
     method: "GET",
@@ -475,6 +505,51 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getSettings: {
+    operationId: "getSettings",
+    method: "GET",
+    path: "/v1/admin/settings",
+    summary: "Get current effective runtime settings",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getSettingsStatus: {
+    operationId: "getSettingsStatus",
+    method: "GET",
+    path: "/v1/admin/settings/status",
+    summary: "Report applied settings versions and node alerts",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getSettingsVersion: {
+    operationId: "getSettingsVersion",
+    method: "GET",
+    path: "/v1/admin/settings/history/{version}",
+    summary: "Get one runtime settings version",
+    tag: "admin",
+    pathParams: ["version"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getSpeakerSource: {
     operationId: "getSpeakerSource",
     method: "GET",
@@ -495,6 +570,21 @@ export const operations = {
     method: "GET",
     path: "/v1/admin/tenants/{tenant_id}",
     summary: "Get a tenant",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getTenantSettings: {
+    operationId: "getTenantSettings",
+    method: "GET",
+    path: "/v1/admin/tenants/{tenant_id}/settings",
+    summary: "Get per-tenant settings overrides",
     tag: "admin",
     pathParams: ["tenant_id"],
     queryParams: [],
@@ -760,6 +850,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listSettingsHistory: {
+    operationId: "listSettingsHistory",
+    method: "GET",
+    path: "/v1/admin/settings/history",
+    summary: "List immutable runtime settings versions",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["limit", "before"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listSpeakerSources: {
     operationId: "listSpeakerSources",
     method: "GET",
@@ -835,6 +940,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  previewSettings: {
+    operationId: "previewSettings",
+    method: "POST",
+    path: "/v1/admin/settings/preview",
+    summary: "Preview and validate a runtime settings change",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   promoteAdminModel: {
     operationId: "promoteAdminModel",
     method: "POST",
@@ -880,6 +1000,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  putTenantSettings: {
+    operationId: "putTenantSettings",
+    method: "PUT",
+    path: "/v1/admin/tenants/{tenant_id}/settings",
+    summary: "Replace per-tenant settings overrides",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   recordAdminModelEvaluation: {
     operationId: "recordAdminModelEvaluation",
     method: "POST",
@@ -887,6 +1022,21 @@ export const operations = {
     summary: "Record a model evaluation gate result",
     tag: "admin",
     pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  restoreSettings: {
+    operationId: "restoreSettings",
+    method: "POST",
+    path: "/v1/admin/settings/restore/{version}",
+    summary: "Restore a previous runtime settings version as a new version",
+    tag: "admin",
+    pathParams: ["version"],
     queryParams: [],
     headerParams: [],
     hasRequestBody: true,
@@ -992,6 +1142,21 @@ export const operations = {
     summary: "Rotate a worker credential with an overlap",
     tag: "admin",
     pathParams: ["key_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  saveSettings: {
+    operationId: "saveSettings",
+    method: "POST",
+    path: "/v1/admin/settings",
+    summary: "Validate, save, and apply a new runtime settings version",
+    tag: "admin",
+    pathParams: [],
     queryParams: [],
     headerParams: [],
     hasRequestBody: true,
@@ -1135,7 +1300,7 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
-} as const satisfies Record<PublicOperationId, OperationMetadata>;
+} as const satisfies Record<AdminOperationId, OperationMetadata>;
 
 export type GeneratedFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -1164,6 +1329,8 @@ export interface GeneratedClient {
   deleteQuota(...args: OperationArgs<"deleteQuota">): Promise<OperationResponse<"deleteQuota">>;
   deleteSpeakerSource(...args: OperationArgs<"deleteSpeakerSource">): Promise<OperationResponse<"deleteSpeakerSource">>;
   deleteTenant(...args: OperationArgs<"deleteTenant">): Promise<OperationResponse<"deleteTenant">>;
+  deleteTenantSettings(...args: OperationArgs<"deleteTenantSettings">): Promise<OperationResponse<"deleteTenantSettings">>;
+  exportSettings(...args: OperationArgs<"exportSettings">): Promise<OperationResponse<"exportSettings">>;
   getAdminClusterState(...args: OperationArgs<"getAdminClusterState">): Promise<OperationResponse<"getAdminClusterState">>;
   getAdminCredential(...args: OperationArgs<"getAdminCredential">): Promise<OperationResponse<"getAdminCredential">>;
   getAdminJob(...args: OperationArgs<"getAdminJob">): Promise<OperationResponse<"getAdminJob">>;
@@ -1173,8 +1340,12 @@ export interface GeneratedClient {
   getKey(...args: OperationArgs<"getKey">): Promise<OperationResponse<"getKey">>;
   getOidcIdentity(...args: OperationArgs<"getOidcIdentity">): Promise<OperationResponse<"getOidcIdentity">>;
   getQuota(...args: OperationArgs<"getQuota">): Promise<OperationResponse<"getQuota">>;
+  getSettings(...args: OperationArgs<"getSettings">): Promise<OperationResponse<"getSettings">>;
+  getSettingsStatus(...args: OperationArgs<"getSettingsStatus">): Promise<OperationResponse<"getSettingsStatus">>;
+  getSettingsVersion(...args: OperationArgs<"getSettingsVersion">): Promise<OperationResponse<"getSettingsVersion">>;
   getSpeakerSource(...args: OperationArgs<"getSpeakerSource">): Promise<OperationResponse<"getSpeakerSource">>;
   getTenant(...args: OperationArgs<"getTenant">): Promise<OperationResponse<"getTenant">>;
+  getTenantSettings(...args: OperationArgs<"getTenantSettings">): Promise<OperationResponse<"getTenantSettings">>;
   getWorkerKey(...args: OperationArgs<"getWorkerKey">): Promise<OperationResponse<"getWorkerKey">>;
   listAdminAudit(...args: OperationArgs<"listAdminAudit">): Promise<OperationResponse<"listAdminAudit">>;
   listAdminCredentials(...args: OperationArgs<"listAdminCredentials">): Promise<OperationResponse<"listAdminCredentials">>;
@@ -1192,15 +1363,19 @@ export interface GeneratedClient {
   listKeys(...args: OperationArgs<"listKeys">): Promise<OperationResponse<"listKeys">>;
   listOidcIdentities(...args: OperationArgs<"listOidcIdentities">): Promise<OperationResponse<"listOidcIdentities">>;
   listQuotas(...args: OperationArgs<"listQuotas">): Promise<OperationResponse<"listQuotas">>;
+  listSettingsHistory(...args: OperationArgs<"listSettingsHistory">): Promise<OperationResponse<"listSettingsHistory">>;
   listSpeakerSources(...args: OperationArgs<"listSpeakerSources">): Promise<OperationResponse<"listSpeakerSources">>;
   listTenantKeys(...args: OperationArgs<"listTenantKeys">): Promise<OperationResponse<"listTenantKeys">>;
   listTenants(...args: OperationArgs<"listTenants">): Promise<OperationResponse<"listTenants">>;
   listWorkerKeys(...args: OperationArgs<"listWorkerKeys">): Promise<OperationResponse<"listWorkerKeys">>;
   openapiAdmin(...args: OperationArgs<"openapiAdmin">): Promise<OperationResponse<"openapiAdmin">>;
+  previewSettings(...args: OperationArgs<"previewSettings">): Promise<OperationResponse<"previewSettings">>;
   promoteAdminModel(...args: OperationArgs<"promoteAdminModel">): Promise<OperationResponse<"promoteAdminModel">>;
   putDestination(...args: OperationArgs<"putDestination">): Promise<OperationResponse<"putDestination">>;
   putSpeakerSource(...args: OperationArgs<"putSpeakerSource">): Promise<OperationResponse<"putSpeakerSource">>;
+  putTenantSettings(...args: OperationArgs<"putTenantSettings">): Promise<OperationResponse<"putTenantSettings">>;
   recordAdminModelEvaluation(...args: OperationArgs<"recordAdminModelEvaluation">): Promise<OperationResponse<"recordAdminModelEvaluation">>;
+  restoreSettings(...args: OperationArgs<"restoreSettings">): Promise<OperationResponse<"restoreSettings">>;
   revokeAdminCredential(...args: OperationArgs<"revokeAdminCredential">): Promise<OperationResponse<"revokeAdminCredential">>;
   revokeKey(...args: OperationArgs<"revokeKey">): Promise<OperationResponse<"revokeKey">>;
   revokeWorkerKey(...args: OperationArgs<"revokeWorkerKey">): Promise<OperationResponse<"revokeWorkerKey">>;
@@ -1208,6 +1383,7 @@ export interface GeneratedClient {
   rotateAdminCredential(...args: OperationArgs<"rotateAdminCredential">): Promise<OperationResponse<"rotateAdminCredential">>;
   rotateKey(...args: OperationArgs<"rotateKey">): Promise<OperationResponse<"rotateKey">>;
   rotateWorkerKey(...args: OperationArgs<"rotateWorkerKey">): Promise<OperationResponse<"rotateWorkerKey">>;
+  saveSettings(...args: OperationArgs<"saveSettings">): Promise<OperationResponse<"saveSettings">>;
   setQuota(...args: OperationArgs<"setQuota">): Promise<OperationResponse<"setQuota">>;
   suspendTenant(...args: OperationArgs<"suspendTenant">): Promise<OperationResponse<"suspendTenant">>;
   updateAdminCredential(...args: OperationArgs<"updateAdminCredential">): Promise<OperationResponse<"updateAdminCredential">>;
@@ -1251,7 +1427,7 @@ async function executeOperation<K extends AdminOperationId>(
   operationId: K,
   request?: OperationRequest<K>,
 ): Promise<OperationResponse<K>> {
-  const metadata = operations[operationId];
+  const metadata: OperationMetadata = operations[operationId];
   if (metadata.websocket) {
     throw new Error(`Operation ${operationId} requires a WebSocket connection`);
   }
@@ -1317,6 +1493,8 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     deleteQuota: (...args) => executeOperation(options, "deleteQuota", ...args),
     deleteSpeakerSource: (...args) => executeOperation(options, "deleteSpeakerSource", ...args),
     deleteTenant: (...args) => executeOperation(options, "deleteTenant", ...args),
+    deleteTenantSettings: (...args) => executeOperation(options, "deleteTenantSettings", ...args),
+    exportSettings: (...args) => executeOperation(options, "exportSettings", ...args),
     getAdminClusterState: (...args) => executeOperation(options, "getAdminClusterState", ...args),
     getAdminCredential: (...args) => executeOperation(options, "getAdminCredential", ...args),
     getAdminJob: (...args) => executeOperation(options, "getAdminJob", ...args),
@@ -1326,8 +1504,12 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getKey: (...args) => executeOperation(options, "getKey", ...args),
     getOidcIdentity: (...args) => executeOperation(options, "getOidcIdentity", ...args),
     getQuota: (...args) => executeOperation(options, "getQuota", ...args),
+    getSettings: (...args) => executeOperation(options, "getSettings", ...args),
+    getSettingsStatus: (...args) => executeOperation(options, "getSettingsStatus", ...args),
+    getSettingsVersion: (...args) => executeOperation(options, "getSettingsVersion", ...args),
     getSpeakerSource: (...args) => executeOperation(options, "getSpeakerSource", ...args),
     getTenant: (...args) => executeOperation(options, "getTenant", ...args),
+    getTenantSettings: (...args) => executeOperation(options, "getTenantSettings", ...args),
     getWorkerKey: (...args) => executeOperation(options, "getWorkerKey", ...args),
     listAdminAudit: (...args) => executeOperation(options, "listAdminAudit", ...args),
     listAdminCredentials: (...args) => executeOperation(options, "listAdminCredentials", ...args),
@@ -1345,15 +1527,19 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listKeys: (...args) => executeOperation(options, "listKeys", ...args),
     listOidcIdentities: (...args) => executeOperation(options, "listOidcIdentities", ...args),
     listQuotas: (...args) => executeOperation(options, "listQuotas", ...args),
+    listSettingsHistory: (...args) => executeOperation(options, "listSettingsHistory", ...args),
     listSpeakerSources: (...args) => executeOperation(options, "listSpeakerSources", ...args),
     listTenantKeys: (...args) => executeOperation(options, "listTenantKeys", ...args),
     listTenants: (...args) => executeOperation(options, "listTenants", ...args),
     listWorkerKeys: (...args) => executeOperation(options, "listWorkerKeys", ...args),
     openapiAdmin: (...args) => executeOperation(options, "openapiAdmin", ...args),
+    previewSettings: (...args) => executeOperation(options, "previewSettings", ...args),
     promoteAdminModel: (...args) => executeOperation(options, "promoteAdminModel", ...args),
     putDestination: (...args) => executeOperation(options, "putDestination", ...args),
     putSpeakerSource: (...args) => executeOperation(options, "putSpeakerSource", ...args),
+    putTenantSettings: (...args) => executeOperation(options, "putTenantSettings", ...args),
     recordAdminModelEvaluation: (...args) => executeOperation(options, "recordAdminModelEvaluation", ...args),
+    restoreSettings: (...args) => executeOperation(options, "restoreSettings", ...args),
     revokeAdminCredential: (...args) => executeOperation(options, "revokeAdminCredential", ...args),
     revokeKey: (...args) => executeOperation(options, "revokeKey", ...args),
     revokeWorkerKey: (...args) => executeOperation(options, "revokeWorkerKey", ...args),
@@ -1361,6 +1547,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     rotateAdminCredential: (...args) => executeOperation(options, "rotateAdminCredential", ...args),
     rotateKey: (...args) => executeOperation(options, "rotateKey", ...args),
     rotateWorkerKey: (...args) => executeOperation(options, "rotateWorkerKey", ...args),
+    saveSettings: (...args) => executeOperation(options, "saveSettings", ...args),
     setQuota: (...args) => executeOperation(options, "setQuota", ...args),
     suspendTenant: (...args) => executeOperation(options, "suspendTenant", ...args),
     updateAdminCredential: (...args) => executeOperation(options, "updateAdminCredential", ...args),

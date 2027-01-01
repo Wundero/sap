@@ -1511,7 +1511,12 @@ mod tests {
                 .execute(store.pool())
                 .await
                 .unwrap();
-            sqlx::query("DELETE FROM usage_events WHERE tenant_id = $1")
+            sqlx::query("DELETE FROM usage_records WHERE tenant_id = $1")
+                .bind(tenant.0)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM usage_rollups WHERE tenant_id = $1")
                 .bind(tenant.0)
                 .execute(store.pool())
                 .await
@@ -1586,8 +1591,9 @@ mod tests {
             .unwrap();
             assert_eq!(used, 1, "each tenant charges only its own recording");
             let events: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM usage_events \
-                 WHERE tenant_id = $1 AND dimension = 'processed_audio_seconds_month'",
+                "SELECT count(*) FROM usage_records \
+                 WHERE tenant_id = $1 AND dimension = 'audio_seconds' \
+                   AND operation = 'transcribe' AND billable",
             )
             .bind(tenant.0)
             .fetch_one(store.pool())

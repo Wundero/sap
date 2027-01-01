@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use sap_domain::{Transcript, TranscriptStatus, Utterance};
+use sap_domain::{InventedTextRemovals, Transcript, TranscriptStatus, Utterance};
 use sap_gpu_worker::child::{CancelHandle, Engine, run_child_loop};
 use sap_gpu_worker::protocol::{Clip, LoadedModel, ModelSpec};
 
@@ -187,12 +187,27 @@ impl Engine for FakeEngine {
         self.append(&format!("transcribe {model} {text}"));
         Ok(transcript(&text, clip))
     }
+
+    fn transcribe_batch(
+        &self,
+        model: &str,
+        clips: &[Clip],
+        cancel: &CancelHandle,
+    ) -> Vec<Result<Transcript, String>> {
+        self.append(&format!("batch {model} {}", clips.len()));
+        clips
+            .iter()
+            .map(|clip| self.transcribe(model, clip, cancel))
+            .collect()
+    }
 }
 
 fn transcript(text: &str, clip: &Clip) -> Transcript {
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: clip.policy.language.clone(),
+        languages: Vec::new(),
         utterances: vec![Utterance {
             id: uuid::Uuid::new_v4(),
             start_ms: 0,
@@ -201,14 +216,23 @@ fn transcript(text: &str, clip: &Clip) -> Transcript {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
             flagged_for_review: false,
+            flag_reasons: Vec::new(),
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: clip.policy.language.clone(),
+            language_confidence: None,
+            language_source: None,
         }],
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
+        invented_text_removed: InventedTextRemovals::default(),
     }
 }
 

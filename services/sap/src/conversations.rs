@@ -110,7 +110,7 @@ pub(crate) async fn create_conversation(
         request.rolling_correction.clone(),
     )
     .map_err(ApiError::BadRequest)?;
-    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;

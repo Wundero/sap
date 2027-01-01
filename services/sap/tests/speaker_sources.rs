@@ -118,6 +118,7 @@ async fn named_sources_are_validated_at_request_time_and_credentials_stay_out_of
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });

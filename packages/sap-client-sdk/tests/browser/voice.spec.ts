@@ -180,6 +180,108 @@ test.describe("voice push-to-talk (browser)", () => {
     expect(Number(result.turns[0]?.split(" ")[1])).toBeGreaterThan(0);
   });
 
+  test("runs the React voice hooks for always-on wake, turns, metrics, mode switches, and cleanup", async ({
+    page,
+  }) => {
+    await page.goto("/react.html");
+    await page.waitForFunction(() => (window as any).__voiceHook !== undefined);
+    const result = await page.evaluate(async () => {
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const until = async (predicate: () => boolean, timeoutMs = 5000, label = "") => {
+        const deadline = Date.now() + timeoutMs;
+        while (!predicate()) {
+          if (Date.now() > deadline) throw new Error(`condition timed out: ${label}`);
+          await wait(10);
+        }
+      };
+      let getUserMediaCalls = 0;
+      const track = {
+        kind: "audio",
+        readyState: "live",
+        stopCalls: 0,
+        addEventListener() {},
+        removeEventListener() {},
+        stop() {
+          this.stopCalls += 1;
+          this.readyState = "ended";
+        },
+      };
+      const stream = {
+        getAudioTracks: () => [track],
+        getTracks: () => [track],
+      };
+      Object.defineProperty(navigator.mediaDevices, "getUserMedia", {
+        configurable: true,
+        writable: true,
+        value: async () => {
+          getUserMediaCalls += 1;
+          return stream as unknown as MediaStream;
+        },
+      });
+      const target = window as any;
+      const hook = target.__voiceHook;
+      await hook.start();
+      const states: string[] = [];
+      const offStates = hook.session.on("state-change", (event: any) =>
+        states.push(event.state),
+      );
+      hook.setMode("conversation");
+      hook.setMode("always-on");
+      target.__emitVoice(0.2, 100);
+      target.__emitVoice(0.2, 100);
+      target.__emitVoice(0, 100);
+      target.__emitVoice(0, 100);
+      await until(() => target.__voiceHook.wake.awake === true, 5000, "awake");
+      target.__emitVoice(0.2, 100);
+      target.__emitVoice(0.2, 100);
+      target.__emitVoice(0, 100);
+      target.__emitVoice(0, 100);
+      await until(() => target.__voiceHook.turns.length === 1, 5000, "turn");
+      const turnText = target.__voiceHook.turns[0]?.text;
+      const transcriptText = target.__voiceHook.transcript?.text;
+      const metricsAfterTurn = target.__voiceHook.session.getMetrics();
+      const listenerCountAfterTurn = metricsAfterTurn.listenerCount;
+      await until(() => target.__voiceHook.wake.waiting === true, 5000, "quiet timeout");
+      const wakeWaiting = target.__voiceHook.wake.waiting;
+      const session = hook.session;
+      const metricsAfterQuiet = session.getMetrics();
+      offStates();
+      target.__unmountVoice();
+      await wait(50);
+      const metricsAfterUnmount = session.getMetrics();
+      return {
+        getUserMediaCalls,
+        turnText,
+        transcriptText,
+        states,
+        wakeWaiting,
+        listenerCountAfterTurn,
+        wakeAttempts: metricsAfterTurn.wakeAttempts,
+        wakeDetections: metricsAfterTurn.wakeDetections,
+        turnCount: metricsAfterTurn.turnCount,
+        pendingTimers: metricsAfterQuiet.pendingTimers,
+        trackStopCalls: track.stopCalls,
+        transcriberCloses: Number(target.__voiceTranscriberCloses ?? 0),
+        listenerCountAfterUnmount: metricsAfterUnmount.listenerCount,
+        microphoneActiveAfterUnmount: metricsAfterUnmount.microphoneActive,
+      };
+    });
+    expect(result.getUserMediaCalls).toBe(1);
+    expect(result.turnText).toBe("hook voice turn");
+    expect(result.transcriptText).toBe("hook voice turn");
+    expect(result.wakeWaiting).toBe(true);
+    expect(result.wakeAttempts).toBeGreaterThanOrEqual(1);
+    expect(result.wakeDetections).toBe(1);
+    expect(result.turnCount).toBe(1);
+    expect(result.pendingTimers).toBe(0);
+    expect(result.listenerCountAfterTurn).toBeGreaterThan(0);
+    expect(result.trackStopCalls).toBeGreaterThanOrEqual(1);
+    expect(result.transcriberCloses).toBe(1);
+    expect(result.listenerCountAfterUnmount).toBe(0);
+    expect(result.microphoneActiveAfterUnmount).toBe(false);
+    expect(result.states).toContain("listening");
+  });
+
   test("runs conversation turns, real Web Audio playback, and barge-in interruption", async ({
     page,
   }) => {

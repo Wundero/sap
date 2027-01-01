@@ -6,6 +6,7 @@ import {
   AudioLines,
   GitCompareArrows,
   ListChecks,
+  Mic,
   Settings2,
   UserRound,
 } from "lucide-react";
@@ -13,6 +14,7 @@ import { cn } from "@/lib/utils";
 
 const links = [
   { href: "/", label: "Workbench", icon: AudioLines },
+  { href: "/voice", label: "Voice", icon: Mic },
   { href: "/runs", label: "Runs", icon: ListChecks },
   { href: "/speakers", label: "Speakers", icon: UserRound },
   { href: "/compare", label: "Compare", icon: GitCompareArrows },

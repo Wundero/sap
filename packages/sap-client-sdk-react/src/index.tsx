@@ -237,6 +237,29 @@ export interface UseLocalTranscriberResult {
  * progress/errors, keeps the latest transcriber, and closes it on unmount.
  * Makes no sap server requests; only model downloads.
  */
+export {
+  useVoiceEvents,
+  useVoiceSession,
+  useVoiceSessionState,
+  useVoiceTranscript,
+  useVoiceTurns,
+  useVoiceInterruptions,
+  useVoiceBackchannels,
+  useVoiceWake,
+  useVoiceMetrics,
+} from "./voice";
+export type {
+  UseVoiceSessionResult,
+  UseVoiceSessionSettings,
+  UseVoiceTranscriptResult,
+  UseVoiceTurnsResult,
+  UseVoiceInterruptionsResult,
+  UseVoiceBackchannelsResult,
+  UseVoiceWakeResult,
+  UseVoiceMetricsResult,
+  VoiceSessionHandlers,
+} from "./voice";
+
 export function useLocalTranscriber(
   options: UseLocalTranscriberOptions = {},
 ): UseLocalTranscriberResult {

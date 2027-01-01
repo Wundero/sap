@@ -3,6 +3,7 @@
 import { PcmAudioCapture } from "./pcm-capture";
 import {
   DEFAULT_VOICE_CONVERSATION_CONFIG,
+  DEFAULT_WAKE_QUIET_MS,
   VoiceCore,
   type VoiceConversationConfig,
 } from "./voice-core";
@@ -10,6 +11,7 @@ import {
   VoiceSessionError,
   type PushToTalkActivation,
   type VoiceMediaDevices,
+  type VoiceMetrics,
   type VoiceMode,
   type VoicePcmCapture,
   type VoicePcmFrame,
@@ -20,6 +22,7 @@ import {
   type VoiceSpeakOptions,
   type VoiceSpeechResult,
   type VoiceVisibility,
+  type VoiceWakeOutcome,
 } from "./voice-types";
 
 type Listener<K extends keyof VoiceSessionEventMap> = (
@@ -148,7 +151,7 @@ class VoiceSessionImpl {
   >();
   private readonly scheduler: VoiceScheduler;
   private readonly visibility: VoiceVisibility;
-  private readonly visibilityUnsubscribe: () => void;
+  private visibilityUnsubscribe: (() => void) | null = null;
   private readonly core: VoiceCore;
   private readonly frameMs: number;
   private stream: MediaStream | null = null;
@@ -210,17 +213,42 @@ class VoiceSessionImpl {
       minPressMs: options.minPressMs ?? DEFAULT_MIN_PRESS_MS,
       scheduler: this.scheduler,
       conversation,
+      wake: {
+        phrase: options.wakePhrase ?? null,
+        detector: options.wakeDetector ?? null,
+        quietMs: options.wakeQuietMs ?? DEFAULT_WAKE_QUIET_MS,
+      },
       ...(options.speaker === undefined ? {} : { speaker: options.speaker }),
       ...(options.player === undefined ? {} : { player: options.player }),
       emit: (event, payload) => this.emitEvent(event, payload),
     });
+  }
+
+  public getState(): VoiceSessionState {
+    const state = this.core.getState();
+    return { ...state, listening: this.microphoneListening() };
+  }
+
+  public isClosed(): boolean {
+    return this.closed;
+  }
+
+  private ensureVisibilitySubscribed(): void {
+    if (this.visibilityUnsubscribe !== null) return;
     this.visibilityUnsubscribe = this.visibility.subscribe((hidden) => {
       this.onVisibilityChange(hidden);
     });
   }
 
-  public getState(): VoiceSessionState {
-    return this.core.getState();
+  private microphoneListening(): boolean {
+    return (
+      !this.closed &&
+      !this.muted &&
+      !this.suspended &&
+      this.desiredActive &&
+      this.track?.readyState === "live" &&
+      this.capture !== null
+    );
   }
 
   public get state(): VoiceSessionState["state"] {
@@ -233,6 +261,29 @@ class VoiceSessionImpl {
 
   public get activation(): PushToTalkActivation {
     return this.options.activation ?? "hold";
+  }
+
+  public get listening(): boolean {
+    return this.microphoneListening();
+  }
+
+  public getMetrics(): VoiceMetrics {
+    let listenerCount = 0;
+    for (const set of this.listeners.values()) listenerCount += set.size;
+    const metrics = this.core.getMetrics();
+    return {
+      ...metrics,
+      listenerCount,
+      mediaDeviceListenerCount:
+        this.attachedDevices?.removeEventListener !== undefined ? 1 : 0,
+      microphoneActive: this.microphoneListening(),
+      activeTrackCount:
+        !this.closed && this.track?.readyState === "live" ? 1 : 0,
+    };
+  }
+
+  public recordWakeOutcome(outcome: VoiceWakeOutcome): void {
+    this.core.recordWakeOutcome(outcome);
   }
 
   public on<K extends keyof VoiceSessionEventMap>(
@@ -269,6 +320,7 @@ class VoiceSessionImpl {
     if (this.pendingReacquire !== null) {
       return this.pendingReacquire.catch(() => undefined).then(() => this.start());
     }
+    this.ensureVisibilitySubscribed();
     if (this.desiredActive && this.track?.readyState === "live" && this.capture !== null) {
       const current = this.core.currentState;
       if (
@@ -358,6 +410,7 @@ class VoiceSessionImpl {
 
   public async recover(): Promise<void> {
     if (this.closed) throw closedError();
+    this.ensureVisibilitySubscribed();
     if (this.muted) {
       await this.unmute();
       return;
@@ -427,7 +480,8 @@ class VoiceSessionImpl {
     this.desiredActive = false;
     this.muted = false;
     this.suspended = false;
-    this.visibilityUnsubscribe();
+    this.visibilityUnsubscribe?.();
+    this.visibilityUnsubscribe = null;
     if (this.attachedDevices?.removeEventListener !== undefined) {
       this.attachedDevices.removeEventListener("devicechange", this.onDeviceChange);
     }
@@ -441,6 +495,7 @@ class VoiceSessionImpl {
       await callCapture(capture, "stop");
     }
     await coreClosing;
+    this.listeners.clear();
     try {
       await this.options.transcriber.close?.();
     } catch {
@@ -485,6 +540,7 @@ class VoiceSessionImpl {
   private async unmuteFresh(epoch: number): Promise<void> {
     this.muted = false;
     try {
+      this.ensureVisibilitySubscribed();
       if (!this.desiredActive) {
         this.core.setIdle();
         return;

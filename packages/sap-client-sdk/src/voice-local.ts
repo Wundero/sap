@@ -29,9 +29,11 @@ export function createLocalVoiceTranscriber(
   return {
     supportsStreaming: true,
     supportsEndOfTurn: true,
+    local: true,
     async transcribe(audio, options = {}): Promise<VoiceTranscriptionResult> {
       const result = await transcriber.transcribe(audio, {
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(options.terms === undefined ? {} : { terms: [...options.terms] }),
         ...(options.onUpdate === undefined
           ? {}
           : { onUpdate: (update) => options.onUpdate?.(mapUpdate(update)) }),
@@ -52,6 +54,7 @@ export function createLocalVoiceTranscriber(
           frames as AsyncIterable<LocalPcmFrame>,
           {
             ...(options.signal === undefined ? {} : { signal: options.signal }),
+            ...(options.terms === undefined ? {} : { terms: [...options.terms] }),
             ...(options.onUpdate === undefined
               ? {}
               : { onUpdate: (value) => options.onUpdate?.(mapUpdate(value)) }),

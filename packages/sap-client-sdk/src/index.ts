@@ -55,6 +55,7 @@ export type {
   VoiceInterruptedEvent,
   VoiceInterruptedReason,
   VoiceMediaDevices,
+  VoiceMetrics,
   VoiceMode,
   VoicePcmCapture,
   VoicePcmFrame,
@@ -74,6 +75,10 @@ export type {
   VoiceTranscriptionResult,
   VoiceTurnEvent,
   VoiceVisibility,
+  VoiceWakeEvent,
+  VoiceWakeEventReason,
+  VoiceWakeOutcome,
+  VoiceWakeStatus,
 } from "./voice-types";
 export { applyCorrection, isTranscript, isCorrectionEvent } from "./transcript";
 export type {

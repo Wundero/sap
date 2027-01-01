@@ -8,7 +8,7 @@ import type {
 
 export type VoiceMode = "push-to-talk" | "conversation" | "always-on";
 
-/** Shared voice-session states. Always-on/wake phrase remains a later unit. */
+/** Shared voice-session states. */
 export type VoiceState =
   | "idle"
   | "listening"
@@ -67,6 +67,8 @@ export interface VoiceTranscribeOptions {
   signal?: AbortSignal;
   /** Optional live partial updates (used by full-pass adapters that emit them). */
   onUpdate?: (update: VoiceTranscriptUpdate) => void;
+  /** Context terms (for example an always-on wake phrase) for models that support biasing. */
+  terms?: readonly string[];
 }
 
 /**
@@ -77,6 +79,12 @@ export interface VoiceTranscriber {
   readonly supportsStreaming?: boolean;
   /** True when streaming updates can include end-of-turn probability scores. */
   readonly supportsEndOfTurn?: boolean;
+  /**
+   * True when audio and text stay on-device (no network, upload, or storage).
+   * Required for wake-gated always-on detection; adapters must set this
+   * explicitly so a server transcriber can never receive pre-wake audio.
+   */
+  readonly local?: boolean;
   transcribe(
     audio: VoiceTranscriberAudio,
     options?: VoiceTranscribeOptions,
@@ -97,6 +105,7 @@ export type VoiceErrorCode =
   | "page-suspended"
   | "transcription-failed"
   | "speech-failed"
+  | "wake-detector-required"
   | "closed";
 
 export class VoiceSessionError extends Error {
@@ -111,10 +120,22 @@ export class VoiceSessionError extends Error {
   }
 }
 
+export interface VoiceWakeStatus {
+  /** True while an always-on session with a wake phrase is waiting for the phrase. */
+  waiting: boolean;
+  /** True while an always-on session is transcribing turns (always-on has no phrase, or the wake phrase triggered). */
+  awake: boolean;
+  /** Configured wake phrase in always-on mode, or null. */
+  phrase: string | null;
+}
+
 export interface VoiceSessionState {
   state: VoiceState;
   mode: VoiceMode;
   muted: boolean;
+  /** True while microphone capture is live (including while listening for a wake phrase). */
+  listening: boolean;
+  wake: VoiceWakeStatus;
   transcript: string;
   error: VoiceSessionError | null;
   /** Text of the latest reply that was actually heard (completed sentences). */
@@ -148,6 +169,7 @@ export type VoiceInterruptedReason =
   | "cancelled"
   | "mode-change"
   | "muted"
+  | "wake-timeout"
   | "closed";
 
 export interface VoiceInterruptedEvent {
@@ -162,6 +184,68 @@ export interface VoiceBackchannelEvent {
   text: string;
   /** True when the backchannel happened over an active agent reply. */
   overAgent: boolean;
+}
+
+export type VoiceWakeEventReason =
+  | "start"
+  | "phrase"
+  | "quiet-timeout"
+  | "mode-change"
+  | "muted"
+  | "stopped"
+  | "error"
+  | "closed";
+
+export interface VoiceWakeEvent extends VoiceWakeStatus {
+  reason: VoiceWakeEventReason;
+  /** Detected transcript containing the wake phrase (local detector output), when reason is "phrase". */
+  text?: string;
+}
+
+export type VoiceWakeOutcome = "false-accept" | "miss";
+
+export interface VoiceMetrics {
+  /** Pre-wake speech utterances evaluated by the local wake detector. */
+  wakeAttempts: number;
+  /** Wake phrases matched and accepted automatically. */
+  wakeDetections: number;
+  /** False accepts reported by the app/operator via recordWakeOutcome(). */
+  wakeFalseAccepts: number;
+  /** Missed wake phrases reported by the app/operator via recordWakeOutcome(). */
+  wakeMisses: number;
+  turnCount: number;
+  bargeInCount: number;
+  transcriptEvents: number;
+  /** Full passes + live streams requested from the main transcriber. */
+  transcriberCalls: number;
+  /** Full passes requested from the local wake detector. */
+  wakeDetectorCalls: number;
+  /** Milliseconds from wake utterance end to local detector result. */
+  lastWakeDetectionLatencyMs: number | null;
+  /** Milliseconds from conversation/PTT turn finish to final turn emission. */
+  lastTurnLatencyMs: number | null;
+  /** Milliseconds from barge-in speech frame to playback pause. */
+  lastBargeInPauseLatencyMs: number | null;
+  /** Milliseconds from barge-in speech onset to confirmed interruption. */
+  lastBargeInConfirmLatencyMs: number | null;
+  /** Pending scheduler timers owned by the voice core. */
+  pendingTimers: number;
+  /** Live streams plus full transcriptions currently in flight. */
+  activeTranscriptions: number;
+  /** PCM samples currently held in pre-roll or active turn buffers. */
+  bufferedAudioSamples: number;
+  /** Retained recent agent speech entries used for echo suppression. */
+  recentSpeechEntries: number;
+  /** Subscribed event listeners on the voice session wrapper. */
+  listenerCount: number;
+  /** Device-change listeners currently attached by the wrapper. */
+  mediaDeviceListenerCount: number;
+  /** True while a live microphone track and capture are active. */
+  microphoneActive: boolean;
+  /** Live audio tracks currently held by the wrapper (0 or 1). */
+  activeTrackCount: number;
+  heardText: string;
+  spokenText: string;
 }
 
 export interface VoiceSpeechResult {
@@ -189,6 +273,8 @@ export interface VoiceSessionEventMap {
   interrupted: VoiceInterruptedEvent;
   /** Emitted for short replies such as "mm-hm" that are not sent as turns. */
   backchannel: VoiceBackchannelEvent;
+  /** Emitted when always-on wake gating starts, wakes on a phrase, or sleeps after quiet. */
+  wake: VoiceWakeEvent;
   error: VoiceSessionError;
 }
 
@@ -217,9 +303,22 @@ export interface VoiceVisibility {
 }
 
 export interface VoiceSessionOptions {
-  /** Voice mode. Push-to-talk and conversation are implemented; always-on is reserved. */
+  /** Voice mode. Default "push-to-talk". */
   mode?: VoiceMode;
   transcriber: VoiceTranscriber;
+  /**
+   * Optional always-on wake phrase. Matching happens in transcripts from a
+   * local detector; wake-gated always-on with a non-local transcriber fails
+   * configuration explicitly unless a local wakeDetector is supplied.
+   */
+  wakePhrase?: string;
+  /**
+   * Local-only wake detector/transcriber used before the wake phrase. It must
+   * declare `local: true` (or be omitted when `transcriber.local === true`).
+   */
+  wakeDetector?: VoiceTranscriber;
+  /** Quiet period after wake conversation activity before returning to waiting. Default 15000 ms. */
+  wakeQuietMs?: number;
   /** Push-to-talk activation style. Default "hold". */
   activation?: PushToTalkActivation;
   /** Speech synthesizer used by `voice.speak()` in conversation mode. */

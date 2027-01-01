@@ -198,6 +198,8 @@ export interface LocalTranscriptionInput {
   frames: AsyncIterable<LocalPcmFrame>;
   language?: string;
   signal?: AbortSignal;
+  /** Per-call context terms for models that support context biasing. */
+  terms?: readonly string[];
   /**
    * Finalize buffered audio when the frame iterable ends. Defaults to true for
    * batch callers; streaming callers pass false and call `flush()` on their

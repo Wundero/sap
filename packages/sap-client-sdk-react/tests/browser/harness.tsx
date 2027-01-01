@@ -7,6 +7,7 @@ import {
   useLocalTranscriber,
   useLocalTranscription,
   useRecording,
+  useVoiceSession,
 } from "../../src/index";
 
 function RecordingView({ id }: { id: string }) {
@@ -127,6 +128,77 @@ function HookHost() {
   return show ? <HookProbe /> : <span id="hook-status">gone</span>;
 }
 
+let voiceOnFrame: ((frame: any) => void) | null = null;
+const voiceCapture = {
+  async start() {},
+  async stop() {},
+  async pause() {},
+  async resume() {},
+  emit(samples: Float32Array) {
+    voiceOnFrame?.({
+      samples,
+      sampleRate: 16_000,
+      startMs: 0,
+      endMs: Math.round((samples.length / 16_000) * 1000),
+      streamId: 0,
+      channelIndex: 0,
+    });
+  },
+};
+
+const voiceDetector = {
+  local: true,
+  async transcribe() {
+    return { text: "hey sap" };
+  },
+  async close() {},
+};
+
+const voiceTranscriber = {
+  local: true,
+  async transcribe() {
+    const target = window as unknown as Record<string, unknown>;
+    target.__voiceTurnCalls = Number(target.__voiceTurnCalls ?? 0) + 1;
+    return { text: "hook voice turn" };
+  },
+  async close() {
+    const target = window as unknown as Record<string, unknown>;
+    target.__voiceTranscriberCloses = Number(target.__voiceTranscriberCloses ?? 0) + 1;
+  },
+};
+
+function VoiceProbe() {
+  const voice = useVoiceSession({
+    mode: "always-on",
+    transcriber: voiceTranscriber,
+    wakeDetector: voiceDetector,
+    wakePhrase: "hey sap",
+    wakeQuietMs: 250,
+    preRollMs: 50,
+    speechStartMs: 20,
+    silenceMs: 50,
+    mediaDevices: navigator.mediaDevices,
+    createCapture: (_stream: MediaStream, onFrame: (frame: any) => void) => {
+      voiceOnFrame = onFrame;
+      return voiceCapture as any;
+    },
+  });
+  const target = window as unknown as Record<string, unknown>;
+  target.__voiceHook = voice;
+  target.__emitVoice = (value: number, ms: number) => {
+    voiceCapture.emit(new Float32Array(Math.round(ms * 16)).fill(value));
+  };
+  return <span id="voice-state">{voice.state.state}</span>;
+}
+
+function VoiceHost() {
+  const [show, setShow] = useState(true);
+  useEffect(() => {
+    (window as unknown as Record<string, unknown>).__unmountVoice = () => setShow(false);
+  }, []);
+  return show ? <VoiceProbe /> : <span id="voice-state">gone</span>;
+}
+
 const client = new RecordingsClient(
   new SdkTransport({ baseUrl: window.location.origin }),
 );
@@ -136,5 +208,6 @@ root.render(
     <App client={client} />
     <LocalHost />
     <HookHost />
+    <VoiceHost />
   </SapClientProvider>,
 );

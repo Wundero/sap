@@ -105,6 +105,10 @@ fn register_public_routes(
             put: crate::oauth_registration::update_registered_oauth_client,
             delete: crate::oauth_registration::delete_registered_oauth_client
         ],
+        "/v1/email/verifications/confirm" => [
+            post: crate::email_messages::confirm_email_verification
+        ],
+        "/v1/email/unsubscribe" => [post: crate::email_messages::unsubscribe_email],
     );
     router.route(
         "/v1/email/ses/notifications",
@@ -282,6 +286,21 @@ fn register_non_admin_protected_routes(
         "/v1/recordings/{recording_id}/cost" => [
             get: crate::reporting::get_recording_cost
         ],
+        "/v1/contacts" => [
+            get: crate::email_messages::list_contacts,
+            post: crate::email_messages::create_contact
+        ],
+        "/v1/contacts/{contact_id}" => [
+            delete: crate::email_messages::delete_contact
+        ],
+        "/v1/contacts/{contact_id}/verify" => [
+            post: crate::email_messages::resend_contact_verification
+        ],
+        "/v1/contacts/{contact_id}/preferences" => [
+            get: crate::email_messages::get_contact_preferences,
+            put: crate::email_messages::update_contact_preferences
+        ],
+        "/v1/email/messages" => [post: crate::email_messages::send_panel_message],
     )
 }
 

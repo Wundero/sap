@@ -883,6 +883,8 @@ pub fn tenant_scopes() -> HashSet<String> {
         "clients:manage",
         "usage:read",
         "limits:manage",
+        "contacts:manage",
+        "messages:send",
     ]
     .into_iter()
     .map(str::to_owned)

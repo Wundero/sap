@@ -564,6 +564,7 @@ fn email_config_requires_explicit_backend_and_secret_source() {
         reply_to_address: None,
         rate_limit_per_second: 1,
         retention_seconds: 86_400,
+        messages: Default::default(),
     };
     assert_eq!(config.backend_name(), "smtp");
     config.backend = EmailBackendConfig::Ses(SesConfig {

@@ -313,9 +313,91 @@ async fn run_models_command(args: &[String]) -> Result<String, Box<dyn std::erro
 }
 
 async fn run_email_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    if args.first().map(String::as_str) != Some("test") {
-        return Err("usage: sap email test --to <address> [--tenant <uuid>]".into());
+    match args.first().map(String::as_str) {
+        Some("test") => run_email_test_command(args).await,
+        Some("preview") => run_email_preview_command(&args[1..]),
+        _ => Err(
+            "usage: sap email test --to <address> [--tenant <uuid>] | sap email preview [--type <type>] [--format text|html|json] [--brand-name NAME] [--logo-url URL] [--panel-url URL]"
+                .into(),
+        ),
     }
+}
+
+fn run_email_preview_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use sap_store::EmailMessageKind;
+    let mut kind: Option<EmailMessageKind> = None;
+    let mut format = "text".to_owned();
+    let mut config = sap_server::email::EmailMessagesConfig::default();
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag {
+            "--type" => {
+                kind = Some(
+                    EmailMessageKind::parse(value)
+                        .ok_or_else(|| format!("unknown message type '{value}'"))?,
+                );
+            }
+            "--format" => {
+                if !matches!(value.as_str(), "text" | "html" | "json") {
+                    return Err("--format must be text, html, or json".into());
+                }
+                format = value.clone();
+            }
+            "--brand-name" => config.branding.name = value.clone(),
+            "--logo-url" => config.branding.logo_url = Some(value.clone()),
+            "--primary-color" => config.branding.primary_color = value.clone(),
+            "--background-color" => config.branding.background_color = value.clone(),
+            "--text-color" => config.branding.text_color = value.clone(),
+            "--panel-url" => config.panel_url = Some(value.clone()),
+            "--admin-url" => config.admin_url = Some(value.clone()),
+            "--support-url" => config.support_url = Some(value.clone()),
+            other => return Err(format!("unknown email preview option: {other}").into()),
+        }
+        index += 2;
+    }
+    if let Some(url) = &config.panel_url {
+        config.panel_url = Some(sap_server::email::catalog::normalize_base_url(url)?);
+    }
+    if let Some(url) = &config.admin_url {
+        config.admin_url = Some(sap_server::email::catalog::normalize_base_url(url)?);
+    }
+    if let Some(url) = &config.support_url {
+        config.support_url = Some(sap_server::email::catalog::normalize_base_url(url)?);
+    }
+    let kinds: Vec<EmailMessageKind> =
+        kind.map_or_else(|| EmailMessageKind::ALL.to_vec(), |kind| vec![kind]);
+    if kind.is_none() || format == "json" {
+        let mut rendered = Vec::new();
+        for kind in kinds {
+            let email = sap_server::email::catalog::preview_email(kind, &config)?;
+            rendered.push(serde_json::json!({
+                "message_type": kind.as_str(),
+                "subject": email.subject,
+                "text": email.text_body,
+                "html": email.html_body,
+            }));
+        }
+        if kind.is_none() {
+            println!("{}", serde_json::to_string_pretty(&rendered)?);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&rendered[0])?);
+        }
+        return Ok(());
+    }
+    let kind = kind.expect("checked above");
+    let email = sap_server::email::catalog::preview_email(kind, &config)?;
+    match format.as_str() {
+        "html" => println!("{}", email.html_body),
+        _ => println!("Subject: {}\n\n{}", email.subject, email.text_body),
+    }
+    Ok(())
+}
+
+async fn run_email_test_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut to = None;
     let mut tenant = None;
     let mut index = 1;

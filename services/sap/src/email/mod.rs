@@ -1,6 +1,7 @@
 //! Email delivery backends, durable outbox worker, SES notification verification,
 //! and admin/test entry points.
 
+pub mod catalog;
 mod notification;
 mod ses;
 mod smtp;
@@ -8,6 +9,7 @@ mod sns;
 
 pub(crate) use notification::ses_notifications;
 
+pub use catalog::{EmailBranding, EmailMessagesConfig};
 pub use ses::SesEmailBackend;
 pub use smtp::{SecretSource, SmtpEmailBackend};
 pub use sns::{SnsHttp, SnsMessage, SnsMessageKind, SnsVerifier};
@@ -82,6 +84,8 @@ pub struct EmailConfig {
     pub rate_limit_per_second: u32,
     /// Terminal outbox row retention in seconds; zero disables pruning.
     pub retention_seconds: u64,
+    /// Fixed message catalogue, deployment branding, links, and send limits.
+    pub messages: EmailMessagesConfig,
 }
 
 impl EmailConfig {

@@ -6,6 +6,7 @@ mod auth;
 mod corrections;
 mod costs;
 mod email;
+mod email_messages;
 mod grants;
 mod idempotency;
 mod ledger;
@@ -43,6 +44,11 @@ pub use email::{
     EmailStatsRow, EmailSuppressionRecord, MAX_EMAIL_ATTEMPTS, NewEmailMessage,
     encryption_key_from_environment as email_encryption_key_from_environment,
     normalize_email_address, redact_email_addresses,
+};
+pub use email_messages::{
+    EmailContactPreferences, EmailContactPurpose, EmailContactRecord, EmailMessageKind,
+    EmailVerificationPolicy, EmailVerificationResult, generate_email_token, hash_email_token,
+    valid_email_token,
 };
 pub use grants::{
     ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,

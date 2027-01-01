@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::email::{
-    EmailBackendConfig, EmailConfig, SecretSource, SesConfig, SmtpConfig, SmtpTlsMode,
+    EmailBackendConfig, EmailBranding, EmailConfig, EmailMessagesConfig, SecretSource, SesConfig,
+    SmtpConfig, SmtpTlsMode, catalog::normalize_base_url,
 };
 use sap_audio_store::{AudioDestinationInfo, AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{ModelPolicy, ReplicaCount};
@@ -357,6 +358,22 @@ struct EmailFileConfig {
     reply_to_address: Option<String>,
     rate_limit_per_second: Option<u32>,
     retention_days: Option<u64>,
+    brand_name: Option<String>,
+    brand_logo_url: Option<String>,
+    brand_primary_color: Option<String>,
+    brand_background_color: Option<String>,
+    brand_text_color: Option<String>,
+    panel_url: Option<String>,
+    admin_url: Option<String>,
+    support_url: Option<String>,
+    verification_ttl_seconds: Option<u64>,
+    verification_resend_seconds: Option<u64>,
+    verification_resend_limit: Option<u32>,
+    address_hourly_limit: Option<u32>,
+    tenant_hourly_limit: Option<u32>,
+    #[serde(default)]
+    admin_addresses: Vec<String>,
+    locale: Option<String>,
     #[serde(default)]
     ses: SesFileConfig,
     #[serde(default)]
@@ -1121,7 +1138,22 @@ fn build_email_config(config: EmailFileConfig) -> Result<Option<EmailConfig>, St
             || config.smtp.password_env.is_some()
             || config.smtp.password_file.is_some()
             || config.smtp.password_command.is_some()
-            || config.smtp.ca_file.is_some();
+            || config.smtp.ca_file.is_some()
+            || config.brand_name.is_some()
+            || config.brand_logo_url.is_some()
+            || config.brand_primary_color.is_some()
+            || config.brand_background_color.is_some()
+            || config.brand_text_color.is_some()
+            || config.panel_url.is_some()
+            || config.admin_url.is_some()
+            || config.support_url.is_some()
+            || config.verification_ttl_seconds.is_some()
+            || config.verification_resend_seconds.is_some()
+            || config.verification_resend_limit.is_some()
+            || config.address_hourly_limit.is_some()
+            || config.tenant_hourly_limit.is_some()
+            || !config.admin_addresses.is_empty()
+            || config.locale.is_some();
         if has_settings {
             return Err(
                 "email.backend must be explicitly set to ses or smtp when email settings are present"
@@ -1242,12 +1274,106 @@ fn build_email_config(config: EmailFileConfig) -> Result<Option<EmailConfig>, St
             ));
         }
     };
+    let optional_url = |field: &str, env_key: &str, value: Option<String>| {
+        env_nonempty(env_key)
+            .or(value)
+            .map(|raw| normalize_base_url(&raw).map_err(|error| format!("{field}: {error}")))
+            .transpose()
+    };
+    let branding = EmailBranding {
+        name: env_nonempty("SAP_EMAIL_BRAND_NAME")
+            .or(config.brand_name)
+            .unwrap_or_else(|| "SAP".into())
+            .trim()
+            .to_owned(),
+        logo_url: optional_url(
+            "email.brand_logo_url",
+            "SAP_EMAIL_BRAND_LOGO_URL",
+            config.brand_logo_url,
+        )?,
+        primary_color: env_nonempty("SAP_EMAIL_BRAND_PRIMARY_COLOR")
+            .or(config.brand_primary_color)
+            .unwrap_or_else(|| "#0f766e".into())
+            .trim()
+            .to_owned(),
+        background_color: env_nonempty("SAP_EMAIL_BRAND_BACKGROUND_COLOR")
+            .or(config.brand_background_color)
+            .unwrap_or_else(|| "#f8fafc".into())
+            .trim()
+            .to_owned(),
+        text_color: env_nonempty("SAP_EMAIL_BRAND_TEXT_COLOR")
+            .or(config.brand_text_color)
+            .unwrap_or_else(|| "#111827".into())
+            .trim()
+            .to_owned(),
+    };
+    let panel_url = optional_url("email.panel_url", "SAP_EMAIL_PANEL_URL", config.panel_url)?;
+    let admin_url = optional_url("email.admin_url", "SAP_EMAIL_ADMIN_URL", config.admin_url)?;
+    let support_url = optional_url(
+        "email.support_url",
+        "SAP_EMAIL_SUPPORT_URL",
+        config.support_url,
+    )?;
+    let verification_ttl_seconds = env_parse("SAP_EMAIL_VERIFICATION_TTL_SECONDS")?
+        .or(config.verification_ttl_seconds)
+        .unwrap_or(86_400);
+    let verification_resend_seconds = env_parse("SAP_EMAIL_VERIFICATION_RESEND_SECONDS")?
+        .or(config.verification_resend_seconds)
+        .unwrap_or(300);
+    let verification_resend_limit = env_parse::<u32>("SAP_EMAIL_VERIFICATION_RESEND_LIMIT")?
+        .or(config.verification_resend_limit)
+        .unwrap_or(3);
+    let address_hourly_limit = env_parse::<u32>("SAP_EMAIL_ADDRESS_HOURLY_LIMIT")?
+        .or(config.address_hourly_limit)
+        .unwrap_or(5);
+    let tenant_hourly_limit = env_parse::<u32>("SAP_EMAIL_TENANT_HOURLY_LIMIT")?
+        .or(config.tenant_hourly_limit)
+        .unwrap_or(100);
+    let admin_addresses_raw = env_nonempty("SAP_EMAIL_ADMIN_ADDRESSES").map(|value| {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    });
+    let admin_addresses = admin_addresses_raw.unwrap_or(config.admin_addresses);
+    let mut normalized_admin_addresses = Vec::with_capacity(admin_addresses.len());
+    for address in admin_addresses {
+        let normalized = sap_store::normalize_email_address(&address)
+            .map_err(|error| format!("invalid email.admin_addresses entry: {error}"))?;
+        if !normalized_admin_addresses.contains(&normalized) {
+            normalized_admin_addresses.push(normalized);
+        }
+    }
+    let locale = env_nonempty("SAP_EMAIL_LOCALE")
+        .or(config.locale)
+        .unwrap_or_else(|| "en".into())
+        .trim()
+        .to_owned();
+    let messages = EmailMessagesConfig {
+        branding,
+        panel_url,
+        admin_url,
+        support_url,
+        verification_ttl_seconds,
+        verification_resend_seconds,
+        verification_resend_limit,
+        address_hourly_limit,
+        tenant_hourly_limit,
+        admin_addresses: normalized_admin_addresses,
+        locale,
+    };
+    messages
+        .validate()
+        .map_err(|error| format!("invalid email configuration: {error}"))?;
     Ok(Some(EmailConfig {
         backend,
         from_address,
         reply_to_address,
         rate_limit_per_second,
         retention_seconds,
+        messages,
     }))
 }
 
@@ -3061,5 +3187,58 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn email_message_branding_links_and_limits_parse_and_validate() {
+        let parsed: FileConfig = toml::from_str(
+            r##"
+            [email]
+            backend = "smtp"
+            from_address = "sap@example.com"
+            brand_name = "Example Deployment"
+            brand_logo_url = "https://static.example.test/logo.svg"
+            brand_primary_color = "#112233"
+            brand_background_color = "#f0f1f2"
+            brand_text_color = "#202020"
+            panel_url = "https://panel.example.test/"
+            admin_url = "https://admin.example.test"
+            support_url = "https://support.example.test"
+            verification_ttl_seconds = 3600
+            verification_resend_seconds = 60
+            verification_resend_limit = 2
+            address_hourly_limit = 4
+            tenant_hourly_limit = 40
+            admin_addresses = ["ops@example.test"]
+            locale = "en"
+            [email.smtp]
+            host = "smtp.example.com"
+            "##,
+        )
+        .unwrap();
+        let config = build_email_config(parsed.email).unwrap().unwrap();
+        assert_eq!(config.messages.branding.name, "Example Deployment");
+        assert_eq!(
+            config.messages.panel_url.as_deref(),
+            Some("https://panel.example.test")
+        );
+        assert_eq!(config.messages.verification_ttl_seconds, 3600);
+        assert_eq!(config.messages.verification_resend_limit, 2);
+        assert_eq!(config.messages.address_hourly_limit, 4);
+        assert_eq!(config.messages.tenant_hourly_limit, 40);
+        assert_eq!(config.messages.admin_addresses, ["ops@example.test"]);
+
+        for invalid in [
+            r##"brand_primary_color = "red""##,
+            r#"panel_url = "http://user:secret@panel.example.test""#,
+            r#"verification_resend_limit = 0"#,
+            r#"locale = "fr""#,
+        ] {
+            let raw = format!(
+                "[email]\nbackend = \"smtp\"\nfrom_address = \"sap@example.com\"\n{invalid}\n[email.smtp]\nhost = \"smtp.example.com\"\n"
+            );
+            let parsed: FileConfig = toml::from_str(&raw).unwrap();
+            assert!(build_email_config(parsed.email).is_err(), "{invalid}");
+        }
     }
 }

@@ -1,6 +1,7 @@
 import {
   CreateAppKeySchema,
   CreateConversationSchema,
+  CreateEmailContactRequestSchema,
   CreateJobSchema,
   CreateLiveTicketSchema,
   CreateManagedAppSchema,
@@ -14,13 +15,17 @@ import {
   CreateTurnSchema,
   CreateWebhookEndpointSchema,
   DeleteManagedAppSchema,
+  EmailVerificationConfirmRequestSchema,
+  EmailUnsubscribeRequestSchema,
   FinalizeRecordingSchema,
   NewGrantSchema,
+  PanelEmailMessageRequestSchema,
   RetryRecordingTranscriptionSchema,
   RotateKeySchema,
   RotateOAuthClientSchema,
   TtsRequestSchema,
   UpdateAppLimitSchema,
+  UpdateContactMessagePreferencesSchema,
   UpdateManagedAppSchema,
 } from "./zod";
 import {
@@ -38,7 +43,9 @@ import type {
   BinaryBody,
   ChunkAck,
   Conversation,
+  ContactMessagePreferences,
   CreateConversationInput,
+  CreateEmailContactInput,
   CreateJobInput,
   CreateLiveTicketInput,
   CreateManagedAppInput,
@@ -65,6 +72,11 @@ import type {
   CreatedWebhookEndpoint,
   DeleteManagedAppInput,
   DeletedManagedApp,
+  EmailAccepted,
+  EmailContactInfo,
+  EmailContactList,
+  EmailUnsubscribed,
+  EmailVerificationConfirmed,
   Job,
   JobIds,
   LimitUpdated,
@@ -81,6 +93,7 @@ import type {
   CostReport,
   ModelAuditRecordList,
   ModelManifest,
+  PanelEmailMessageInput,
   Recording,
   RecordingAudioOptions,
   RecordingCost,
@@ -104,6 +117,7 @@ import type {
   TranscriptRevisions,
   TtsStreamInput,
   UpdateAppLimitInput,
+  UpdateContactMessagePreferencesInput,
   UpdateManagedAppInput,
   UploadedAudio,
   UsageQuery,
@@ -168,6 +182,11 @@ const rotateManagedOAuthClientInput = RotateOAuthClientSchema;
 const createRegistrationTokenInput = CreateRegistrationTokenSchema;
 const approveMetadataDocumentInput = ApproveMetadataDocumentSchema;
 const updateAppLimitInput = UpdateAppLimitSchema;
+const createEmailContactInput = CreateEmailContactRequestSchema;
+const updateContactPreferencesInput = UpdateContactMessagePreferencesSchema;
+const panelEmailMessageInput = PanelEmailMessageRequestSchema;
+const confirmEmailVerificationInput = EmailVerificationConfirmRequestSchema;
+const unsubscribeEmailInput = EmailUnsubscribeRequestSchema;
 
 function queryString(
   query: Record<string, string | number | boolean | undefined> = {},
@@ -1145,6 +1164,97 @@ export function createSapClient(options: SapClientOptions) {
     },
   };
 
+  const contacts = {
+    list(request: RequestOptions = {}): Promise<EmailContactList> {
+      return transport.request({ method: "GET", path: "/v1/contacts", options: request });
+    },
+    async create(
+      input: CreateEmailContactInput,
+      request: RequestOptions = {},
+    ): Promise<EmailContactInfo> {
+      const body = createEmailContactInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: "/v1/contacts",
+        body,
+        options: request,
+      });
+    },
+    delete(contactId: string, request: RequestOptions = {}): Promise<{ deleted: boolean }> {
+      return transport.request({
+        method: "DELETE",
+        path: `/v1/contacts/${encodeURIComponent(contactId)}`,
+        options: request,
+      });
+    },
+    resendVerification(contactId: string, request: RequestOptions = {}): Promise<EmailAccepted> {
+      return transport.request({
+        method: "POST",
+        path: `/v1/contacts/${encodeURIComponent(contactId)}/verify`,
+        options: request,
+      });
+    },
+    getPreferences(
+      contactId: string,
+      request: RequestOptions = {},
+    ): Promise<ContactMessagePreferences> {
+      return transport.request({
+        method: "GET",
+        path: `/v1/contacts/${encodeURIComponent(contactId)}/preferences`,
+        options: request,
+      });
+    },
+    async updatePreferences(
+      contactId: string,
+      input: UpdateContactMessagePreferencesInput,
+      request: RequestOptions = {},
+    ): Promise<ContactMessagePreferences> {
+      const body = updateContactPreferencesInput.parse(input);
+      return transport.request({
+        method: "PUT",
+        path: `/v1/contacts/${encodeURIComponent(contactId)}/preferences`,
+        body,
+        options: request,
+      });
+    },
+  };
+
+  const email = {
+    async sendMessage(
+      input: PanelEmailMessageInput,
+      request: RequestOptions = {},
+    ): Promise<EmailAccepted> {
+      const body = panelEmailMessageInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: "/v1/email/messages",
+        body,
+        options: request,
+      });
+    },
+    confirmVerification(
+      token: string,
+      request: RequestOptions = {},
+    ): Promise<EmailVerificationConfirmed> {
+      const body = confirmEmailVerificationInput.parse({ token });
+      return transport.request({
+        method: "POST",
+        path: "/v1/email/verifications/confirm",
+        body,
+        options: request,
+      });
+    },
+    unsubscribe(token: string, request: RequestOptions = {}): Promise<EmailUnsubscribed> {
+      const body = unsubscribeEmailInput.parse({ token });
+      return transport.request({
+        method: "POST",
+        path: "/v1/email/unsubscribe",
+        body,
+        options: request,
+      });
+    },
+  };
+
   async function request<T>(
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
@@ -1190,6 +1300,8 @@ export function createSapClient(options: SapClientOptions) {
     limits,
     managementHistory,
     reporting,
+    contacts,
+    email,
     request,
     requestRaw,
   };

@@ -191,6 +191,97 @@ delivers one message synchronously. Kubernetes deploys remain opt-in: set the
 worker role's IAM/IRSA/Pod Identity permission and add the `[email]` TOML to
 `sapConfig` or provide the `SAP_EMAIL_*` environment variables explicitly.
 
+## Message catalogue, branding, and previews
+
+SAP sends only fixed, translated catalogue messages in plain text and HTML. The English
+catalogue covers `verify_email`, `tenant_invite`, `signup_approved`, `signup_rejected`,
+`team_invite`, `budget_alert`, `spend_limit_reached`, `tenant_suspended`,
+`tenant_deleting`, `credential_created`, `credential_expiring`, `admin_signup_waiting`,
+and `admin_email_failing`. Messages never contain transcripts, recording titles, speaker
+names, user references, or credential values. Template values are limited to deployment
+branding, configured links, expiry text, and the numeric budget threshold.
+
+Branding and links are configured per deployment; links are always built from these
+addresses and never from the incoming request `Host` header:
+
+```toml
+[email]
+brand_name = "Example SAP"
+brand_logo_url = "https://static.example.com/logo.svg" # optional
+brand_primary_color = "#0f766e"
+brand_background_color = "#f8fafc"
+brand_text_color = "#111827"
+panel_url = "https://panel.example.com"               # required for link-bearing messages
+admin_url = "https://admin.example.com"               # falls back to panel_url
+support_url = "https://support.example.com"           # optional footer link
+verification_ttl_seconds = 86400
+verification_resend_seconds = 300
+verification_resend_limit = 3
+address_hourly_limit = 5
+tenant_hourly_limit = 100
+admin_addresses = ["ops@example.com"]
+locale = "en"
+```
+
+Corresponding environment variables are `SAP_EMAIL_BRAND_NAME`,
+`SAP_EMAIL_BRAND_LOGO_URL`, `SAP_EMAIL_BRAND_PRIMARY_COLOR`,
+`SAP_EMAIL_BRAND_BACKGROUND_COLOR`, `SAP_EMAIL_BRAND_TEXT_COLOR`, `SAP_EMAIL_PANEL_URL`,
+`SAP_EMAIL_ADMIN_URL`, `SAP_EMAIL_SUPPORT_URL`, `SAP_EMAIL_VERIFICATION_TTL_SECONDS`,
+`SAP_EMAIL_VERIFICATION_RESEND_SECONDS`, `SAP_EMAIL_VERIFICATION_RESEND_LIMIT`,
+`SAP_EMAIL_ADDRESS_HOURLY_LIMIT`, `SAP_EMAIL_TENANT_HOURLY_LIMIT`,
+`SAP_EMAIL_ADMIN_ADDRESSES` (comma-separated), and `SAP_EMAIL_LOCALE`. Colours must be
+`#RRGGBB`; URLs must be absolute http(s) without credentials, query, or fragment.
+
+Preview messages without a database or mail backend:
+
+```bash
+sap email preview --type verify_email --format text
+sap email preview --type budget_alert --format html
+sap email preview --format json
+```
+
+`--brand-name`, `--logo-url`, `--primary-color`, `--background-color`, `--text-color`,
+`--panel-url`, `--admin-url`, and `--support-url` override defaults for previews.
+
+## Contacts and verification
+
+Each tenant manages verified `billing`, `security`, and `general` contacts through the
+public tenant API using a `tenant_admin` credential with the `contacts:manage` scope.
+SAP still has no user accounts. Routes:
+
+- `GET /v1/contacts` lists contacts; `POST /v1/contacts` adds an unverified contact and
+  queues its verification message; `DELETE /v1/contacts/{contact_id}` removes it.
+- `POST /v1/contacts/{contact_id}/verify` resends verification within the per-address
+  hourly limit and the configured resend interval/hourly cap.
+- `GET` and `PUT /v1/contacts/{contact_id}/preferences` read or change optional
+  `budget_alert`, `credential_created`, and `credential_expiring` preferences.
+
+Verification tokens are generated with 256 bits of randomness, stored only as SHA-256
+hashes with an expiry and consumed timestamp, and are single-use. Confirmation is
+`POST /v1/email/verifications/confirm` with the opaque token from the configured panel
+link. Unverified contacts receive nothing except verification; other messages to their
+address are skipped until verification succeeds.
+
+Optional messages include an unsubscribe link built from the configured panel address.
+`POST /v1/email/unsubscribe` accepts the opaque link token, disables that message type for
+the address, and is idempotent. Optional admin alerts use the same preference store.
+
+## Restricted panel endpoint
+
+Panels send fixed messages through `POST /v1/email/messages` using a tenant credential
+with the `messages:send` scope. App keys, delegated grants, and OAuth client tokens are
+rejected. The request accepts only `message_type`, `recipient`, and an optional opaque
+`token`; any other field (including free text, subjects, or content) is rejected.
+Allowlisted panel message types are `verify_email`, `tenant_invite`, `signup_approved`,
+`signup_rejected`, and `team_invite`.
+
+The endpoint consumes per-tenant and per-address hourly limits and returns the same
+`202 {"accepted": true}` response whether an address is unknown, known, unverified,
+verified, or suppressed, so callers cannot probe addresses. Verification tokens supplied
+by panels are stored only as hashes too. `sap` implements enqueue seams for sign-up,
+budget/spend, suspension/deletion, credential, and admin alerts; budget alert rules,
+sign-up flows, panel UIs, and admin email pages remain in later slices.
+
 ## Retention and privacy
 
 Outbox rows contain encrypted addresses and message content and are pruned

@@ -386,6 +386,40 @@
           }
         ]
       },
+      "ContactMessagePreferences": {
+        "description": "Optional message preferences for one tenant contact.",
+        "properties": {
+          "address": {
+            "description": "Contact address.",
+            "type": "string"
+          },
+          "budget_alert": {
+            "description": "Receive optional budget alerts.",
+            "type": "boolean"
+          },
+          "contact_id": {
+            "description": "Contact identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "credential_created": {
+            "description": "Receive optional credential-created notices.",
+            "type": "boolean"
+          },
+          "credential_expiring": {
+            "description": "Receive optional credential-expiring notices.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "contact_id",
+          "address",
+          "budget_alert",
+          "credential_created",
+          "credential_expiring"
+        ],
+        "type": "object"
+      },
       "Conversation": {
         "properties": {
           "config": {
@@ -764,6 +798,25 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "CreateEmailContactRequest": {
+        "additionalProperties": false,
+        "description": "Request to add an unverified tenant contact.",
+        "properties": {
+          "address": {
+            "description": "Email address to verify.",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "`billing`, `security`, or `general`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "address"
+        ],
         "type": "object"
       },
       "CreateJob": {
@@ -1692,6 +1745,17 @@
         ],
         "type": "object"
       },
+      "DeletedResource": {
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
       "DraftAnnotation": {
         "description": "An untrusted provisional transcript range supplied by a client.",
         "properties": {
@@ -1749,6 +1813,169 @@
           "start_ms",
           "end_ms",
           "text"
+        ],
+        "type": "object"
+      },
+      "EmailAccepted": {
+        "description": "Accepted verification resend or panel message.",
+        "properties": {
+          "accepted": {
+            "description": "Always true for an accepted request.",
+            "type": "boolean"
+          },
+          "expires_in_seconds": {
+            "description": "Verification link lifetime in seconds, for verification resends.",
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "accepted",
+          "expires_in_seconds"
+        ],
+        "type": "object"
+      },
+      "EmailContactInfo": {
+        "description": "A tenant email contact visible to its tenant.",
+        "properties": {
+          "address": {
+            "description": "Normalized address.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Contact identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "`billing`, `security`, or `general`.",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last update timestamp.",
+            "type": "string"
+          },
+          "verified": {
+            "description": "Whether the address has been verified.",
+            "type": "boolean"
+          },
+          "verified_at": {
+            "description": "Verification timestamp, when verified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "purpose",
+          "address",
+          "verified",
+          "verified_at",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "EmailContactList": {
+        "description": "List of tenant email contacts.",
+        "properties": {
+          "items": {
+            "description": "Contacts in creation order.",
+            "items": {
+              "$ref": "#/components/schemas/EmailContactInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "EmailUnsubscribeRequest": {
+        "additionalProperties": false,
+        "description": "Request to apply an unsubscribe token.",
+        "properties": {
+          "token": {
+            "description": "Opaque token from an unsubscribe link.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
+      "EmailUnsubscribed": {
+        "description": "Result of applying an unsubscribe token.",
+        "properties": {
+          "unsubscribed": {
+            "description": "Always true for a well-formed request.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "unsubscribed"
+        ],
+        "type": "object"
+      },
+      "EmailVerificationConfirmRequest": {
+        "additionalProperties": false,
+        "description": "Request to consume an email verification token.",
+        "properties": {
+          "token": {
+            "description": "Opaque token from a verification link.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
+      "EmailVerificationConfirmed": {
+        "description": "Confirmation that a verification token was consumed.",
+        "properties": {
+          "contact_id": {
+            "description": "Verified contact, when the token targeted a contact.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "purpose": {
+            "description": "`contact` or `signup`.",
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Owning tenant, when the token was tenant-scoped.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verified": {
+            "description": "Always true after a successful confirmation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "verified",
+          "purpose",
+          "tenant_id",
+          "contact_id"
         ],
         "type": "object"
       },
@@ -3354,6 +3581,32 @@
       },
       "OpenApiDocument": {
         "additionalProperties": true,
+        "type": "object"
+      },
+      "PanelEmailMessageRequest": {
+        "additionalProperties": false,
+        "description": "Restricted panel message request. No free-text fields are accepted.",
+        "properties": {
+          "message_type": {
+            "description": "Allowlisted message type.",
+            "type": "string"
+          },
+          "recipient": {
+            "description": "Recipient address.",
+            "type": "string"
+          },
+          "token": {
+            "description": "Optional opaque panel token appended to the configured link.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "message_type",
+          "recipient"
+        ],
         "type": "object"
       },
       "Policy": {
@@ -5552,6 +5805,34 @@
           "dimension",
           "limit_value"
         ],
+        "type": "object"
+      },
+      "UpdateContactMessagePreferences": {
+        "additionalProperties": false,
+        "description": "Request to change optional preferences for one tenant contact.",
+        "properties": {
+          "budget_alert": {
+            "description": "Receive optional budget alerts.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "credential_created": {
+            "description": "Receive optional credential-created notices.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "credential_expiring": {
+            "description": "Receive optional credential-expiring notices.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "UpdateManagedApp": {
@@ -8162,6 +8443,316 @@
         ]
       }
     },
+    "/v1/contacts": {
+      "get": {
+        "operationId": "listEmailContacts",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailContactList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List tenant email contacts",
+        "tags": [
+          "email"
+        ]
+      },
+      "post": {
+        "operationId": "createEmailContact",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEmailContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailContactInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Add a tenant email contact",
+        "tags": [
+          "email"
+        ]
+      }
+    },
+    "/v1/contacts/{contact_id}": {
+      "delete": {
+        "operationId": "deleteEmailContact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedResource"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Delete a tenant email contact",
+        "tags": [
+          "email"
+        ]
+      }
+    },
+    "/v1/contacts/{contact_id}/preferences": {
+      "get": {
+        "operationId": "getContactPreferences",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactMessagePreferences"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Get tenant contact message preferences",
+        "tags": [
+          "email"
+        ]
+      },
+      "put": {
+        "operationId": "updateContactPreferences",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateContactMessagePreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactMessagePreferences"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Update tenant contact message preferences",
+        "tags": [
+          "email"
+        ]
+      }
+    },
+    "/v1/contacts/{contact_id}/verify": {
+      "post": {
+        "operationId": "resendContactVerification",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailAccepted"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Resend a contact verification link",
+        "tags": [
+          "email"
+        ]
+      }
+    },
     "/v1/conversations": {
       "post": {
         "operationId": "createConversation",
@@ -8777,6 +9368,165 @@
         "summary": "Read tenant costs",
         "tags": [
           "reporting"
+        ]
+      }
+    },
+    "/v1/email/messages": {
+      "post": {
+        "operationId": "sendPanelEmailMessage",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelEmailMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailAccepted"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Send an allowlisted panel email message",
+        "tags": [
+          "email"
+        ]
+      }
+    },
+    "/v1/email/unsubscribe": {
+      "post": {
+        "operationId": "unsubscribeEmail",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailUnsubscribeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailUnsubscribed"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Unsubscribe from an optional email message",
+        "tags": [
+          "email"
+        ]
+      }
+    },
+    "/v1/email/verifications/confirm": {
+      "post": {
+        "operationId": "confirmEmailVerification",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailVerificationConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailVerificationConfirmed"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Verify an email address with a single-use token",
+        "tags": [
+          "email"
         ]
       }
     },

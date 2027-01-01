@@ -131,6 +131,11 @@ Speaker `external_id` is caller-owned and unique within an app.
 
 ## Admin credentials, scopes, and audit
 
+Tenant-level credentials use the `tenant_admin` role with `apps:manage`,
+`clients:manage`, `usage:read`, `limits:manage`, `contacts:manage`, and `messages:send`.
+App keys, delegated grants, and OAuth client tokens are rejected on tenant-admin routes.
+See [email.md](email.md) for email contacts and the restricted panel messaging endpoint.
+
 Existing sysadmin credentials with no scopes keep full access. New deployment/panel
 credentials are created with `POST /v1/admin/credentials` and carry at least one scope:
 

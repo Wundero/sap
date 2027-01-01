@@ -503,6 +503,13 @@ pub(crate) async fn suspend_tenant(
         json!({"state": tenant.state}),
     )
     .await?;
+    if let Some(runtime) = state.email.as_ref()
+        && let Err(error) =
+            crate::email_messages::send_tenant_suspended(&state.store, &runtime.config.messages, id)
+                .await
+    {
+        tracing::warn!(%error, "failed to enqueue tenant suspension email");
+    }
     Ok(Json(tenant_info(tenant)))
 }
 
@@ -566,6 +573,14 @@ pub(crate) async fn delete_tenant(
         .get_tenant(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("tenant not found".into()))?;
+    if before.state != TenantState::Deleting
+        && let Some(runtime) = state.email.as_ref()
+        && let Err(error) =
+            crate::email_messages::send_tenant_deleting(&state.store, &runtime.config.messages, id)
+                .await
+    {
+        tracing::warn!(%error, "failed to enqueue tenant deletion email");
+    }
     let mut last_objects = 0;
     let mut tenant = None;
     for _ in 0..3 {
@@ -705,6 +720,16 @@ pub(crate) async fn create_tenant_key(
         after,
     )
     .await?;
+    if let Some(runtime) = state.email.as_ref()
+        && let Err(error) = crate::email_messages::send_credential_created(
+            &state.store,
+            &runtime.config.messages,
+            tenant_id,
+        )
+        .await
+    {
+        tracing::warn!(%error, "failed to enqueue credential-created email");
+    }
     Ok(Json(CreatedKey {
         id: key_id.0,
         key: secret,
@@ -1147,6 +1172,16 @@ pub(crate) async fn create_app_key(
         after,
     )
     .await?;
+    if let Some(runtime) = state.email.as_ref()
+        && let Err(error) = crate::email_messages::send_credential_created(
+            &state.store,
+            &runtime.config.messages,
+            app.tenant_id,
+        )
+        .await
+    {
+        tracing::warn!(%error, "failed to enqueue credential-created email");
+    }
     Ok(Json(CreatedKey {
         id: key_id.0,
         key: secret,

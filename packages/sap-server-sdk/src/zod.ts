@@ -81,6 +81,14 @@ export const CompliancePolicyInputSchema = z.union([z.enum(["local","private","b
   zero_retention: z.boolean().optional()
 }).strict()]);
 
+export const ContactMessagePreferencesSchema = z.object({
+  address: z.string(),
+  budget_alert: z.boolean(),
+  contact_id: z.uuid(),
+  credential_created: z.boolean(),
+  credential_expiring: z.boolean()
+}).loose();
+
 export const ConversationSchema = z.object({
   config: z.record(z.string(), z.unknown()),
   id: z.uuid(),
@@ -212,6 +220,11 @@ export const CreateConversationSchema = z.object({
   wake_backend: z.string().optional(),
   wake_phrase_tolerance: z.number().optional(),
   wake_phrases: z.array(z.string()).optional()
+}).strict();
+
+export const CreateEmailContactRequestSchema = z.object({
+  address: z.string(),
+  purpose: z.string()
 }).strict();
 
 export const CreateJobSchema = z.object({
@@ -627,6 +640,48 @@ export const DeletedManagedAppSchema = z.object({
   impact: AppDeletionImpactSchema
 }).loose();
 
+export const DeletedResourceSchema = z.object({
+  deleted: z.boolean()
+}).loose();
+
+export const EmailAcceptedSchema = z.object({
+  accepted: z.boolean(),
+  expires_in_seconds: z.number().int().min(0).nullable()
+}).loose();
+
+export const EmailContactInfoSchema = z.object({
+  address: z.string(),
+  created_at: z.string(),
+  id: z.uuid(),
+  purpose: z.string(),
+  updated_at: z.string(),
+  verified: z.boolean(),
+  verified_at: z.string().nullable()
+}).loose();
+
+export const EmailContactListSchema = z.object({
+  items: z.array(EmailContactInfoSchema)
+}).loose();
+
+export const EmailUnsubscribeRequestSchema = z.object({
+  token: z.string()
+}).strict();
+
+export const EmailUnsubscribedSchema = z.object({
+  unsubscribed: z.boolean()
+}).loose();
+
+export const EmailVerificationConfirmRequestSchema = z.object({
+  token: z.string()
+}).strict();
+
+export const EmailVerificationConfirmedSchema = z.object({
+  contact_id: z.uuid().nullable(),
+  purpose: z.string(),
+  tenant_id: z.uuid().nullable(),
+  verified: z.boolean()
+}).loose();
+
 export const FinalizeRecordingSchema = z.object({
   checksum_sha256: z.string().regex(new RegExp("^[0-9a-fA-F]{64}$")).optional()
 }).strict();
@@ -855,6 +910,12 @@ export const OAuthTokenResponseSchema = z.object({
 }).loose();
 
 export const OpenApiDocumentSchema = z.record(z.string(), z.unknown());
+
+export const PanelEmailMessageRequestSchema = z.object({
+  message_type: z.string(),
+  recipient: z.string(),
+  token: z.string().nullable().optional()
+}).strict();
 
 export const PolicyInputSchema = z.object({
   align_words: z.boolean().optional(),
@@ -1109,6 +1170,12 @@ export const UpdateAppLimitSchema = z.object({
   expected_limit_value: z.number().int().nullable().optional(),
   limit_value: z.number().int(),
   user_ref: z.string().nullable().optional()
+}).strict();
+
+export const UpdateContactMessagePreferencesSchema = z.object({
+  budget_alert: z.boolean().nullable().optional(),
+  credential_created: z.boolean().nullable().optional(),
+  credential_expiring: z.boolean().nullable().optional()
 }).strict();
 
 export const UpdateManagedAppSchema = z.object({

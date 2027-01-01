@@ -6,7 +6,7 @@ import {
   type DirectAssetResolverOptions,
   type LocalModelAssetResolver,
   type ModelDownloadProgress,
-} from "./local";
+} from "./local-engine";
 import {
   MODEL_CATALOG,
   catalogAssetLicense,

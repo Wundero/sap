@@ -252,8 +252,8 @@ pub const ENGLISH_CATALOG: EmailCatalog = EmailCatalog {
         MessageTemplate {
             kind: EmailMessageKind::BudgetAlert,
             subject: "{{brand_name}} budget alert",
-            text: "A budget alert was triggered for a tenant on {{brand_name}}.\n\nCurrent spend has reached {{threshold_percent}}% of the configured budget.\nView billing settings:\n{{action_url}}\n\nUnsubscribe from these alerts:\n{{unsubscribe_url}}",
-            html: "<h1>Budget alert</h1><p>A budget alert was triggered for a tenant on {{brand_name}}.</p><p>Current spend has reached {{threshold_percent}}% of the configured budget.</p><p><a href=\"{{action_url}}\">View billing settings</a></p><p><a href=\"{{unsubscribe_url}}\">Unsubscribe from these alerts</a></p>",
+            text: "A budget alert was triggered for a tenant on {{brand_name}}.\n\nCurrent spend has reached: {{threshold_summary}}.\nView billing settings:\n{{action_url}}\n\nUnsubscribe from these alerts:\n{{unsubscribe_url}}",
+            html: "<h1>Budget alert</h1><p>A budget alert was triggered for a tenant on {{brand_name}}.</p><p>Current spend has reached: {{threshold_summary}}.</p><p><a href=\"{{action_url}}\">View billing settings</a></p><p><a href=\"{{unsubscribe_url}}\">Unsubscribe from these alerts</a></p>",
         },
         MessageTemplate {
             kind: EmailMessageKind::SpendLimitReached,
@@ -314,6 +314,8 @@ pub struct RenderValues {
     pub unsubscribe_url: Option<String>,
     /// Optional budget threshold percentage.
     pub threshold_percent: Option<u32>,
+    /// Optional coalesced budget alert amounts in tenant price USD.
+    pub threshold_amounts_usd: Option<Vec<String>>,
     /// Human-readable expiry text; defaults from verification TTL.
     pub expires_in: Option<String>,
 }
@@ -538,8 +540,18 @@ pub fn render_email(
         .clone()
         .unwrap_or_else(|| format_duration(config.verification_ttl_seconds));
     context.insert("expires_in", expires);
-    if let Some(percent) = values.threshold_percent {
-        context.insert("threshold_percent", percent.to_string());
+    if let Some(amounts) = &values.threshold_amounts_usd {
+        let summary = amounts
+            .iter()
+            .map(|amount| format!("${amount}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        context.insert("threshold_summary", format!("alert thresholds {summary}"));
+    } else if let Some(percent) = values.threshold_percent {
+        context.insert(
+            "threshold_summary",
+            format!("{percent}% of the configured budget"),
+        );
     }
     if (template_references(template.subject, "unsubscribe_url")
         || template_references(template.text, "unsubscribe_url")
@@ -598,6 +610,7 @@ pub fn preview_email(
             action_url: Some(action),
             unsubscribe_url: unsubscribe,
             threshold_percent: Some(80),
+            threshold_amounts_usd: None,
             expires_in: None,
         },
     )
@@ -681,6 +694,7 @@ mod tests {
             "unsubscribe_url",
             "expires_in",
             "threshold_percent",
+            "threshold_summary",
         ];
         for kind in EmailMessageKind::ALL {
             let template = ENGLISH_CATALOG.template(*kind).unwrap();

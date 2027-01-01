@@ -118,8 +118,10 @@ use crate::auth::{Action, AuthCaller};
         crate::email_messages::unsubscribe_email,
         crate::spend::get_spend_limit,
         crate::spend::set_spend_limit,
-        crate::spend::delete_spend_limit
-
+        crate::spend::delete_spend_limit,
+        crate::budget_alerts::get_budget_alerts,
+        crate::budget_alerts::set_budget_alerts,
+        crate::budget_alerts::list_budget_alert_history
     ),
     components(schemas(
         crate::api::CreateJob,
@@ -198,6 +200,9 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::SessionClosedEventData,
         crate::wire::SpendLimitUpdatedEventData,
         crate::wire::SpendPeriodUpdatedEventData,
+        crate::wire::BudgetAlertAmountEventData,
+        crate::wire::SpendAlertsUpdatedEventData,
+        crate::wire::SpendAlertTriggeredEventData,
         crate::wire::SessionTranscript,
         crate::wire::SessionTranscriptEntry,
         crate::wire::SpeakerRecord,
@@ -284,6 +289,11 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::PendingSpendPeriodInfo,
         crate::wire::SpendLimitInfo,
         crate::wire::SetSpendLimitRequest,
+        crate::wire::BudgetAlertAmountInfo,
+        crate::wire::BudgetAlertsInfo,
+        crate::wire::SetBudgetAlertsRequest,
+        crate::wire::BudgetAlertHistoryItem,
+        crate::wire::BudgetAlertHistory,
         sap_domain::ResetUnit
 
     )),
@@ -375,6 +385,9 @@ pub(crate) struct PublicApi;
         crate::spend::set_admin_spend_period,
         crate::spend::get_admin_spend_defaults,
         crate::spend::update_admin_spend_defaults,
+        crate::budget_alerts::get_admin_budget_alerts,
+        crate::budget_alerts::set_admin_budget_alerts,
+        crate::budget_alerts::list_admin_budget_alert_history,
         crate::admin_settings::get_settings,
         crate::admin_settings::save_settings,
         crate::admin_settings::preview_settings,
@@ -511,6 +524,11 @@ pub(crate) struct PublicApi;
         crate::wire::SetSpendPeriodRequest,
         crate::wire::SpendDefaultsInfo,
         crate::wire::UpdateSpendDefaultsRequest,
+        crate::wire::BudgetAlertAmountInfo,
+        crate::wire::BudgetAlertsInfo,
+        crate::wire::SetBudgetAlertsRequest,
+        crate::wire::BudgetAlertHistoryItem,
+        crate::wire::BudgetAlertHistory,
         sap_domain::ResetUnit,
 
         crate::settings::ValidationOutcome,

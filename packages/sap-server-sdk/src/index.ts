@@ -23,6 +23,7 @@ import {
   RetryRecordingTranscriptionSchema,
   RotateKeySchema,
   RotateOAuthClientSchema,
+  SetBudgetAlertsRequestSchema,
   TtsRequestSchema,
   UpdateAppLimitSchema,
   UpdateContactMessagePreferencesSchema,
@@ -41,6 +42,8 @@ import type {
   ApproveMetadataDocumentInput,
   AppDeletionImpact,
   BinaryBody,
+  BudgetAlertHistory,
+  BudgetAlerts,
   ChunkAck,
   Conversation,
   ContactMessagePreferences,
@@ -112,6 +115,7 @@ import type {
   RotateWebhookSecretResult,
   Session,
   SessionTranscript,
+  SetBudgetAlertsInput,
   SetSpendLimitInput,
   SpendLimit,
   Speaker,
@@ -184,6 +188,7 @@ const rotateManagedOAuthClientInput = RotateOAuthClientSchema;
 const createRegistrationTokenInput = CreateRegistrationTokenSchema;
 const approveMetadataDocumentInput = ApproveMetadataDocumentSchema;
 const updateAppLimitInput = UpdateAppLimitSchema;
+const setBudgetAlertsInput = SetBudgetAlertsRequestSchema;
 const createEmailContactInput = CreateEmailContactRequestSchema;
 const updateContactPreferencesInput = UpdateContactMessagePreferencesSchema;
 const panelEmailMessageInput = PanelEmailMessageRequestSchema;
@@ -1087,6 +1092,32 @@ export function createSapClient(options: SapClientOptions) {
       return transport.request({
         method: "DELETE",
         path: "/v1/spend-limit",
+        options: request,
+      });
+    },
+    getAlerts(request: RequestOptions = {}): Promise<BudgetAlerts> {
+      return transport.request({
+        method: "GET",
+        path: "/v1/budget-alerts",
+        options: request,
+      });
+    },
+    async setAlerts(
+      input: SetBudgetAlertsInput,
+      request: RequestOptions = {},
+    ): Promise<BudgetAlerts> {
+      const body = setBudgetAlertsInput.parse(input);
+      return transport.request({
+        method: "PUT",
+        path: "/v1/budget-alerts",
+        body,
+        options: request,
+      });
+    },
+    alertHistory(request: RequestOptions = {}): Promise<BudgetAlertHistory> {
+      return transport.request({
+        method: "GET",
+        path: "/v1/budget-alerts/history",
         options: request,
       });
     },

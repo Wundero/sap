@@ -765,9 +765,40 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
             "period_unit",
             "period_length",
             "period_start_date",
+            "alert_amounts_usd",
             "updated_at",
         ],
     ),
+    ("BudgetAlertAmountInfo", &["amount_usd", "active"]),
+    (
+        "BudgetAlertsInfo",
+        &[
+            "tenant_id",
+            "admin_limit_usd",
+            "tenant_limit_usd",
+            "effective_limit_usd",
+            "current_spend_usd",
+            "reserved_spend_usd",
+            "period",
+            "alerts",
+            "updated_at",
+        ],
+    ),
+    (
+        "BudgetAlertHistoryItem",
+        &[
+            "id",
+            "batch_id",
+            "tenant_id",
+            "kind",
+            "threshold_usd",
+            "current_spend_usd",
+            "limit_usd",
+            "period_start",
+            "triggered_at",
+        ],
+    ),
+    ("BudgetAlertHistory", &["items"]),
 ];
 
 /// Returns whether an audit detail key is safe to return to admins.
@@ -868,6 +899,13 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "updated_at"
             | "apply_to_existing"
             | "start_new_period_now"
+            | "alerts"
+            | "amount_usd"
+            | "alert_amounts_usd"
+            | "threshold_usd"
+            | "limit_usd"
+            | "triggered_at"
+            | "batch_id"
     ) || (key == "name" && target_type == "tenant")
 }
 

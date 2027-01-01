@@ -479,6 +479,44 @@ export interface SetSpendLimitInput {
   reason?: string | null;
 }
 
+export interface BudgetAlertAmount {
+  amount_usd: string;
+  active: boolean;
+}
+
+export interface BudgetAlerts {
+  tenant_id: string;
+  admin_limit_usd: string | null;
+  tenant_limit_usd: string | null;
+  effective_limit_usd: string | null;
+  current_spend_usd: string;
+  reserved_spend_usd: string;
+  period: SpendPeriodInfo;
+  alerts: BudgetAlertAmount[];
+  updated_at: string;
+}
+
+export interface SetBudgetAlertsInput {
+  alert_amounts_usd: string[];
+  reason?: string | null;
+}
+
+export interface BudgetAlertHistoryItem {
+  id: string;
+  batch_id: string;
+  tenant_id: string;
+  kind: "threshold" | "limit_reached";
+  threshold_usd: string | null;
+  current_spend_usd: string;
+  limit_usd: string | null;
+  period_start: string;
+  triggered_at: string;
+}
+
+export interface BudgetAlertHistory {
+  items: BudgetAlertHistoryItem[];
+}
+
 export const WEBHOOK_EVENT_TYPES = [
   "job.created",
   "job.started",
@@ -488,6 +526,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "transcript.ready",
   "spend.limit.updated",
   "spend.period.updated",
+  "spend.alerts.updated",
+  "spend.alert.triggered",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
@@ -535,6 +575,23 @@ export interface SapKnownEventMap {
     period_start: string;
     next_reset_at: string;
     start_new_period_now: boolean;
+  };
+  "spend.alerts.updated": {
+    tenant_id: string;
+    effective_limit_usd: string | null;
+    current_spend_usd: string;
+    next_reset_at: string;
+    alerts: BudgetAlertAmount[];
+  };
+  "spend.alert.triggered": {
+    tenant_id: string;
+    batch_id: string;
+    period_start: string;
+    next_reset_at: string;
+    current_spend_usd: string;
+    effective_limit_usd: string | null;
+    thresholds_usd: string[];
+    limit_reached: boolean;
   };
 }
 

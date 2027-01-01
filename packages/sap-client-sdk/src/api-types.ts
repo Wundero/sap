@@ -457,6 +457,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/budget-alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get tenant budget alert settings, active state, and current spend */
+        get: operations["getBudgetAlerts"];
+        /** Set tenant budget alert amounts */
+        put: operations["setBudgetAlerts"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/budget-alerts/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List tenant budget alert history */
+        get: operations["listBudgetAlertHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/cluster/metrics": {
         parameters: {
             query?: never;
@@ -1587,6 +1622,43 @@ export interface components {
             name?: string | null;
             /** @description HTTPS URL used as the OAuth `client_id`. */
             url: string;
+        };
+        BudgetAlertAmountEventData: {
+            active: boolean;
+            amount_usd: string;
+        };
+        BudgetAlertAmountInfo: {
+            active: boolean;
+            amount_usd: string;
+        };
+        BudgetAlertHistory: {
+            items: components["schemas"]["BudgetAlertHistoryItem"][];
+        };
+        BudgetAlertHistoryItem: {
+            /** Format: uuid */
+            batch_id: string;
+            current_spend_usd: string;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            limit_usd: string | null;
+            period_start: string;
+            /** Format: uuid */
+            tenant_id: string;
+            threshold_usd: string | null;
+            triggered_at: string;
+        };
+        BudgetAlertsInfo: {
+            admin_limit_usd: string | null;
+            alerts: components["schemas"]["BudgetAlertAmountInfo"][];
+            current_spend_usd: string;
+            effective_limit_usd: string | null;
+            period: components["schemas"]["SpendPeriodInfo"];
+            reserved_spend_usd: string;
+            /** Format: uuid */
+            tenant_id: string;
+            tenant_limit_usd: string | null;
+            updated_at: string;
         };
         CandidateNames: string[];
         /** @description Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings. */
@@ -3238,6 +3310,10 @@ export interface components {
             stream_id: number | null;
             transcript: components["schemas"]["Transcript"];
         };
+        SetBudgetAlertsRequest: {
+            alert_amounts_usd: string[];
+            reason?: string;
+        };
         SetSpendLimitRequest: {
             limit_usd: string | null;
             reason?: string;
@@ -3261,6 +3337,23 @@ export interface components {
         SpeakerSourceSelection: {
             name: string;
             user_ids?: string[];
+        };
+        SpendAlertTriggeredEventData: {
+            batch_id: string;
+            current_spend_usd: string;
+            effective_limit_usd: string | null;
+            limit_reached: boolean;
+            next_reset_at: string;
+            period_start: string;
+            tenant_id: string;
+            thresholds_usd: string[];
+        };
+        SpendAlertsUpdatedEventData: {
+            alerts: components["schemas"]["BudgetAlertAmountEventData"][];
+            current_spend_usd: string;
+            effective_limit_usd: string | null;
+            next_reset_at: string;
+            tenant_id: string;
         };
         SpendLimitInfo: {
             admin_limit_usd: string | null;
@@ -3716,7 +3809,7 @@ export interface components {
             type: string;
         };
         /** @enum {string} */
-        WebhookEventType: "job.created" | "job.started" | "job.succeeded" | "job.failed" | "session.closed" | "transcript.ready" | "spend.limit.updated" | "spend.period.updated";
+        WebhookEventType: "job.created" | "job.started" | "job.succeeded" | "job.failed" | "session.closed" | "transcript.ready" | "spend.limit.updated" | "spend.period.updated" | "spend.alerts.updated" | "spend.alert.triggered";
     };
     responses: never;
     parameters: never;
@@ -5525,6 +5618,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelAuditRecordList"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getBudgetAlerts: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAlertsInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    setBudgetAlerts: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetBudgetAlertsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAlertsInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listBudgetAlertHistory: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAlertHistory"];
                 };
             };
             /** @description Invalid request */

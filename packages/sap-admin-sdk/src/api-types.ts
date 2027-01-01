@@ -80,6 +80,10 @@ export interface components {
     AppList: { apps: Array<components["schemas"]["AppInfo"]>; next_cursor?: string | null; };
     BindOidcIdentity: { app_id: string; issuer: string; role: "member" | "viewer"; scopes?: Array<string>; subject: string; };
     BoundOidcIdentity: { id: string; principal_id: string; };
+    BudgetAlertAmountInfo: { active: boolean; amount_usd: string; };
+    BudgetAlertHistory: { items: Array<components["schemas"]["BudgetAlertHistoryItem"]>; };
+    BudgetAlertHistoryItem: { batch_id: string; current_spend_usd: string; id: string; kind: string; limit_usd: string | null; period_start: string; tenant_id: string; threshold_usd: string | null; triggered_at: string; };
+    BudgetAlertsInfo: { admin_limit_usd: string | null; alerts: Array<components["schemas"]["BudgetAlertAmountInfo"]>; current_spend_usd: string; effective_limit_usd: string | null; period: components["schemas"]["SpendPeriodInfo"]; reserved_spend_usd: string; tenant_id: string; tenant_limit_usd: string | null; updated_at: string; };
     CreateAdminCredential: { expires_at?: string | null; scopes: Array<string>; };
     CreateApp: { name: string; tenant_id: string; };
     CreateAppKey: { expires_at?: string | null; role: components["schemas"]["AdminKeyRole"]; scopes?: Array<string>; };
@@ -115,13 +119,14 @@ export interface components {
     RotatedOAuthClient: { client: components["schemas"]["OAuthClientInfo"]; key?: null | components["schemas"]["OAuthClientKeyInfo"]; secret?: string | null; };
     RotateKey: { overlap_seconds?: number; };
     RotateOAuthClient: { jwk?: null | components["schemas"]["OAuthJwkInput"]; overlap_seconds?: number; };
+    SetBudgetAlertsRequest: { alert_amounts_usd: Array<string>; reason?: string; };
     SetQuota: { app_id?: string | null; dimension: string; limit_value: number; tenant_id: string; user_ref?: string | null; };
     SetSpendLimitRequest: { limit_usd: string | null; reason?: string; };
     SetSpendPeriodRequest: { length: number; reason?: string; start_date?: string; start_new_period_now?: boolean; unit: "day" | "week" | "month"; };
     SettingChange: { after: unknown; before: unknown; key: string; locked: boolean; };
     SpeakerSourceInfo: { name: string; };
     SpeakerSourceList: { next_cursor?: string | null; sources: Array<components["schemas"]["SpeakerSourceInfo"]>; };
-    SpendDefaultsInfo: { admin_limit_usd: string | null; period_length: number; period_start_date: string; period_unit: "day" | "week" | "month"; tenant_limit_usd: string | null; updated_at: string; };
+    SpendDefaultsInfo: { admin_limit_usd: string | null; alert_amounts_usd: Array<string>; period_length: number; period_start_date: string; period_unit: "day" | "week" | "month"; tenant_limit_usd: string | null; updated_at: string; };
     SpendLimitInfo: { admin_limit_usd: string | null; current_spend_usd: string; effective_limit_usd: string | null; pending_period: null | components["schemas"]["PendingSpendPeriodInfo"]; period: components["schemas"]["SpendPeriodInfo"]; reserved_spend_usd: string; tenant_id: string; tenant_limit_usd: string | null; updated_at: string; };
     SpendPeriodInfo: { length: number; next_reset_at: string; period_start: string; start_date: string; unit: "day" | "week" | "month"; };
     TenantApiKeyInfo: { created_at: string; expires_at?: string | null; id: string; last_used_at?: string | null; principal_id: string; revoked_at?: string | null; role: string; scopes: Array<string>; };
@@ -134,7 +139,7 @@ export interface components {
     UpdateKey: { expires_at?: string | null; scopes?: Array<string> | null; };
     UpdateOidcIdentity: { disabled?: boolean | null; role?: "member" | "viewer"; scopes?: Array<string> | null; };
     UpdateQuota: { limit_value: number; };
-    UpdateSpendDefaultsRequest: { admin_limit_usd: string | null; apply_to_existing?: boolean; period_length: number; period_start_date?: string; period_unit: "day" | "week" | "month"; reason?: string; tenant_limit_usd: string | null; };
+    UpdateSpendDefaultsRequest: { admin_limit_usd: string | null; alert_amounts_usd?: Array<string> | null; apply_to_existing?: boolean; period_length: number; period_start_date?: string; period_unit: "day" | "week" | "month"; reason?: string; tenant_limit_usd: string | null; };
     UpdateTenant: { name?: string | null; state?: "pending" | "active" | "suspended" | "deleting"; };
     ValidationOutcome: { changes: Array<components["schemas"]["SettingChange"]>; dangerous: components["schemas"]["DangerousChange"]; errors: Array<string>; valid: boolean; warnings: Array<string>; };
     };
@@ -1111,6 +1116,42 @@ export interface operations {
         requestBody?: never;
         responses: {
         200: { content: { "application/json": components["schemas"]["TenantInfo"] } };
+        };
+    };
+    getAdminBudgetAlerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["BudgetAlertsInfo"] } };
+        };
+    };
+    setAdminBudgetAlerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["SetBudgetAlertsRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["BudgetAlertsInfo"] } };
+        };
+    };
+    listAdminBudgetAlertHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["BudgetAlertHistory"] } };
         };
     };
     listTenantKeys: {

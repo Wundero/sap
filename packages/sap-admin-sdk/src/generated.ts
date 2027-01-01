@@ -400,6 +400,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getAdminBudgetAlerts: {
+    operationId: "getAdminBudgetAlerts",
+    method: "GET",
+    path: "/v1/admin/tenants/{tenant_id}/budget-alerts",
+    summary: "Get a tenant's budget alert settings, active state, and current spend",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getAdminClusterState: {
     operationId: "getAdminClusterState",
     method: "GET",
@@ -723,6 +738,21 @@ export const operations = {
     tag: "admin",
     pathParams: [],
     queryParams: ["tenant_id", "action", "target_type", "target_id", "actor_principal_id", "actor_key_id", "reported_actor", "after", "before", "cursor", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminBudgetAlertHistory: {
+    operationId: "listAdminBudgetAlertHistory",
+    method: "GET",
+    path: "/v1/admin/tenants/{tenant_id}/budget-alerts/history",
+    summary: "List a tenant's budget alert history",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
     headerParams: [],
     hasRequestBody: false,
     requestContentType: null,
@@ -1390,6 +1420,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  setAdminBudgetAlerts: {
+    operationId: "setAdminBudgetAlerts",
+    method: "PUT",
+    path: "/v1/admin/tenants/{tenant_id}/budget-alerts",
+    summary: "Set a tenant's budget alert amounts",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   setAdminSpendLimit: {
     operationId: "setAdminSpendLimit",
     method: "PUT",
@@ -1603,6 +1648,7 @@ export interface GeneratedClient {
   deleteTenant(...args: OperationArgs<"deleteTenant">): Promise<OperationResponse<"deleteTenant">>;
   deleteTenantSettings(...args: OperationArgs<"deleteTenantSettings">): Promise<OperationResponse<"deleteTenantSettings">>;
   exportSettings(...args: OperationArgs<"exportSettings">): Promise<OperationResponse<"exportSettings">>;
+  getAdminBudgetAlerts(...args: OperationArgs<"getAdminBudgetAlerts">): Promise<OperationResponse<"getAdminBudgetAlerts">>;
   getAdminClusterState(...args: OperationArgs<"getAdminClusterState">): Promise<OperationResponse<"getAdminClusterState">>;
   getAdminCredential(...args: OperationArgs<"getAdminCredential">): Promise<OperationResponse<"getAdminCredential">>;
   getAdminEmailStats(...args: OperationArgs<"getAdminEmailStats">): Promise<OperationResponse<"getAdminEmailStats">>;
@@ -1625,6 +1671,7 @@ export interface GeneratedClient {
   getTenantSettings(...args: OperationArgs<"getTenantSettings">): Promise<OperationResponse<"getTenantSettings">>;
   getWorkerKey(...args: OperationArgs<"getWorkerKey">): Promise<OperationResponse<"getWorkerKey">>;
   listAdminAudit(...args: OperationArgs<"listAdminAudit">): Promise<OperationResponse<"listAdminAudit">>;
+  listAdminBudgetAlertHistory(...args: OperationArgs<"listAdminBudgetAlertHistory">): Promise<OperationResponse<"listAdminBudgetAlertHistory">>;
   listAdminCosts(...args: OperationArgs<"listAdminCosts">): Promise<OperationResponse<"listAdminCosts">>;
   listAdminCredentials(...args: OperationArgs<"listAdminCredentials">): Promise<OperationResponse<"listAdminCredentials">>;
   listAdminEmailSuppressions(...args: OperationArgs<"listAdminEmailSuppressions">): Promise<OperationResponse<"listAdminEmailSuppressions">>;
@@ -1669,6 +1716,7 @@ export interface GeneratedClient {
   rotateOAuthClient(...args: OperationArgs<"rotateOAuthClient">): Promise<OperationResponse<"rotateOAuthClient">>;
   rotateWorkerKey(...args: OperationArgs<"rotateWorkerKey">): Promise<OperationResponse<"rotateWorkerKey">>;
   saveSettings(...args: OperationArgs<"saveSettings">): Promise<OperationResponse<"saveSettings">>;
+  setAdminBudgetAlerts(...args: OperationArgs<"setAdminBudgetAlerts">): Promise<OperationResponse<"setAdminBudgetAlerts">>;
   setAdminSpendLimit(...args: OperationArgs<"setAdminSpendLimit">): Promise<OperationResponse<"setAdminSpendLimit">>;
   setAdminSpendPeriod(...args: OperationArgs<"setAdminSpendPeriod">): Promise<OperationResponse<"setAdminSpendPeriod">>;
   setQuota(...args: OperationArgs<"setQuota">): Promise<OperationResponse<"setQuota">>;
@@ -1785,6 +1833,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     deleteTenant: (...args) => executeOperation(options, "deleteTenant", ...args),
     deleteTenantSettings: (...args) => executeOperation(options, "deleteTenantSettings", ...args),
     exportSettings: (...args) => executeOperation(options, "exportSettings", ...args),
+    getAdminBudgetAlerts: (...args) => executeOperation(options, "getAdminBudgetAlerts", ...args),
     getAdminClusterState: (...args) => executeOperation(options, "getAdminClusterState", ...args),
     getAdminCredential: (...args) => executeOperation(options, "getAdminCredential", ...args),
     getAdminEmailStats: (...args) => executeOperation(options, "getAdminEmailStats", ...args),
@@ -1807,6 +1856,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getTenantSettings: (...args) => executeOperation(options, "getTenantSettings", ...args),
     getWorkerKey: (...args) => executeOperation(options, "getWorkerKey", ...args),
     listAdminAudit: (...args) => executeOperation(options, "listAdminAudit", ...args),
+    listAdminBudgetAlertHistory: (...args) => executeOperation(options, "listAdminBudgetAlertHistory", ...args),
     listAdminCosts: (...args) => executeOperation(options, "listAdminCosts", ...args),
     listAdminCredentials: (...args) => executeOperation(options, "listAdminCredentials", ...args),
     listAdminEmailSuppressions: (...args) => executeOperation(options, "listAdminEmailSuppressions", ...args),
@@ -1851,6 +1901,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     rotateOAuthClient: (...args) => executeOperation(options, "rotateOAuthClient", ...args),
     rotateWorkerKey: (...args) => executeOperation(options, "rotateWorkerKey", ...args),
     saveSettings: (...args) => executeOperation(options, "saveSettings", ...args),
+    setAdminBudgetAlerts: (...args) => executeOperation(options, "setAdminBudgetAlerts", ...args),
     setAdminSpendLimit: (...args) => executeOperation(options, "setAdminSpendLimit", ...args),
     setAdminSpendPeriod: (...args) => executeOperation(options, "setAdminSpendPeriod", ...args),
     setQuota: (...args) => executeOperation(options, "setQuota", ...args),

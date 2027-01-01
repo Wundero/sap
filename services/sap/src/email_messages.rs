@@ -235,7 +235,7 @@ fn verification_policy(config: &EmailMessagesConfig) -> EmailVerificationPolicy 
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn build_message_tx(
+async fn build_message_core_tx(
     store: &Store,
     config: &EmailMessagesConfig,
     tx: &mut Transaction<'_, Postgres>,
@@ -244,6 +244,8 @@ async fn build_message_tx(
     recipient: &str,
     token: Option<&str>,
     threshold_percent: Option<u32>,
+    threshold_amounts_usd: Option<&[String]>,
+    idempotency_key: Option<String>,
 ) -> Result<NewEmailMessage, EmailMessageError> {
     let address_hash = store.email_address_hash(recipient)?;
     let action_url = catalog::action_link(config, kind, token)?;
@@ -262,16 +264,19 @@ async fn build_message_tx(
             action_url: Some(action_url),
             unsubscribe_url,
             threshold_percent,
+            threshold_amounts_usd: threshold_amounts_usd.map(<[String]>::to_vec),
             expires_in: None,
         },
     )?;
     Ok(NewEmailMessage {
-        idempotency_key: format!(
-            "email-message:{}:{}:{}",
-            kind.as_str(),
-            tenant_id.map_or_else(|| "deployment".to_owned(), |id| id.0.to_string()),
-            Uuid::now_v7()
-        ),
+        idempotency_key: idempotency_key.unwrap_or_else(|| {
+            format!(
+                "email-message:{}:{}:{}",
+                kind.as_str(),
+                tenant_id.map_or_else(|| "deployment".to_owned(), |id| id.0.to_string()),
+                Uuid::now_v7()
+            )
+        }),
         tenant_id,
         message_type: kind.as_str().to_owned(),
         priority: kind.priority(),
@@ -281,6 +286,32 @@ async fn build_message_tx(
         html_body: Some(rendered.html_body),
         attachment_bytes: 0,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_message_tx(
+    store: &Store,
+    config: &EmailMessagesConfig,
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Option<TenantId>,
+    kind: EmailMessageKind,
+    recipient: &str,
+    token: Option<&str>,
+    threshold_percent: Option<u32>,
+) -> Result<NewEmailMessage, EmailMessageError> {
+    build_message_core_tx(
+        store,
+        config,
+        tx,
+        tenant_id,
+        kind,
+        recipient,
+        token,
+        threshold_percent,
+        None,
+        None,
+    )
+    .await
 }
 
 async fn enqueue_for_recipient(
@@ -529,6 +560,80 @@ pub async fn send_signup_rejected(
         None,
     )
     .await
+}
+
+/// Enqueues coalesced budget alert and limit-reached messages in an existing transaction.
+///
+/// Deterministic outbox idempotency keys make repeated calls for the same evaluation
+/// batch safe; verified billing contacts are filtered by suppression and optional
+/// `budget_alert` preference (the limit-reached notice is mandatory).
+#[allow(clippy::too_many_arguments)]
+pub async fn enqueue_budget_alert_messages_tx(
+    store: &Store,
+    config: &EmailMessagesConfig,
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: TenantId,
+    batch_id: Uuid,
+    threshold_amounts_usd: &[String],
+    limit_reached: bool,
+) -> Result<Vec<Uuid>, EmailMessageError> {
+    let contacts = store
+        .list_verified_email_contacts_for_purpose_tx(tx, tenant_id, EmailContactPurpose::Billing)
+        .await?;
+    let mut queued = Vec::new();
+    for contact in contacts {
+        if store
+            .email_hash_is_suppressed_tx(tx, &contact.address_hash)
+            .await?
+        {
+            continue;
+        }
+        if !threshold_amounts_usd.is_empty()
+            && store
+                .email_preference_enabled_tx(
+                    tx,
+                    Some(tenant_id),
+                    &contact.address_hash,
+                    EmailMessageKind::BudgetAlert,
+                )
+                .await?
+        {
+            let message = build_message_core_tx(
+                store,
+                config,
+                tx,
+                Some(tenant_id),
+                EmailMessageKind::BudgetAlert,
+                &contact.address,
+                None,
+                None,
+                Some(threshold_amounts_usd),
+                Some(format!("budget-alert:{batch_id}:{}", contact.address_hash)),
+            )
+            .await?;
+            queued.push(store.enqueue_email_tx(tx, &message).await?);
+        }
+        if limit_reached {
+            let message = build_message_core_tx(
+                store,
+                config,
+                tx,
+                Some(tenant_id),
+                EmailMessageKind::SpendLimitReached,
+                &contact.address,
+                None,
+                None,
+                None,
+                Some(format!(
+                    "spend-limit-reached:{batch_id}:{}",
+                    contact.address_hash
+                )),
+            )
+            .await?;
+            queued.push(store.enqueue_email_tx(tx, &message).await?);
+        }
+    }
+    Ok(queued)
 }
 
 /// Seam for a budget alert sent by the budget-alert slice.

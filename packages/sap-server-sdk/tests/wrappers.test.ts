@@ -117,6 +117,75 @@ describe("remaining public wrappers", () => {
     ]);
   });
 
+  test("manages budget alert settings, active state, and history", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.endsWith("/v1/budget-alerts/history") && request.method === "GET") {
+        return json(200, {
+          items: [
+            {
+              id: "event-1",
+              batch_id: "batch-1",
+              tenant_id: "tenant-1",
+              kind: "threshold",
+              threshold_usd: "100",
+              current_spend_usd: "150",
+              limit_usd: null,
+              period_start: "2026-12-01T00:00:00Z",
+              triggered_at: "2026-12-31T00:00:00Z",
+            },
+          ],
+        });
+      }
+      return json(200, {
+        tenant_id: "tenant-1",
+        admin_limit_usd: null,
+        tenant_limit_usd: null,
+        effective_limit_usd: null,
+        current_spend_usd: "150",
+        reserved_spend_usd: "0",
+        period: {
+          length: 1,
+          unit: "month",
+          start_date: "2026-12-01",
+          period_start: "2026-12-01T00:00:00Z",
+          next_reset_at: "2027-01-01T00:00:00Z",
+        },
+        alerts:
+          request.method === "PUT"
+            ? [
+                { amount_usd: "1", active: true },
+                { amount_usd: "100", active: true },
+              ]
+            : [{ amount_usd: "1", active: true }],
+        updated_at: "2026-12-31T00:00:00Z",
+      });
+    });
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_test",
+      fetch,
+    });
+    expect((await client.spend.getAlerts()).alerts).toEqual([
+      { amount_usd: "1", active: true },
+    ]);
+    const updated = await client.spend.setAlerts({
+      alert_amounts_usd: ["1", "100"],
+      reason: "growth",
+    });
+    expect(updated.alerts.map((alert) => alert.amount_usd)).toEqual(["1", "100"]);
+    const history = await client.spend.alertHistory();
+    expect(history.items[0]?.kind).toBe("threshold");
+    expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+      "GET /v1/budget-alerts",
+      "PUT /v1/budget-alerts",
+      "GET /v1/budget-alerts/history",
+    ]);
+    expect(JSON.parse(String(requests[1]?.body))).toEqual({
+      alert_amounts_usd: ["1", "100"],
+      reason: "growth",
+    });
+  });
+
   test("lists and downloads model files with range and conditional headers", async () => {
     const { fetch, requests } = capture((request) => {
       if (request.url.endsWith("/v1/models")) {

@@ -90,6 +90,8 @@ pub struct TenantSpendDefaults {
     pub period_length: u32,
     /// Reference start date used to derive new tenants' current period.
     pub period_start_date: NaiveDate,
+    /// Default alert amounts in tenant price USD.
+    pub alert_amounts_usd: Vec<Decimal>,
     /// Last update timestamp.
     pub updated_at: String,
 }
@@ -107,6 +109,8 @@ pub struct SpendDefaultsInput {
     pub period_length: u32,
     /// Reference start date.
     pub period_start_date: NaiveDate,
+    /// Alert amounts; `None` keeps the current deployment alert defaults.
+    pub alert_amounts_usd: Option<Vec<Decimal>>,
     /// Apply the new defaults to all existing tenants.
     pub apply_to_existing: bool,
 }
@@ -170,7 +174,7 @@ fn row_to_record(row: &sqlx::postgres::PgRow) -> Result<TenantSpendRecord, Store
     })
 }
 
-fn decimal_bind(value: Decimal) -> String {
+pub(crate) fn decimal_bind(value: Decimal) -> String {
     value.normalize().to_string()
 }
 
@@ -185,7 +189,7 @@ fn validate_limit(limit: Option<Decimal>, field: &str) -> Result<(), StoreError>
     Ok(())
 }
 
-async fn defaults_in_tx(
+pub(crate) async fn defaults_in_tx(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<TenantSpendDefaults, StoreError> {
     let row = sqlx::query(
@@ -219,6 +223,7 @@ async fn defaults_in_tx(
         period_start_date: NaiveDate::parse_from_str(&start_text, "%Y-%m-%d").map_err(|error| {
             StoreError::InvalidData(format!("invalid default period start date: {error}"))
         })?,
+        alert_amounts_usd: crate::budget_alerts::default_alerts_in_tx(tx).await?,
         updated_at: row.try_get("updated_at")?,
     })
 }
@@ -238,7 +243,7 @@ pub(crate) async fn initialize_tenant_spend_tx(
     .map_err(period_error)?;
     let (period_start, next_reset) =
         period_containing(defaults.period_start_date, schedule, now).map_err(period_error)?;
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO tenant_spend_limits \
          (tenant_id, admin_limit_usd, tenant_limit_usd, period_unit, period_length, \
           period_anchor_day, period_start, next_reset_at) \
@@ -255,10 +260,13 @@ pub(crate) async fn initialize_tenant_spend_tx(
     .bind(format_ts(next_reset))
     .execute(&mut **tx)
     .await?;
+    if inserted.rows_affected() == 1 {
+        crate::budget_alerts::initialize_tenant_alerts_tx(tx, tenant_id).await?;
+    }
     Ok(())
 }
 
-async fn lock_spend_record_tx(
+pub(crate) async fn lock_spend_record_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: TenantId,
     now: DateTime<Utc>,
@@ -362,7 +370,7 @@ async fn refresh_record_tx(
     Ok(changed)
 }
 
-async fn spend_totals_tx(
+pub(crate) async fn spend_totals_tx(
     tx: &mut Transaction<'_, Postgres>,
     record: &TenantSpendRecord,
     now: DateTime<Utc>,
@@ -395,7 +403,7 @@ async fn spend_totals_tx(
     Ok((spend, reserved))
 }
 
-async fn status_from_record_tx(
+pub(crate) async fn status_from_record_tx(
     tx: &mut Transaction<'_, Postgres>,
     record: TenantSpendRecord,
     now: DateTime<Utc>,
@@ -434,6 +442,11 @@ impl Store {
                 "tenant spend default cannot exceed admin spend default".into(),
             ));
         }
+        let normalized_alerts = input
+            .alert_amounts_usd
+            .as_deref()
+            .map(crate::budget_alerts::normalize_alert_amounts)
+            .transpose()?;
         let schedule = ResetSchedule::from_start_date(
             input.period_unit,
             input.period_length,
@@ -455,6 +468,9 @@ impl Store {
         .bind(input.period_start_date.format("%Y-%m-%d").to_string())
         .execute(&mut *tx)
         .await?;
+        if let Some(alerts) = &normalized_alerts {
+            crate::budget_alerts::replace_default_alerts_tx(&mut tx, alerts).await?;
+        }
         if input.apply_to_existing {
             let tenant_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tenants ORDER BY id")
                 .fetch_all(&mut *tx)
@@ -478,6 +494,18 @@ impl Store {
                 .bind(format_ts(record.next_reset_at))
                 .execute(&mut *tx)
                 .await?;
+                if let Some(alerts) = &normalized_alerts {
+                    crate::budget_alerts::replace_tenant_alerts_tx(
+                        &mut tx,
+                        TenantId(tenant),
+                        alerts,
+                    )
+                    .await?;
+                    let refreshed = lock_spend_record_tx(&mut tx, TenantId(tenant), now).await?;
+                    let status = status_from_record_tx(&mut tx, refreshed, now).await?;
+                    crate::budget_alerts::emit_alerts_updated_from_status_tx(&mut tx, &status)
+                        .await?;
+                }
             }
         }
         let defaults = defaults_in_tx(&mut tx).await?;
@@ -729,5 +757,6 @@ async fn emit_limit_event_tx(
         data,
     )
     .await?;
+    crate::budget_alerts::emit_alerts_updated_from_status_tx(tx, status).await?;
     Ok(())
 }

@@ -28,11 +28,11 @@ fn tenant_caller(caller: &Caller) -> Result<TenantId, ApiError> {
     caller.tenant_id.ok_or(ApiError::Forbidden)
 }
 
-fn decimal_text(value: Decimal) -> String {
+pub(crate) fn decimal_text(value: Decimal) -> String {
     value.normalize().to_string()
 }
 
-fn optional_decimal_text(value: Option<Decimal>) -> Option<String> {
+pub(crate) fn optional_decimal_text(value: Option<Decimal>) -> Option<String> {
     value.map(decimal_text)
 }
 
@@ -115,15 +115,20 @@ fn defaults_info(defaults: sap_store::TenantSpendDefaults) -> SpendDefaultsInfo 
         period_unit: defaults.period_unit,
         period_length: defaults.period_length,
         period_start_date: defaults.period_start_date.format("%Y-%m-%d").to_string(),
+        alert_amounts_usd: defaults
+            .alert_amounts_usd
+            .into_iter()
+            .map(decimal_text)
+            .collect(),
         updated_at: defaults.updated_at,
     }
 }
 
-fn info_value(info: &SpendLimitInfo) -> Value {
+pub(crate) fn info_value(info: &SpendLimitInfo) -> Value {
     serde_json::to_value(info).unwrap_or(Value::Null)
 }
 
-async fn audit_spend(
+pub(crate) async fn audit_spend(
     state: &AppState,
     caller: &Caller,
     tenant_id: TenantId,
@@ -506,6 +511,11 @@ pub(crate) async fn update_admin_spend_defaults(
         .unwrap_or(existing.period_start_date);
     let admin_limit = parse_limit(request.admin_limit_usd.as_deref(), "admin_limit_usd")?;
     let tenant_limit = parse_limit(request.tenant_limit_usd.as_deref(), "tenant_limit_usd")?;
+    let alert_amounts = request
+        .alert_amounts_usd
+        .as_ref()
+        .map(|values| crate::budget_alerts::parse_alert_amounts(values))
+        .transpose()?;
     let before = defaults_info(existing);
     let updated = state
         .store
@@ -516,6 +526,7 @@ pub(crate) async fn update_admin_spend_defaults(
                 period_unit: request.period_unit,
                 period_length: request.period_length,
                 period_start_date: start_date,
+                alert_amounts_usd: alert_amounts,
                 apply_to_existing: request.apply_to_existing,
             },
             Utc::now(),

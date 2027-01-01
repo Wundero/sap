@@ -1443,6 +1443,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::costs::run_cost_generation(store, costs, shutdown).await;
         });
     }
+    {
+        let store = store.clone();
+        let email = email_runtime.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            sap_server::budget_alerts::run(store, email, shutdown).await;
+        });
+    }
     if config.usage.detail_retention_seconds > 0 || config.usage.rollup_retention_seconds > 0 {
         let store = store.clone();
         let detail = std::time::Duration::from_secs(config.usage.detail_retention_seconds);

@@ -48,9 +48,11 @@ bound no greater than 60 seconds; the current implementation has no such cache.
 
 ## Client types
 
-All clients are created by a sysadmin through `/v1/admin/oauth-clients` and
-belong to one app (and therefore one tenant). Client `id` is the OAuth
-`client_id` (a UUID string).
+Clients belong to one app (and therefore one tenant). A sysadmin creates them
+through `/v1/admin/oauth-clients`; a `tenant_admin` credential with
+`clients:manage` manages clients for its own apps through
+`/v1/apps/{app_id}/oauth-clients` with `allowed_scopes` bounded by the
+credential's scopes. Client `id` is the OAuth `client_id` (a UUID string).
 
 ### 1. Server with a secret
 
@@ -389,6 +391,11 @@ All routes require the existing sysadmin admin boundary and OAuth tokens receive
 - `POST /v1/admin/oauth-clients/{client_id}/rotate` — rotate a secret or add a
   replacement signing key (`overlap_seconds`, optional `jwk`).
 - `DELETE /v1/admin/oauth-clients/{client_id}` — revoke a client and its tokens.
+
+The same create, list, read, rotate, and revoke operations are available under
+`/v1/apps/{app_id}/oauth-clients` to tenant credentials with `clients:manage`;
+secrets are shown once and tenant requests cannot grant scopes outside the
+calling credential.
 
 Example creation of a workload client:
 

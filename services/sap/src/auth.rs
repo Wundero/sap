@@ -63,6 +63,14 @@ pub enum Action {
     Admin,
     /// Read cluster capacity metrics.
     MetricsRead,
+    /// Manage a tenant's apps and app API keys.
+    AppsManage,
+    /// Manage a tenant's OAuth clients.
+    ClientsManage,
+    /// Read a tenant's limits, usage, and management history.
+    UsageRead,
+    /// Change app and user limits within the tenant bound.
+    LimitsManage,
 }
 
 impl Action {
@@ -80,7 +88,18 @@ impl Action {
             Self::ConversationUse | Self::ConversationRead => Some("conversation:use"),
             Self::WebhooksManage => Some("webhooks:manage"),
             Self::MetricsRead => Some("metrics:read"),
+            Self::AppsManage => Some("apps:manage"),
+            Self::ClientsManage => Some("clients:manage"),
+            Self::UsageRead => Some("usage:read"),
+            Self::LimitsManage => Some("limits:manage"),
         }
+    }
+
+    fn tenant_allowed(self) -> bool {
+        matches!(
+            self,
+            Self::AppsManage | Self::ClientsManage | Self::UsageRead | Self::LimitsManage
+        )
     }
 
     fn viewer_allowed(self) -> bool {
@@ -266,6 +285,23 @@ impl Caller {
         self.check_permission(action).is_ok()
     }
 
+    /// Requires a tenant-admin credential with the action's scope and returns its tenant.
+    pub fn require_tenant_admin(&self, action: Action) -> Result<TenantId, AuthError> {
+        if self.oauth_client
+            || self.role != Role::TenantAdmin
+            || self.grant.is_some()
+            || self.app_id.is_some()
+        {
+            return Err(AuthError::Forbidden);
+        }
+        let tenant_id = self.tenant_id.ok_or(AuthError::Forbidden)?;
+        if !action.tenant_allowed() {
+            return Err(AuthError::Forbidden);
+        }
+        self.check_permission(action)?;
+        Ok(tenant_id)
+    }
+
     /// Checks an operation against a resource, allowing a matching grant.
     pub fn require_resource(
         &self,
@@ -289,6 +325,22 @@ impl Caller {
             return Ok(());
         }
         if action == Action::Admin {
+            return Err(AuthError::Forbidden);
+        }
+        if action.tenant_allowed() {
+            if self.role != Role::TenantAdmin
+                || self.grant.is_some()
+                || self.tenant_id.is_none()
+                || self.app_id.is_some()
+            {
+                return Err(AuthError::Forbidden);
+            }
+            return match action.scope() {
+                Some(scope) if self.scopes.contains(scope) => Ok(()),
+                _ => Err(AuthError::Forbidden),
+            };
+        }
+        if self.role == Role::TenantAdmin {
             return Err(AuthError::Forbidden);
         }
         if self.tenant_id.is_none() || self.app_id.is_none() {
@@ -892,6 +944,77 @@ mod tests {
                 .any(|window| window == first.as_bytes())
         );
         assert_eq!(hash, hash_credential(&first));
+    }
+
+    #[test]
+    fn tenant_routes_require_tenant_admin_role_and_tenant_scope() {
+        let tenant_id = TenantId::new();
+        let tenant_admin = Caller {
+            principal_id: PrincipalId::new(),
+            tenant_id: Some(tenant_id),
+            app_id: None,
+            role: Role::TenantAdmin,
+            scopes: [
+                "apps:manage",
+                "clients:manage",
+                "usage:read",
+                "limits:manage",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            grant: None,
+            credential_id: None,
+            reported_actor: None,
+            user_reference: None,
+            oauth_client: false,
+        };
+        assert_eq!(
+            tenant_admin
+                .require_tenant_admin(Action::AppsManage)
+                .unwrap(),
+            tenant_id
+        );
+        assert!(tenant_admin.require(Action::AudioWrite).is_err());
+        assert!(tenant_admin.require(Action::Admin).is_err());
+
+        let narrow_admin = Caller {
+            scopes: ["apps:manage".into()].into_iter().collect(),
+            ..tenant_admin.clone()
+        };
+        assert!(
+            narrow_admin
+                .require_tenant_admin(Action::AppsManage)
+                .is_ok()
+        );
+        assert!(
+            narrow_admin
+                .require_tenant_admin(Action::ClientsManage)
+                .is_err()
+        );
+
+        // App and OAuth credentials cannot reach tenant-management actions even if
+        // a malformed key carries a tenant scope.
+        let app_member = Caller {
+            scopes: [
+                "apps:manage",
+                "clients:manage",
+                "usage:read",
+                "limits:manage",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            ..caller(Role::Member, &[])
+        };
+        assert!(app_member.require(Action::AppsManage).is_err());
+        assert!(app_member.require_tenant_admin(Action::AppsManage).is_err());
+        let oauth = Caller {
+            oauth_client: true,
+            ..app_member
+        };
+        assert!(oauth.require(Action::AppsManage).is_err());
+        assert!(oauth.require_tenant_admin(Action::AppsManage).is_err());
     }
 
     #[test]

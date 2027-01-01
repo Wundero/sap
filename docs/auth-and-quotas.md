@@ -86,6 +86,43 @@ tenants. For a single-tenant deployment, `sap bootstrap-tenant [name]` creates t
 tenant through the same creation path (the existing `bootstrap-sysadmin` command remains
 for the deployment sysadmin credential).
 
+A `tenant_admin` credential manages its tenant through the public API (never admin
+routes). Tenant routes require the `tenant_admin` role, a tenant with no app, and the
+listed scope; app keys, OAuth tokens, and resource grants receive `403`.
+
+- **Apps** (`apps:manage`): `GET|POST /v1/apps`, `GET|PATCH|DELETE /v1/apps/{app_id}`,
+  and `GET /v1/apps/{app_id}/deletion-impact`. Creates accept `Idempotency-Key`,
+  lists use `limit`/`cursor`, and `PATCH` requires the current `expected_version`
+  (stale versions return `409`). `DELETE` requires a JSON body whose `confirm` equals
+  the app id; the impact endpoint and error explain the audio objects, recordings,
+  transcripts, sessions, speakers, conversations, keys, OAuth clients, destinations,
+  speaker sources, grants, webhooks, and quota policies that are removed. Storage
+  objects are deleted before rows, like tenant deletion.
+- **App API keys** (`apps:manage`): `GET|POST /v1/apps/{app_id}/keys`,
+  `GET|DELETE /v1/apps/{app_id}/keys/{key_id}`, and
+  `POST /v1/apps/{app_id}/keys/{key_id}/rotate`. Keys and rotations show the raw
+  `sapk_` secret once; reads/lists return metadata only and idempotent responses are
+  encrypted at rest. Scopes must be app scopes present on the calling tenant credential;
+  viewer keys carry no scopes.
+- **OAuth clients** (`clients:manage`): `GET|POST /v1/apps/{app_id}/oauth-clients`,
+  `GET|DELETE /v1/apps/{app_id}/oauth-clients/{client_id}`, and
+  `POST /v1/apps/{app_id}/oauth-clients/{client_id}/rotate`. These use the same
+  client model, rotation semantics, and validation as `/v1/admin/oauth-clients`.
+  `allowed_scopes` must be app scopes present on the calling tenant credential, so a
+  tenant cannot grant `compliance:override` or other scopes it was not given.
+- **Limits** (`usage:read` for reads, `limits:manage` for writes):
+  `GET /v1/limits?app_id=&user_ref=` returns tenant limits and current use plus the
+  selected app/user override and use. `PUT /v1/apps/{app_id}/limits` lowers an app or
+  user limit; values above the tenant limit/deployment bound are rejected and
+  `-1` (unlimited) is rejected when the tenant bound is finite. `expected_limit_value`
+  detects concurrent changes with `409`.
+- **Granted storage/speakers** (`apps:manage`): `GET /v1/apps/{app_id}/destinations`
+  and `GET /v1/apps/{app_id}/speaker-sources` are read-only; only sysadmins grant them.
+- **Management history** (`usage:read`): `GET /v1/management-history` lists the
+  tenant's own audit events with `limit`/`cursor`. Every tenant management change is
+  recorded in `admin_audit` with its tenant id, including actions performed by sysadmins
+  on that tenant's apps, keys, clients, limits, and lifecycle.
+
 Speaker `external_id` is caller-owned and unique within an app.
 
 ## Admin credentials, scopes, and audit
@@ -299,9 +336,9 @@ These are intentionally not implemented yet and are documented so behavior is ex
 
 - OIDC identity binding supports existing app principals only. Admin credential creation
   does not have request idempotency keys; callers should resolve a conflict before retrying.
-- Dynamic client registration (#115) and the tenant-facing apps/clients API
-  (#113) are separate follow-up slices. OAuth client and AWS role management is
-  currently sysadmin-only.
+- Dynamic client registration (#115) is a separate follow-up slice. OAuth clients and
+  AWS role mappings can be managed by sysadmins or, for their own apps, by
+  `tenant_admin` credentials through the tenant API above.
 - WebSocket message-rate limits (chunks/drafts/control frames per second) and a dedicated
   connections/minute rate dimension are not implemented. Concurrent connections are capped
   by `ws_connections`, and HTTP plus ticket handshakes use `requests_per_minute`.

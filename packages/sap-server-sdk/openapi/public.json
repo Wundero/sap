@@ -18,6 +18,151 @@
         ],
         "type": "object"
       },
+      "AdminKeyRole": {
+        "enum": [
+          "member",
+          "viewer"
+        ],
+        "type": "string"
+      },
+      "AllowedNamePage": {
+        "description": "Paginated allowed names (storage destinations or speaker sources).",
+        "properties": {
+          "items": {
+            "description": "Allowed names in ascending order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Last name when another page may exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "AppDeletionImpact": {
+        "description": "Summary of everything an app deletion removes.",
+        "properties": {
+          "api_keys": {
+            "description": "Number of API keys revoked.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "app_id": {
+            "description": "App identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "app_name": {
+            "description": "App display name.",
+            "type": "string"
+          },
+          "audio_objects": {
+            "description": "Number of retained audio objects.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "conversations": {
+            "description": "Number of conversations.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "destinations": {
+            "description": "Number of allowed storage destinations removed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "jobs": {
+            "description": "Number of jobs.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "oauth_clients": {
+            "description": "Number of OAuth clients revoked.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "quota_policies": {
+            "description": "Number of app and user quota policies removed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "recordings": {
+            "description": "Number of recordings.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "resource_grants": {
+            "description": "Number of delegated resource grants removed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_chunks": {
+            "description": "Number of staged session chunks.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Number of sessions.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "speaker_sources": {
+            "description": "Number of allowed speaker sources removed.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "speakers": {
+            "description": "Number of speakers.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "transcripts": {
+            "description": "Number of transcripts.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tts_requests": {
+            "description": "Number of TTS requests.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "webhook_endpoints": {
+            "description": "Number of webhook endpoints removed.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app_id",
+          "app_name",
+          "audio_objects",
+          "session_chunks",
+          "recordings",
+          "transcripts",
+          "sessions",
+          "jobs",
+          "speakers",
+          "conversations",
+          "tts_requests",
+          "api_keys",
+          "oauth_clients",
+          "destinations",
+          "speaker_sources",
+          "resource_grants",
+          "webhook_endpoints",
+          "quota_policies"
+        ],
+        "type": "object"
+      },
       "CandidateNames": {
         "items": {
           "maxLength": 128,
@@ -365,6 +510,30 @@
         ],
         "type": "object"
       },
+      "CreateAppKey": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/AdminKeyRole"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
       "CreateConversation": {
         "additionalProperties": false,
         "properties": {
@@ -505,6 +674,95 @@
             "type": "object"
           }
         ]
+      },
+      "CreateManagedApp": {
+        "additionalProperties": false,
+        "description": "Request to create an app for the caller's tenant.",
+        "properties": {
+          "name": {
+            "description": "Display name, unique within the tenant.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CreateManagedOAuthClient": {
+        "additionalProperties": false,
+        "description": "Request to create an OAuth client for an app.",
+        "properties": {
+          "allowed_algorithms": {
+            "description": "Asymmetric algorithms allowed for assertions or workload tokens.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_scopes": {
+            "description": "App scopes the client may request, bounded by the tenant credential.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "aws_role_arn": {
+            "description": "Exact IAM role ARN for an `aws_role` client.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_type": {
+            "$ref": "#/components/schemas/OAuthClientKind",
+            "description": "`secret`, `private_key_jwt`, or `workload`."
+          },
+          "jwks": {
+            "description": "Registered public signing keys for a `private_key_jwt` client.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthJwkInput"
+            },
+            "type": "array"
+          },
+          "jwks_url": {
+            "description": "JWKS URL for a signing-key client or workload issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "workload_audience": {
+            "description": "Exact workload token audience.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_issuer": {
+            "description": "Exact workload token issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_subject_patterns": {
+            "description": "Workload subject patterns (exact subjects or bounded wildcards).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "client_type"
+        ],
+        "type": "object"
       },
       "CreateRecording": {
         "additionalProperties": false,
@@ -822,6 +1080,42 @@
         ],
         "type": "object"
       },
+      "CreatedKey": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "key"
+        ],
+        "type": "object"
+      },
+      "CreatedOAuthClient": {
+        "description": "Response returned when a client is created.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/OAuthClientInfo",
+            "description": "Client metadata."
+          },
+          "secret": {
+            "description": "One-time client secret for secret clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "type": "object"
+      },
       "CreatedRecording": {
         "properties": {
           "checksum_sha256": {
@@ -1129,6 +1423,38 @@
         ],
         "type": "object"
       },
+      "DeleteManagedApp": {
+        "additionalProperties": false,
+        "description": "Request to delete an app with explicit confirmation.",
+        "properties": {
+          "confirm": {
+            "description": "Must exactly match the app identifier being deleted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "type": "object"
+      },
+      "DeletedManagedApp": {
+        "description": "Response returned when an app is deleted.",
+        "properties": {
+          "deleted": {
+            "description": "Always true for a successful deletion.",
+            "type": "boolean"
+          },
+          "impact": {
+            "$ref": "#/components/schemas/AppDeletionImpact",
+            "description": "What was removed with the app."
+          }
+        },
+        "required": [
+          "deleted",
+          "impact"
+        ],
+        "type": "object"
+      },
       "DraftAnnotation": {
         "description": "An untrusted provisional transcript range supplied by a client.",
         "properties": {
@@ -1418,6 +1744,129 @@
         ],
         "type": "string"
       },
+      "LimitStatus": {
+        "description": "One dimension's configured limit and current use for a scope.",
+        "properties": {
+          "dimension": {
+            "description": "Quota dimension.",
+            "type": "string"
+          },
+          "limit_value": {
+            "description": "Configured limit at this scope; absent when the scope has no override.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reserved": {
+            "description": "Reserved but unsettled usage in the current window.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "scope_id": {
+            "description": "Scope identifier.",
+            "type": "string"
+          },
+          "scope_kind": {
+            "description": "`tenant`, `app`, or `user`.",
+            "type": "string"
+          },
+          "used": {
+            "description": "Settled usage in the current window.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "window_start": {
+            "description": "Current window start timestamp, when usage has been recorded.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "scope_kind",
+          "scope_id",
+          "dimension",
+          "used",
+          "reserved"
+        ],
+        "type": "object"
+      },
+      "LimitUpdated": {
+        "description": "Response after setting an app or user limit.",
+        "properties": {
+          "dimension": {
+            "description": "Quota dimension.",
+            "type": "string"
+          },
+          "limit_value": {
+            "description": "New limit value.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "previous_limit_value": {
+            "description": "Previous override value, when one existed.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "scope_id": {
+            "description": "Scope identifier.",
+            "type": "string"
+          },
+          "scope_kind": {
+            "description": "`app` or `user`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope_kind",
+          "scope_id",
+          "dimension",
+          "limit_value"
+        ],
+        "type": "object"
+      },
+      "LimitsView": {
+        "description": "Tenant limits and optional app/user limit views with current use.",
+        "properties": {
+          "app": {
+            "description": "App-scope limits and usage when `app_id` was supplied.",
+            "items": {
+              "$ref": "#/components/schemas/LimitStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tenant": {
+            "description": "Tenant-scope limits and usage.",
+            "items": {
+              "$ref": "#/components/schemas/LimitStatus"
+            },
+            "type": "array"
+          },
+          "user": {
+            "description": "User-scope limits and usage when `app_id` and `user_ref` were supplied.",
+            "items": {
+              "$ref": "#/components/schemas/LimitStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "tenant"
+        ],
+        "type": "object"
+      },
       "LiveTicket": {
         "properties": {
           "expires_in_seconds": {
@@ -1435,6 +1884,230 @@
           "ticket",
           "url",
           "expires_in_seconds"
+        ],
+        "type": "object"
+      },
+      "ManagedApiKeyInfo": {
+        "description": "Non-secret metadata for an app API key.",
+        "properties": {
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Optional expiry timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "API key identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_used_at": {
+            "description": "Last authentication timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principal_id": {
+            "description": "App principal that owns the key.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "Revocation timestamp, when revoked.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "description": "Credential role.",
+            "type": "string"
+          },
+          "scopes": {
+            "description": "Allowed scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "principal_id",
+          "role",
+          "scopes",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ManagedApiKeyList": {
+        "description": "Paginated app API key list.",
+        "properties": {
+          "items": {
+            "description": "Keys in newest-first order.",
+            "items": {
+              "$ref": "#/components/schemas/ManagedApiKeyInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Last key id when another page may exist.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ManagedAppInfo": {
+        "description": "App metadata visible to its tenant.",
+        "properties": {
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "App identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "principal_id": {
+            "description": "App principal that owns app credentials.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant_id": {
+            "description": "Owning tenant.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Last update timestamp.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Monotonic version for conditional updates.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "name",
+          "principal_id",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ManagedAppList": {
+        "description": "Paginated app list.",
+        "properties": {
+          "items": {
+            "description": "Apps in newest-first order.",
+            "items": {
+              "$ref": "#/components/schemas/ManagedAppInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Last app id when another page may exist.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ManagementEvent": {
+        "description": "One management audit event.",
+        "properties": {
+          "action": {
+            "description": "Action name.",
+            "type": "string"
+          },
+          "actor_principal_id": {
+            "description": "Principal that performed the action, when known.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "details": {
+            "description": "Structured action details."
+          },
+          "id": {
+            "description": "Audit row identifier, used as the pagination cursor.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "target_id": {
+            "description": "Target identifier.",
+            "type": "string"
+          },
+          "target_type": {
+            "description": "Target type.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "target_type",
+          "target_id",
+          "details",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ManagementHistoryPage": {
+        "description": "Paginated tenant management history.",
+        "properties": {
+          "items": {
+            "description": "Events in newest-first order.",
+            "items": {
+              "$ref": "#/components/schemas/ManagementEvent"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Last event id when another page may exist.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
         ],
         "type": "object"
       },
@@ -1822,6 +2495,218 @@
           "token_endpoint_auth_methods_supported",
           "scopes_supported",
           "response_types_supported"
+        ],
+        "type": "object"
+      },
+      "OAuthClientInfo": {
+        "description": "Non-secret OAuth client metadata.",
+        "properties": {
+          "allowed_algorithms": {
+            "description": "Allowed assertion/token algorithms.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_scopes": {
+            "description": "Allowed app scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app_id": {
+            "description": "Owning app.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "aws_role_arn": {
+            "description": "Exact IAM role ARN for an `aws_role` client.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_type": {
+            "$ref": "#/components/schemas/OAuthClientKind",
+            "description": "Client authentication type."
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Client identifier used as the OAuth `client_id`.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "jwks_url": {
+            "description": "Configured key URL, when managed externally.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keys": {
+            "description": "Active registered signing keys.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientKeyInfo"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "Revocation timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_id": {
+            "description": "Owning tenant.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workload_audience": {
+            "description": "Exact workload token audience.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_issuer": {
+            "description": "Exact workload token issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_subject_patterns": {
+            "description": "Workload subject patterns.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "app_id",
+          "name",
+          "client_type",
+          "allowed_scopes",
+          "allowed_algorithms",
+          "workload_subject_patterns",
+          "keys",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "OAuthClientKeyInfo": {
+        "description": "Public metadata for one registered signing key.",
+        "properties": {
+          "alg": {
+            "description": "Signing algorithm.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Expiry of a rotated key's overlap window.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Key row identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "jwk": {
+            "description": "Public JWK document."
+          },
+          "kid": {
+            "description": "Key identifier used in JWT headers.",
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "Revocation timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kid",
+          "alg",
+          "jwk",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "OAuthClientKind": {
+        "description": "How an OAuth client authenticates to the token endpoint.",
+        "enum": [
+          "secret",
+          "private_key_jwt",
+          "workload",
+          "aws_role"
+        ],
+        "type": "string"
+      },
+      "OAuthClientPage": {
+        "description": "Paginated OAuth client list.",
+        "properties": {
+          "items": {
+            "description": "Clients in newest-first order.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Last client id when another page may exist.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "OAuthJwkInput": {
+        "additionalProperties": false,
+        "description": "One registered public signing key supplied by an admin.",
+        "properties": {
+          "alg": {
+            "description": "Asymmetric algorithm the key signs with.",
+            "type": "string"
+          },
+          "jwk": {
+            "description": "Public JWK document (private parameters are rejected)."
+          },
+          "kid": {
+            "description": "Key identifier used in JWT headers.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kid",
+          "alg",
+          "jwk"
         ],
         "type": "object"
       },
@@ -2736,6 +3621,30 @@
         ],
         "type": "object"
       },
+      "RevokedKey": {
+        "properties": {
+          "revoked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "type": "object"
+      },
+      "RevokedOAuthClient": {
+        "description": "Response returned when a client is revoked.",
+        "properties": {
+          "revoked": {
+            "description": "Always true for a successful revocation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "type": "object"
+      },
       "RollingCorrectionConfig": {
         "additionalProperties": false,
         "properties": {
@@ -2777,6 +3686,39 @@
         ],
         "type": "string"
       },
+      "RotateKey": {
+        "additionalProperties": false,
+        "properties": {
+          "overlap_seconds": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "RotateOAuthClient": {
+        "additionalProperties": false,
+        "description": "Request to rotate a secret or add a replacement signing key.",
+        "properties": {
+          "jwk": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OAuthJwkInput",
+                "description": "Replacement public signing key for a `private_key_jwt` client."
+              }
+            ]
+          },
+          "overlap_seconds": {
+            "description": "How long the previous secret or key remains valid. Zero revokes it immediately.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "RotateWebhookSecretResult": {
         "properties": {
           "previous_secret_expires_in": {
@@ -2790,6 +3732,37 @@
         "required": [
           "secret",
           "previous_secret_expires_in"
+        ],
+        "type": "object"
+      },
+      "RotatedOAuthClient": {
+        "description": "Response returned after rotating a secret or signing key.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/OAuthClientInfo",
+            "description": "Updated client metadata."
+          },
+          "key": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OAuthClientKeyInfo",
+                "description": "Newly registered key metadata for signing-key clients."
+              }
+            ]
+          },
+          "secret": {
+            "description": "One-time replacement secret for secret clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client"
         ],
         "type": "object"
       },
@@ -3755,6 +4728,61 @@
         ],
         "type": "object"
       },
+      "UpdateAppLimit": {
+        "additionalProperties": false,
+        "description": "Request to set an app or user limit within the tenant bound.",
+        "properties": {
+          "dimension": {
+            "description": "Quota dimension.",
+            "type": "string"
+          },
+          "expected_limit_value": {
+            "description": "Optional previous value; a mismatch returns 409.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limit_value": {
+            "description": "New limit; `-1` is allowed only when the tenant bound is unlimited.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "user_ref": {
+            "description": "App-local user reference for a user limit; omit for an app limit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "dimension",
+          "limit_value"
+        ],
+        "type": "object"
+      },
+      "UpdateManagedApp": {
+        "additionalProperties": false,
+        "description": "Request to conditionally rename an app.",
+        "properties": {
+          "expected_version": {
+            "description": "Version returned by the latest read; stale versions return 409.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "description": "New display name, unique within the tenant.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "expected_version"
+        ],
+        "type": "object"
+      },
       "UploadedAudio": {
         "properties": {
           "id": {
@@ -4226,6 +5254,1230 @@
         "summary": "Check server readiness",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/v1/apps": {
+      "get": {
+        "operationId": "listApps",
+        "parameters": [
+          {
+            "description": "Maximum items to return (1-100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedAppList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List the tenant's apps",
+        "tags": [
+          "apps"
+        ]
+      },
+      "post": {
+        "operationId": "createApp",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateManagedApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedAppInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create an app for the tenant",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}": {
+      "delete": {
+        "operationId": "deleteApp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteManagedApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedManagedApp"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "409": {
+            "description": "Content changed during deletion"
+          }
+        },
+        "summary": "Delete an app and its content after explicit confirmation",
+        "tags": [
+          "apps"
+        ]
+      },
+      "get": {
+        "operationId": "getApp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedAppInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read one of the tenant's apps",
+        "tags": [
+          "apps"
+        ]
+      },
+      "patch": {
+        "operationId": "updateApp",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateManagedApp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedAppInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "409": {
+            "description": "Version conflict"
+          }
+        },
+        "summary": "Rename an app using conditional version matching",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/deletion-impact": {
+      "get": {
+        "operationId": "getAppDeletionImpact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppDeletionImpact"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Explain what deleting an app removes",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/destinations": {
+      "get": {
+        "operationId": "listAppDestinations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items to return (1-100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllowedNamePage"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List storage destinations an app may use",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/keys": {
+      "get": {
+        "operationId": "listAppKeys",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items to return (1-100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedApiKeyList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List an app's API keys",
+        "tags": [
+          "apps"
+        ]
+      },
+      "post": {
+        "operationId": "createAppKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAppKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedKey"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create an app API key",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/keys/{key_id}": {
+      "delete": {
+        "operationId": "revokeAppKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedKey"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Revoke an app API key",
+        "tags": [
+          "apps"
+        ]
+      },
+      "get": {
+        "operationId": "getAppKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedApiKeyInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read an app API key without its secret",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/keys/{key_id}/rotate": {
+      "post": {
+        "operationId": "rotateAppKey",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedKey"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Rotate an app API key with an overlap",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/limits": {
+      "put": {
+        "operationId": "updateAppLimit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAppLimit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitUpdated"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "409": {
+            "description": "Limit conflict"
+          }
+        },
+        "summary": "Lower an app or user limit within the tenant bound",
+        "tags": [
+          "limits"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/oauth-clients": {
+      "get": {
+        "operationId": "listAppOAuthClients",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items to return (1-100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientPage"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List an app's OAuth clients",
+        "tags": [
+          "apps"
+        ]
+      },
+      "post": {
+        "operationId": "createAppOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateManagedOAuthClient"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedOAuthClient"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Register an OAuth client for an app",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/oauth-clients/{client_id}": {
+      "delete": {
+        "operationId": "revokeAppOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedOAuthClient"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Revoke an app OAuth client",
+        "tags": [
+          "apps"
+        ]
+      },
+      "get": {
+        "operationId": "getAppOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read an app OAuth client without secrets",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/oauth-clients/{client_id}/rotate": {
+      "post": {
+        "operationId": "rotateAppOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateOAuthClient"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedOAuthClient"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Rotate an app OAuth client secret or signing key",
+        "tags": [
+          "apps"
+        ]
+      }
+    },
+    "/v1/apps/{app_id}/speaker-sources": {
+      "get": {
+        "operationId": "listAppSpeakerSources",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum items to return (1-100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllowedNamePage"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List speaker sources an app may use",
+        "tags": [
+          "apps"
         ]
       }
     },
@@ -5029,6 +7281,68 @@
         ]
       }
     },
+    "/v1/limits": {
+      "get": {
+        "operationId": "getLimits",
+        "parameters": [
+          {
+            "description": "Include an app's limits and current use.",
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Include a user's limits and current use (requires `app_id`).",
+            "in": "query",
+            "name": "user_ref",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsView"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read tenant, app, and user limits with current use",
+        "tags": [
+          "limits"
+        ]
+      }
+    },
     "/v1/live-tickets": {
       "post": {
         "operationId": "createLiveTicket",
@@ -5088,6 +7402,69 @@
         "summary": "Create a single-use WebSocket ticket",
         "tags": [
           "grants"
+        ]
+      }
+    },
+    "/v1/management-history": {
+      "get": {
+        "operationId": "listManagementHistory",
+        "parameters": [
+          {
+            "description": "Maximum items to return (1-100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Cursor from the previous page's `next_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagementHistoryPage"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read the tenant's management audit history",
+        "tags": [
+          "apps"
         ]
       }
     },

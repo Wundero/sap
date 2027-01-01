@@ -234,7 +234,7 @@ pub(crate) struct OAuthClientQuery {
     pub app_id: Option<Uuid>,
 }
 
-fn key_info(key: OAuthClientKeyRecord) -> OAuthClientKeyInfo {
+pub(crate) fn key_info(key: OAuthClientKeyRecord) -> OAuthClientKeyInfo {
     OAuthClientKeyInfo {
         id: key.id,
         kid: key.kid,
@@ -246,7 +246,7 @@ fn key_info(key: OAuthClientKeyRecord) -> OAuthClientKeyInfo {
     }
 }
 
-fn client_info(record: OAuthClientRecord) -> OAuthClientInfo {
+pub(crate) fn client_info(record: OAuthClientRecord) -> OAuthClientInfo {
     OAuthClientInfo {
         id: record.id.0,
         tenant_id: record.tenant_id.0,
@@ -266,7 +266,20 @@ fn client_info(record: OAuthClientRecord) -> OAuthClientInfo {
     }
 }
 
-fn validate_scopes(scopes: &[String]) -> Result<Vec<String>, ApiError> {
+/// Validated OAuth client creation input shared by admin and tenant routes.
+pub(crate) struct PreparedOAuthClient {
+    /// New client row to insert.
+    pub client: NewOAuthClient,
+    /// Optional one-time secret value, row id, and hash.
+    pub secret: Option<(Uuid, String, Vec<u8>)>,
+    /// Initial public signing keys.
+    pub keys: Vec<NewOAuthClientKey>,
+}
+
+fn validate_scopes(
+    scopes: &[String],
+    bound: Option<&std::collections::HashSet<String>>,
+) -> Result<Vec<String>, ApiError> {
     let app_scopes = app_scopes();
     let mut validated = Vec::new();
     for scope in scopes {
@@ -275,11 +288,179 @@ fn validate_scopes(scopes: &[String]) -> Result<Vec<String>, ApiError> {
                 "OAuth clients may only use app scopes; invalid scope: {scope}"
             )));
         }
+        if bound.is_some_and(|allowed| !allowed.contains(scope)) {
+            return Err(ApiError::Forbidden);
+        }
         if !validated.contains(scope) {
             validated.push(scope.clone());
         }
     }
     Ok(validated)
+}
+
+/// Validates and prepares an OAuth client create request.
+pub(crate) fn prepare_oauth_client(
+    request: CreateOAuthClient,
+    scope_bound: Option<&std::collections::HashSet<String>>,
+) -> Result<PreparedOAuthClient, ApiError> {
+    let CreateOAuthClient {
+        app_id,
+        name,
+        client_type,
+        allowed_scopes,
+        allowed_algorithms,
+        jwks_url,
+        jwks,
+        workload_issuer,
+        workload_audience,
+        workload_subject_patterns,
+        aws_role_arn,
+    } = request;
+    if name.trim().is_empty() || name.chars().count() > 200 {
+        return Err(ApiError::BadRequest(
+            "OAuth client name must contain 1 to 200 characters".into(),
+        ));
+    }
+    let allowed_scopes = validate_scopes(&allowed_scopes, scope_bound)?;
+    let id = OAuthClientId(Uuid::now_v7());
+    let mut secret: Option<(Uuid, String, Vec<u8>)> = None;
+    let mut keys = Vec::new();
+    let (
+        allowed_algorithms,
+        jwks_url,
+        workload_issuer,
+        workload_audience,
+        workload_subject_patterns,
+        aws_role_arn,
+    ) = match client_type {
+        OAuthClientKind::Secret => {
+            if !allowed_algorithms.is_empty()
+                || jwks_url.is_some()
+                || !jwks.is_empty()
+                || workload_issuer.is_some()
+                || workload_audience.is_some()
+                || !workload_subject_patterns.is_empty()
+                || aws_role_arn.is_some()
+            {
+                return Err(ApiError::BadRequest(
+                    "secret clients only take allowed_scopes".into(),
+                ));
+            }
+            let value = generate_api_key("sapcs_");
+            let hash = hash_credential(&value);
+            secret = Some((Uuid::now_v7(), value, hash));
+            (Vec::new(), None, None, None, Vec::new(), None)
+        }
+        OAuthClientKind::PrivateKeyJwt => {
+            if workload_issuer.is_some()
+                || workload_audience.is_some()
+                || !workload_subject_patterns.is_empty()
+                || aws_role_arn.is_some()
+            {
+                return Err(ApiError::BadRequest(
+                    "private_key_jwt clients do not take workload trust rules".into(),
+                ));
+            }
+            let algorithms = validate_algorithms(&allowed_algorithms)?;
+            match (jwks_url.as_deref(), jwks.is_empty()) {
+                (Some(url), true) => {
+                    validate_configured_key_url(url).map_err(ApiError::BadRequest)?;
+                }
+                (None, false) => {
+                    keys = validate_keys(&jwks, &algorithms)?;
+                }
+                _ => {
+                    return Err(ApiError::BadRequest(
+                        "private_key_jwt clients require exactly one of jwks or jwks_url".into(),
+                    ));
+                }
+            }
+            (algorithms, jwks_url, None, None, Vec::new(), None)
+        }
+        OAuthClientKind::Workload => {
+            if !jwks.is_empty() {
+                return Err(ApiError::BadRequest(
+                    "workload clients use jwks_url, not registered jwks".into(),
+                ));
+            }
+            if aws_role_arn.is_some() {
+                return Err(ApiError::BadRequest(
+                    "workload clients do not take aws_role_arn".into(),
+                ));
+            }
+            let algorithms = validate_algorithms(&allowed_algorithms)?;
+            let url = jwks_url
+                .as_deref()
+                .ok_or_else(|| ApiError::BadRequest("workload clients require jwks_url".into()))?;
+            validate_configured_key_url(url).map_err(ApiError::BadRequest)?;
+            let issuer = workload_issuer
+                .as_deref()
+                .filter(|issuer| !issuer.trim().is_empty() && issuer.len() <= 1024)
+                .ok_or_else(|| ApiError::BadRequest("workload_issuer is required".into()))?;
+            let audience = workload_audience
+                .as_deref()
+                .filter(|audience| !audience.trim().is_empty() && audience.len() <= 512)
+                .ok_or_else(|| ApiError::BadRequest("workload_audience is required".into()))?;
+            if workload_subject_patterns.is_empty() {
+                return Err(ApiError::BadRequest(
+                    "workload_subject_patterns must not be empty".into(),
+                ));
+            }
+            for pattern in &workload_subject_patterns {
+                sap_domain::validate_subject_pattern(pattern).map_err(ApiError::BadRequest)?;
+            }
+            (
+                algorithms,
+                jwks_url,
+                Some(issuer.to_owned()),
+                Some(audience.to_owned()),
+                workload_subject_patterns,
+                None,
+            )
+        }
+        OAuthClientKind::AwsRole => {
+            if !allowed_algorithms.is_empty()
+                || jwks_url.is_some()
+                || !jwks.is_empty()
+                || workload_issuer.is_some()
+                || workload_audience.is_some()
+                || !workload_subject_patterns.is_empty()
+            {
+                return Err(ApiError::BadRequest(
+                    "aws_role clients only take allowed_scopes and aws_role_arn".into(),
+                ));
+            }
+            let role_arn = aws_role_arn
+                .as_deref()
+                .ok_or_else(|| ApiError::BadRequest("aws_role_arn is required".into()))?;
+            sap_domain::AwsRoleArn::parse(role_arn).map_err(ApiError::BadRequest)?;
+            (
+                Vec::new(),
+                None,
+                None,
+                None,
+                Vec::new(),
+                Some(role_arn.to_owned()),
+            )
+        }
+    };
+    Ok(PreparedOAuthClient {
+        client: NewOAuthClient {
+            id,
+            app_id: AppId(app_id),
+            name,
+            client_type,
+            allowed_scopes,
+            allowed_algorithms,
+            jwks_url,
+            workload_issuer,
+            workload_audience,
+            workload_subject_patterns,
+            aws_role_arn,
+        },
+        secret,
+        keys,
+    })
 }
 
 fn validate_algorithms(algorithms: &[String]) -> Result<Vec<String>, ApiError> {
@@ -369,159 +550,16 @@ pub(crate) async fn create_oauth_client(
     Json(request): Json<CreateOAuthClient>,
 ) -> Result<Json<CreatedOAuthClient>, ApiError> {
     require_oauth_admin(&caller, AdminAccess::TenantsWrite)?;
-    if request.name.trim().is_empty() || request.name.chars().count() > 200 {
-        return Err(ApiError::BadRequest(
-            "OAuth client name must contain 1 to 200 characters".into(),
-        ));
-    }
-    let allowed_scopes = validate_scopes(&request.allowed_scopes)?;
-    let id = OAuthClientId(Uuid::now_v7());
-    let mut secret: Option<(Uuid, String, Vec<u8>)> = None;
-    let mut keys = Vec::new();
-    let (
-        allowed_algorithms,
-        jwks_url,
-        workload_issuer,
-        workload_audience,
-        workload_subject_patterns,
-        aws_role_arn,
-    ) = match request.client_type {
-        OAuthClientKind::Secret => {
-            if !request.allowed_algorithms.is_empty()
-                || request.jwks_url.is_some()
-                || !request.jwks.is_empty()
-                || request.workload_issuer.is_some()
-                || request.workload_audience.is_some()
-                || !request.workload_subject_patterns.is_empty()
-                || request.aws_role_arn.is_some()
-            {
-                return Err(ApiError::BadRequest(
-                    "secret clients only take allowed_scopes".into(),
-                ));
-            }
-            let value = generate_api_key("sapcs_");
-            let hash = hash_credential(&value);
-            secret = Some((Uuid::now_v7(), value, hash));
-            (Vec::new(), None, None, None, Vec::new(), None)
-        }
-        OAuthClientKind::PrivateKeyJwt => {
-            if request.workload_issuer.is_some()
-                || request.workload_audience.is_some()
-                || !request.workload_subject_patterns.is_empty()
-                || request.aws_role_arn.is_some()
-            {
-                return Err(ApiError::BadRequest(
-                    "private_key_jwt clients do not take workload trust rules".into(),
-                ));
-            }
-            let algorithms = validate_algorithms(&request.allowed_algorithms)?;
-            match (request.jwks_url.as_deref(), request.jwks.is_empty()) {
-                (Some(url), true) => {
-                    validate_configured_key_url(url).map_err(ApiError::BadRequest)?;
-                }
-                (None, false) => {
-                    keys = validate_keys(&request.jwks, &algorithms)?;
-                }
-                _ => {
-                    return Err(ApiError::BadRequest(
-                        "private_key_jwt clients require exactly one of jwks or jwks_url".into(),
-                    ));
-                }
-            }
-            (algorithms, request.jwks_url, None, None, Vec::new(), None)
-        }
-        OAuthClientKind::Workload => {
-            if !request.jwks.is_empty() {
-                return Err(ApiError::BadRequest(
-                    "workload clients use jwks_url, not registered jwks".into(),
-                ));
-            }
-            if request.aws_role_arn.is_some() {
-                return Err(ApiError::BadRequest(
-                    "workload clients do not take aws_role_arn".into(),
-                ));
-            }
-            let algorithms = validate_algorithms(&request.allowed_algorithms)?;
-            let url = request
-                .jwks_url
-                .as_deref()
-                .ok_or_else(|| ApiError::BadRequest("workload clients require jwks_url".into()))?;
-            validate_configured_key_url(url).map_err(ApiError::BadRequest)?;
-            let issuer = request
-                .workload_issuer
-                .as_deref()
-                .filter(|issuer| !issuer.trim().is_empty() && issuer.len() <= 1024)
-                .ok_or_else(|| ApiError::BadRequest("workload_issuer is required".into()))?;
-            let audience = request
-                .workload_audience
-                .as_deref()
-                .filter(|audience| !audience.trim().is_empty() && audience.len() <= 512)
-                .ok_or_else(|| ApiError::BadRequest("workload_audience is required".into()))?;
-            if request.workload_subject_patterns.is_empty() {
-                return Err(ApiError::BadRequest(
-                    "workload_subject_patterns must not be empty".into(),
-                ));
-            }
-            for pattern in &request.workload_subject_patterns {
-                sap_domain::validate_subject_pattern(pattern).map_err(ApiError::BadRequest)?;
-            }
-            (
-                algorithms,
-                request.jwks_url,
-                Some(issuer.to_owned()),
-                Some(audience.to_owned()),
-                request.workload_subject_patterns,
-                None,
-            )
-        }
-        OAuthClientKind::AwsRole => {
-            if !request.allowed_algorithms.is_empty()
-                || request.jwks_url.is_some()
-                || !request.jwks.is_empty()
-                || request.workload_issuer.is_some()
-                || request.workload_audience.is_some()
-                || !request.workload_subject_patterns.is_empty()
-            {
-                return Err(ApiError::BadRequest(
-                    "aws_role clients only take allowed_scopes and aws_role_arn".into(),
-                ));
-            }
-            let role_arn = request
-                .aws_role_arn
-                .as_deref()
-                .ok_or_else(|| ApiError::BadRequest("aws_role_arn is required".into()))?;
-            sap_domain::AwsRoleArn::parse(role_arn).map_err(ApiError::BadRequest)?;
-            (
-                Vec::new(),
-                None,
-                None,
-                None,
-                Vec::new(),
-                Some(role_arn.to_owned()),
-            )
-        }
-    };
-    let new_client = NewOAuthClient {
-        id,
-        app_id: AppId(request.app_id),
-        name: request.name,
-        client_type: request.client_type,
-        allowed_scopes,
-        allowed_algorithms,
-        jwks_url,
-        workload_issuer,
-        workload_audience,
-        workload_subject_patterns,
-        aws_role_arn,
-    };
+    let prepared = prepare_oauth_client(request, None)?;
     let record = state
         .store
         .create_oauth_client(
-            &new_client,
-            secret
+            &prepared.client,
+            prepared
+                .secret
                 .as_ref()
                 .map(|(secret_id, _, hash)| (*secret_id, hash.as_slice())),
-            &keys,
+            &prepared.keys,
         )
         .await?;
     audit_oauth_change(
@@ -529,14 +567,14 @@ pub(crate) async fn create_oauth_client(
         &caller,
         Some(record.tenant_id),
         "oauth_client.create",
-        &id.to_string(),
+        &prepared.client.id.to_string(),
         Value::Null,
         client_audit_value(&record),
     )
     .await?;
     Ok(Json(CreatedOAuthClient {
         client: client_info(record),
-        secret: secret.map(|(_, value, _)| value),
+        secret: prepared.secret.map(|(_, value, _)| value),
     }))
 }
 

@@ -17,6 +17,7 @@ mod quotas;
 mod recordings;
 mod settings;
 mod storage;
+mod tenant_apps;
 mod tenants;
 mod webhooks;
 
@@ -46,7 +47,7 @@ pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use machines::{MachineHeartbeatRecord, MachineHourReconciliation};
 pub use oauth::{
     NewOAuthClient, NewOAuthClientKey, OAuthClientAuthRecord, OAuthClientKeyRecord,
-    OAuthClientRecord, OAuthTokenPrincipal,
+    OAuthClientRecord, OAuthTokenPrincipal, create_oauth_client_tx,
 };
 pub use ops::{
     AdminJobFilter, AdminJobModelRecord, AdminJobRecord, AdminModelEvaluationFilter,
@@ -63,6 +64,10 @@ pub use storage::{
     MultipartUploadRecord, NetworkTransfer, StorageDeletionOutcome, StorageDeletionSource,
     StorageObjectKind, StorageObjectRecord, StorageRequestUsage, StorageSettlement,
     TemporaryDiskUsage,
+};
+pub use tenant_apps::{
+    AdminAuditEvent, AppDeletionImpact, TenantAppRecord, TenantQuotaPolicyRecord,
+    TenantQuotaUsageRecord, create_app_api_key_tx, create_tenant_app_tx, record_admin_audit_tx,
 };
 pub use tenants::{ApiKeyMetadata, TenantDeletionPlan, TenantRecord};
 pub use webhooks::{

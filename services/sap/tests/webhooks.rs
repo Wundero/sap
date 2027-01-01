@@ -37,6 +37,13 @@ async fn setup() -> (Store, String, ResourceOwner, String) {
     let store = Store::connect_with_webhook_key(&url, Some([7; 32]))
         .await
         .unwrap();
+    sqlx::query(
+        "DELETE FROM webhook_deliveries; DELETE FROM webhook_events; \
+         DELETE FROM webhook_endpoint_challenges; DELETE FROM webhook_endpoints",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let tenant = TenantId::new();
     store

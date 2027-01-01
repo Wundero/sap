@@ -585,7 +585,7 @@ async fn limits_defaults_bounds_unlimited_audit_and_webhook_events() {
 
 #[tokio::test]
 async fn spend_counts_tenant_price_excludes_overhead_and_missing_prices() {
-    let test = setup(424281).await;
+    let test = setup(424280).await;
     let admin = test.admin_key().await;
     let suffix = Uuid::new_v4().simple().to_string();
     let tenant = test
@@ -717,7 +717,7 @@ async fn spend_counts_tenant_price_excludes_overhead_and_missing_prices() {
 
 #[tokio::test]
 async fn periods_schedule_partway_resets_crossing_and_immediate_start() {
-    let test = setup(424282).await;
+    let test = setup(424280).await;
     reset_spend_defaults(&test.store).await;
     let admin = test.admin_key().await;
     let suffix = Uuid::new_v4().simple().to_string();
@@ -836,7 +836,7 @@ async fn periods_schedule_partway_resets_crossing_and_immediate_start() {
 
 #[tokio::test]
 async fn exceeded_work_error_shape_concurrency_raise_remove_and_read_delete() {
-    let test = setup(424283).await;
+    let test = setup(424280).await;
     reset_spend_defaults(&test.store).await;
     sqlx::query("DELETE FROM cost_price_overrides WHERE scope_kind = 'operation' AND scope_key = 'transcribe'")
         .execute(test.store.pool())
@@ -1091,7 +1091,7 @@ async fn live_session_warns_then_closes_cleanly_and_keeps_audio() {
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
-    sqlx::query("SELECT pg_advisory_lock(424284)")
+    sqlx::query("SELECT pg_advisory_lock(424280)")
         .execute(&mut *db_lock)
         .await
         .unwrap();

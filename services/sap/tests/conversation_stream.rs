@@ -29,6 +29,7 @@ impl Transcriber for FakeLive {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -118,6 +119,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     });

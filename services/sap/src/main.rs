@@ -512,6 +512,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
     sap_cpu::log_startup();
+    let telemetry_role = match (config.api, config.worker) {
+        (true, true) => "api+worker",
+        (true, false) => "api",
+        (false, true) => "worker",
+        (false, false) => "unknown",
+    };
+    let telemetry = sap_server::telemetry::init(telemetry_role);
     let shutdown = Shutdown::new();
     let scheduling = Arc::new(sap_server::scheduling::SchedulingState::new(
         config.roles,
@@ -535,6 +542,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .collect::<Vec<_>>();
         store.configure_tenant_default_limits(&defaults).await?;
     }
+    let telemetry_persister = tokio::spawn(sap_server::telemetry::run_performance_persister(
+        store.clone(),
+        telemetry.clone(),
+        shutdown.clone(),
+    ));
+    let telemetry_sampler = tokio::spawn(sap_server::telemetry::run_queue_sampler(
+        store.clone(),
+        telemetry.clone(),
+        shutdown.clone(),
+    ));
     if !config.audit.sinks.is_empty() {
         let outbox_store = store.clone();
         let sinks = config.audit.sinks.clone();
@@ -1213,6 +1230,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(?grace, "shutdown signal received; draining");
     let hard_deadline = deadline + std::time::Duration::from_secs(5);
     drain_and_leave(cluster_handle.as_ref(), &mut drain_tasks, hard_deadline).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), telemetry_persister).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), telemetry_sampler).await;
+    telemetry.flush_exporters().await;
     if let Some(runtime) = model_runtime {
         runtime.shutdown_gpu().await;
     }

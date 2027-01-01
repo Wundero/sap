@@ -1128,11 +1128,12 @@ pub(crate) async fn schedule_track_echo_if_ready_tx(
         .await?
         .flatten();
         let job_id = JobId::new();
+        let trace_parent = sap_telemetry::current_traceparent();
         sqlx::query(
             "INSERT INTO jobs \
              (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id, \
-              user_ref) \
-             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9)",
+              user_ref, trace_parent) \
+             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10)",
         )
         .bind(job_id.0)
         .bind(session_id.0)
@@ -1143,6 +1144,7 @@ pub(crate) async fn schedule_track_echo_if_ready_tx(
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
         .bind(&user_ref)
+        .bind(trace_parent.as_deref())
         .execute(&mut **tx)
         .await?;
         let input = serde_json::json!({
@@ -1310,11 +1312,12 @@ pub async fn create_session_transcription_jobs_tx(
         let stream_id: i32 = row.try_get("stream_id")?;
         let channel_index: i32 = row.try_get("channel_index")?;
         let job_id = JobId::new();
+        let trace_parent = sap_telemetry::current_traceparent();
         sqlx::query(
             "INSERT INTO jobs \
              (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id, \
-              user_ref, quota_reservation_id) \
-             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10)",
+              user_ref, quota_reservation_id, trace_parent) \
+             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(job_id.0)
         .bind(session_id.0)
@@ -1326,6 +1329,7 @@ pub async fn create_session_transcription_jobs_tx(
         .bind(owner.app_id.0)
         .bind(&session_user_ref)
         .bind(quota_reservation)
+        .bind(trace_parent.as_deref())
         .execute(&mut **tx)
         .await?;
         sqlx::query(

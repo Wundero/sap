@@ -9,7 +9,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev --extra model
 # Pre-fetch the pkuseg tokenizer model at build time so runtime inference is offline.
 RUN uv run --frozen --no-dev --extra model python -c "from spacy_pkuseg import pkuseg; pkuseg()"
-COPY serve.py .
+COPY telemetry.py serve.py .
 ENV HF_HUB_OFFLINE=1
 ENV MODEL_PATH=/models/chatterbox-multilingual-v3
 ENV FINETUNE_PATH=/models/chatterbox-finetunes

@@ -48,6 +48,9 @@ services:
       SAP_EMBEDDING_URL: ${SAP_EMBEDDING_URL:-}
       SAP_TTS_PRIMARY_URL: ${SAP_TTS_PRIMARY_URL:-}
       SAP_TTS_FALLBACK_URL: ${SAP_TTS_FALLBACK_URL:-}
+      SAP_DEPLOYMENT_ENVIRONMENT: ${SAP_DEPLOYMENT_ENVIRONMENT:-docker}
+      SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
     ports:
       - "8080:8080"
     volumes:
@@ -93,6 +96,9 @@ services:
       dockerfile: services/onnx-whisper/Dockerfile
     environment:
       SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      SAP_DEPLOYMENT_ENVIRONMENT: ${SAP_DEPLOYMENT_ENVIRONMENT:-docker}
+      SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
     ports:
       - "127.0.0.1:8081:8080"
     volumes:
@@ -105,6 +111,9 @@ services:
       dockerfile: services/onnx-parakeet/Dockerfile
     environment:
       SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      SAP_DEPLOYMENT_ENVIRONMENT: ${SAP_DEPLOYMENT_ENVIRONMENT:-docker}
+      SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
     ports:
       - "127.0.0.1:8084:8080"
     volumes:
@@ -117,6 +126,9 @@ services:
       dockerfile: services/onnx-diarization/Dockerfile
     environment:
       SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      SAP_DEPLOYMENT_ENVIRONMENT: ${SAP_DEPLOYMENT_ENVIRONMENT:-docker}
+      SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
       DIARIZATION_NUM_THREADS: ${DIARIZATION_NUM_THREADS:-}
     ports:
       - "127.0.0.1:8082:8080"
@@ -131,6 +143,9 @@ services:
       dockerfile: Dockerfile
     environment:
       SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      SAP_DEPLOYMENT_ENVIRONMENT: ${SAP_DEPLOYMENT_ENVIRONMENT:-docker}
+      SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
     ports:
       - "127.0.0.1:8086:8000"
     volumes:
@@ -150,6 +165,9 @@ services:
       dockerfile: Dockerfile
     environment:
       SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      SAP_DEPLOYMENT_ENVIRONMENT: ${SAP_DEPLOYMENT_ENVIRONMENT:-docker}
+      SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
     ports:
       - "127.0.0.1:8087:8000"
     volumes:
@@ -162,6 +180,29 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+
+  otel-collector:
+    profiles: ["telemetry"]
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./telemetry/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:9464:9464"
+
+  prometheus:
+    profiles: ["telemetry"]
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    volumes:
+      - ./telemetry/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - otel-collector
 
 volumes:
   platform_pg_data:

@@ -666,6 +666,8 @@ struct LiveTrack {
     session: Option<Box<dyn sap_processing::StreamingSession>>,
     utterance: Option<usize>,
     next_utterance_start_ms: u64,
+    first_chunk_at: Option<std::time::Instant>,
+    first_words_recorded: bool,
     last_audited_removals: sap_domain::InventedTextRemovals,
     cache: Option<TrackAudioCache>,
 }
@@ -1105,6 +1107,8 @@ impl LiveSession {
                     session: None,
                     utterance: None,
                     next_utterance_start_ms: base_ms,
+                    first_chunk_at: None,
+                    first_words_recorded: false,
                     cache,
                 },
             );
@@ -1175,6 +1179,8 @@ impl LiveSession {
                     session: None,
                     utterance: None,
                     next_utterance_start_ms: 0,
+                    first_chunk_at: None,
+                    first_words_recorded: false,
                     cache,
                 },
             );
@@ -1191,6 +1197,9 @@ impl LiveSession {
         bytes: &[u8],
     ) -> Result<(), String> {
         let track = self.ensure_track((stream_id, channel_index)).await?;
+        if track.first_chunk_at.is_none() {
+            track.first_chunk_at = Some(std::time::Instant::now());
+        }
         track.push_encoded(bytes).await;
         Ok(())
     }
@@ -1422,6 +1431,30 @@ impl LiveSession {
         }
         track.transcript.status = TranscriptStatus::Provisional;
         track.processed_samples = end_samples;
+        let live_mode = if streaming { "streaming" } else { "windowed" };
+        let live_labels = [("sap.live.mode", live_mode)];
+        if let Some(first_chunk_at) = track.first_chunk_at {
+            let elapsed = first_chunk_at.elapsed().as_secs_f64();
+            let has_words = track
+                .transcript
+                .utterances
+                .iter()
+                .any(|utterance| !utterance.text.trim().is_empty());
+            if has_words && !track.first_words_recorded {
+                track.first_words_recorded = true;
+                sap_telemetry::record_histogram(
+                    sap_telemetry::spec::SAP_LIVE_TIME_TO_FIRST_WORDS,
+                    &live_labels,
+                    elapsed,
+                );
+            }
+            let audio_seconds = end_samples as f64 / 16_000.0;
+            sap_telemetry::record_histogram(
+                sap_telemetry::spec::SAP_LIVE_AUDIO_LAG,
+                &live_labels,
+                (elapsed - audio_seconds).max(0.0),
+            );
+        }
         let transcript = track.transcript.clone();
         let processed_samples = track.processed_samples;
         let current_removals = track.transcript.invented_text_removed;
@@ -1759,6 +1792,8 @@ mod tests {
             session: None,
             utterance: None,
             next_utterance_start_ms: 0,
+            first_chunk_at: None,
+            first_words_recorded: false,
             last_audited_removals: Default::default(),
             cache: None,
         };
@@ -1957,6 +1992,8 @@ mod tests {
             session: None,
             utterance: None,
             next_utterance_start_ms: 0,
+            first_chunk_at: None,
+            first_words_recorded: false,
         };
         let completed = track.apply_events(
             vec![
@@ -1993,6 +2030,8 @@ mod tests {
             session: None,
             utterance: None,
             next_utterance_start_ms: 0,
+            first_chunk_at: None,
+            first_words_recorded: false,
         };
         let mut completed = track.apply_events(
             vec![
@@ -2072,6 +2111,8 @@ mod tests {
             session: None,
             utterance: None,
             next_utterance_start_ms: 0,
+            first_chunk_at: None,
+            first_words_recorded: false,
         };
         disabled_track.apply_events(
             vec![

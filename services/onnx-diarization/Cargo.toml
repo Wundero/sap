@@ -21,6 +21,7 @@ hound = { workspace = true }
 async-trait = { workspace = true }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-cpu = { path = "../../crates/sap-cpu" }
+sap-telemetry = { path = "../../crates/sap-telemetry" }
 
 [dev-dependencies]
 serde_json = { workspace = true }

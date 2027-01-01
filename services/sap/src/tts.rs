@@ -110,9 +110,15 @@ impl TtsService {
         language: &str,
         voice: &str,
     ) -> Result<reqwest::Response, String> {
-        let mut request = self
-            .client
-            .post(format!("{}/v1/audio/speech", url.trim_end_matches('/')));
+        let mut call = sap_telemetry::model_call::ModelCall::start(
+            "synthesize",
+            crate::telemetry::model_name_from_url(url),
+            url,
+        );
+        let mut request = call.attach(
+            self.client
+                .post(format!("{}/v1/audio/speech", url.trim_end_matches('/'))),
+        );
         if let Some(token) = &self.internal_token {
             request = request.bearer_auth(token);
         }
@@ -128,8 +134,10 @@ impl TtsService {
             .await
             .map_err(|error| error.to_string())?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(format!("upstream returned {}", response.status()));
         }
+        call.success(None);
         Ok(response)
     }
 

@@ -21,6 +21,7 @@ use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_l
 
 use crate::scheduling::{SchedulingState, WorkClass};
 use crate::speaker_sources::SpeakerSource;
+use crate::telemetry::start_stage;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
@@ -86,6 +87,7 @@ impl WorkHandler for TranscriptionHandler {
     }
 
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let prepare_stage = start_stage("prepare");
         let owner = claim.resource_owner;
         let snapshot = self
             .store
@@ -230,7 +232,9 @@ impl WorkHandler for TranscriptionHandler {
             policy: stage_policy,
         };
         let mut shadow_payload: Option<(Vec<u8>, String)> = None;
+        prepare_stage.ok();
         let outcome: Result<HandlerOutcome, HandlerError> = async {
+            let transcribe_stage = start_stage("transcribe");
             let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
                 audio_store
                     .signed_get_url(&audio.object_key)
@@ -385,6 +389,8 @@ impl WorkHandler for TranscriptionHandler {
                 shadow_payload = Some((bytes, audio.media_type.clone()));
                 transcript
             };
+            transcribe_stage.ok();
+            let postprocess_stage = start_stage("postprocess");
             ensure_transcriber_provenance(&mut transcript, self.transcriber.as_ref());
             if filter_invented_text {
                 filter_transcript(&mut transcript, policy.keyterms.as_deref(), false);
@@ -420,6 +426,8 @@ impl WorkHandler for TranscriptionHandler {
                 .max()
                 .unwrap_or(0);
             let actual_seconds = i64::try_from(duration_ms.div_ceil(1000)).unwrap_or(i64::MAX);
+            postprocess_stage.ok();
+            let persist_stage = start_stage("persist");
             self.store
                 .complete_transcription_with_quota(
                     claim,
@@ -428,6 +436,7 @@ impl WorkHandler for TranscriptionHandler {
                 )
                 .await
                 .map_err(|error| HandlerError::new(error.to_string()))?;
+            persist_stage.ok();
             Ok(HandlerOutcome::Committed)
         }
         .await;
@@ -729,6 +738,7 @@ impl WorkHandler for TrackEchoHandler {
     }
 
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let stage = start_stage("track_echo");
         let owner = claim.resource_owner;
         let input: TrackEchoInput = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid track echo input: {error}")))?;
@@ -786,6 +796,7 @@ impl WorkHandler for TrackEchoHandler {
             .apply_track_echo(claim, relationship.local, &local_transcript)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        stage.ok();
         Ok(HandlerOutcome::Committed)
     }
 }
@@ -890,6 +901,7 @@ impl WorkHandler for AssembleSessionHandler {
     }
 
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let stage = start_stage("assemble_session");
         let owner = claim.resource_owner;
         let input: AssemblyInput = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid assembly input: {error}")))?;
@@ -978,6 +990,7 @@ impl WorkHandler for AssembleSessionHandler {
                 tracing::warn!(%error, "failed to delete assembled track object");
             }
         }
+        stage.ok();
         Ok(HandlerOutcome::Committed)
     }
 }

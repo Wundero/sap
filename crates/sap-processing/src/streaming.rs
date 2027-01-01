@@ -218,6 +218,11 @@ impl WebSocketStreamingSession {
             })?;
             request.headers_mut().insert("x-language", value);
         }
+        if let Some(traceparent) = sap_telemetry::current_traceparent()
+            && let Ok(value) = HeaderValue::from_str(&traceparent)
+        {
+            request.headers_mut().insert("traceparent", value);
+        }
         let socket = match tokio::time::timeout(connect_timeout, connect_async(request)).await {
             Ok(Ok((socket, _))) => socket,
             Ok(Err(error)) => {

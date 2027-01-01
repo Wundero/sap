@@ -12,7 +12,9 @@ import logging
 from collections.abc import Mapping
 from typing import AsyncIterator, Optional
 
+import time
 import uvicorn
+import telemetry
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
@@ -27,7 +29,9 @@ os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 
+telemetry.configure("vllm-qwen3-tts", "model")
 app = FastAPI(title="vllm-qwen3-tts")
+telemetry.instrument_app(app, "qwen3-tts")
 
 
 @app.middleware("http")
@@ -168,12 +172,14 @@ def _build_tts_prompt(model_path: str, text: str, voice: str, language: Optional
 def load_model():
     """Load the vLLM-Omni TTS engine from MODEL_PATH. Called lazily."""
     global engine, model_loaded
+    started = time.perf_counter()
     model_path = os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH)
     logger.info(f"Loading vLLM-Omni TTS engine from {model_path}...")
     try:
         from vllm_omni import AsyncOmni
     except ImportError as e:
         # Fail here, loudly — never silently fake audio in production.
+        telemetry.record_load("qwen3-tts", started, "load_error")
         logger.error(f"vLLM-Omni is not installed: {e}")
         raise
     try:
@@ -183,8 +189,10 @@ def load_model():
             enforce_eager=True,  # Disable CUDA graphs for audio models
         )
         model_loaded = True
+        telemetry.record_load("qwen3-tts", started)
         logger.info("TTS model loaded successfully")
     except Exception as e:
+        telemetry.record_load("qwen3-tts", started, "load_error")
         logger.error(f"Failed to load TTS model: {e}")
         raise
 
@@ -336,7 +344,12 @@ async def speech(request: SpeechRequest):
     _ensure_loaded()
     media_type = "audio/wav" if request.response_format == "wav" else "audio/ogg"
     return StreamingResponse(
-        synthesize(request.input, request.voice, request.language, request.response_format),
+        telemetry.wrap_audio_stream(
+            synthesize(request.input, request.voice, request.language, request.response_format),
+            "synthesize",
+            "qwen3-tts",
+            24000,
+        ),
         media_type=media_type,
     )
 

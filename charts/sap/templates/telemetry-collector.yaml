@@ -1,0 +1,91 @@
+{{- if .Values.telemetry.collector.enabled }}
+{{- $telemetry := .Values.telemetry }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sap.fullname" . }}-otel-collector
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: telemetry
+data:
+  config.yaml: |
+    {{- $telemetry.collector.config | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sap.fullname" . }}-otel-collector
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: telemetry
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "sap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: telemetry
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: telemetry
+    spec:
+      containers:
+        - name: collector
+          image: {{ $telemetry.collector.image.repository }}:{{ $telemetry.collector.image.tag }}
+          imagePullPolicy: {{ $telemetry.collector.image.pullPolicy }}
+          args: ["--config=/etc/otelcol-contrib/config.yaml"]
+          ports:
+            - name: otlp-http
+              containerPort: 4318
+            - name: otlp-grpc
+              containerPort: 4317
+            - name: prometheus
+              containerPort: 9464
+          resources:
+            {{- toYaml $telemetry.collector.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol-contrib/config.yaml
+              subPath: config.yaml
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "sap.fullname" . }}-otel-collector
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sap.fullname" . }}-otel-collector
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: telemetry
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sap.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: telemetry
+  ports:
+    - name: otlp-http
+      port: 4318
+      targetPort: otlp-http
+    - name: otlp-grpc
+      port: 4317
+      targetPort: otlp-grpc
+    - name: prometheus
+      port: 9464
+      targetPort: prometheus
+{{- end }}
+{{- if .Values.telemetry.dashboard.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sap.fullname" . }}-dashboard
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  sap-overview.json: |
+    {{- .Files.Get "files/grafana-dashboard.json" | nindent 4 }}
+{{- end }}

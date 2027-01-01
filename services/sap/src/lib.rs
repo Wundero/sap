@@ -38,6 +38,7 @@ pub mod settings;
 pub mod shutdown;
 pub mod snippets;
 pub mod speaker_sources;
+pub mod telemetry;
 pub mod tts;
 pub mod upload;
 pub mod wake;

@@ -71,6 +71,7 @@ mod pipeline;
 mod registry;
 mod speaker_match;
 mod stages;
+mod telemetry;
 mod weights;
 
 pub mod batching;
@@ -3447,11 +3448,16 @@ impl Diarizer for HttpDiarizer {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+        let mut call =
+            crate::telemetry::ModelCall::start("diarize", self.model.model.clone(), &self.base_url);
         let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
+        let audio_seconds = wav_duration_ms(&wav).and_then(crate::telemetry::audio_seconds);
         let mut request = apply_bearer(
-            self.client
-                .post(format!("{}/diarize", self.base_url))
-                .body(wav.into_owned()),
+            call.attach(
+                self.client
+                    .post(format!("{}/diarize", self.base_url))
+                    .body(wav.into_owned()),
+            ),
             self.token.as_deref(),
         );
         if let Some(min) = policy.min_speakers {
@@ -3464,6 +3470,7 @@ impl Diarizer for HttpDiarizer {
             TranscribeError::new(format!("diarization request failed: {error}"))
         })?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(TranscribeError::new(format!(
                 "diarization service returned {}",
                 response.status()
@@ -3472,7 +3479,7 @@ impl Diarizer for HttpDiarizer {
         let parsed: DiarizeResponse = response.json().await.map_err(|error| {
             TranscribeError::new(format!("invalid diarization response: {error}"))
         })?;
-        Ok(parsed
+        let turns = parsed
             .turns
             .into_iter()
             .map(|turn| DiarizationTurn {
@@ -3480,7 +3487,9 @@ impl Diarizer for HttpDiarizer {
                 end_ms: seconds_to_ms(turn.end),
                 speaker: turn.speaker,
             })
-            .collect())
+            .collect();
+        call.success(audio_seconds);
+        Ok(turns)
     }
 
     fn model(&self) -> ModelInfo {
@@ -3973,17 +3982,21 @@ struct EmbedResponse {
 impl Embedder for HttpEmbedder {
     #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), media_type = audio.media_type))]
     async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
-        let response = apply_bearer(
+        let mut call =
+            crate::telemetry::ModelCall::start("embed", self.model.model.clone(), &self.base_url);
+        let audio_seconds = wav_duration_ms(audio.bytes).and_then(crate::telemetry::audio_seconds);
+        let request = call.attach(
             self.client
                 .post(format!("{}/embed", self.base_url))
                 .header("Content-Type", audio.media_type)
                 .body(audio.bytes.to_vec()),
-            self.token.as_deref(),
-        )
-        .send()
-        .await
-        .map_err(|error| TranscribeError::new(format!("embedding request failed: {error}")))?;
+        );
+        let response = apply_bearer(request, self.token.as_deref())
+            .send()
+            .await
+            .map_err(|error| TranscribeError::new(format!("embedding request failed: {error}")))?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(TranscribeError::new(format!(
                 "embedding service returned {}",
                 response.status()
@@ -3992,6 +4005,7 @@ impl Embedder for HttpEmbedder {
         let parsed: EmbedResponse = response.json().await.map_err(|error| {
             TranscribeError::new(format!("invalid embedding response: {error}"))
         })?;
+        call.success(audio_seconds);
         Ok(parsed.embedding)
     }
 
@@ -4879,6 +4893,11 @@ impl Transcriber for PrimaryHttpTranscriber {
     ) -> Result<Transcript, TranscribeError> {
         use base64::Engine as _;
 
+        let mut call = crate::telemetry::ModelCall::start(
+            "transcribe",
+            self.model.model.clone(),
+            &self.base_url,
+        );
         let audio_b64 = base64::engine::general_purpose::STANDARD.encode(audio.bytes);
         let mut content = vec![
             json!({"type": "audio", "audio": audio_b64}),
@@ -4909,7 +4928,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 )
             }));
         }
-        let response = apply_bearer(
+        let request = call.attach(
             self.client
                 .post(format!("{}/v1/chat/completions", self.base_url))
                 .json(&json!({
@@ -4920,12 +4939,13 @@ impl Transcriber for PrimaryHttpTranscriber {
                     "max_tokens": 1024,
                     "temperature": 0.0,
                 })),
-            self.token.as_deref(),
-        )
-        .send()
-        .await
-        .map_err(|error| TranscribeError::new(format!("primary ASR failed: {error}")))?;
+        );
+        let response = apply_bearer(request, self.token.as_deref())
+            .send()
+            .await
+            .map_err(|error| TranscribeError::new(format!("primary ASR failed: {error}")))?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(TranscribeError::new(format!(
                 "primary ASR returned {}",
                 response.status()
@@ -5040,6 +5060,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             utterance.language_confidence = Some(1.0);
         }
         transcript.update_language_summary();
+        call.success(crate::telemetry::audio_seconds(duration_ms));
         Ok(transcript)
     }
 
@@ -5258,10 +5279,17 @@ impl Transcriber for SecondaryHttpTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
+        let mut call = crate::telemetry::ModelCall::start(
+            "transcribe",
+            self.model.model.clone(),
+            &self.base_url,
+        );
         let mut request = apply_bearer(
-            self.client
-                .post(format!("{}/asr", self.base_url))
-                .header("X-Language", policy.language.as_deref().unwrap_or("auto")),
+            call.attach(
+                self.client
+                    .post(format!("{}/asr", self.base_url))
+                    .header("X-Language", policy.language.as_deref().unwrap_or("auto")),
+            ),
             self.token.as_deref(),
         );
         if !policy.hints.is_empty() {
@@ -5284,11 +5312,13 @@ impl Transcriber for SecondaryHttpTranscriber {
             .await
             .map_err(|error| TranscribeError::new(format!("ASR request failed: {error}")))?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(TranscribeError::new(format!(
                 "ASR service returned {}",
                 response.status()
             )));
         }
+        let audio_seconds = wav_duration_ms(audio.bytes).and_then(crate::telemetry::audio_seconds);
         let parsed: Response = response
             .json()
             .await
@@ -5336,6 +5366,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             languages: Vec::new(),
         };
         transcript.update_language_summary();
+        call.success(audio_seconds);
         Ok(transcript)
     }
 
@@ -5356,17 +5387,23 @@ impl Transcriber for SecondaryHttpTranscriber {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let response = apply_bearer(
+        let mut call = crate::telemetry::ModelCall::start(
+            "transcribe",
+            self.model.model.clone(),
+            &self.base_url,
+        );
+        let request = call.attach(
             self.client
                 .post(format!("{}/asr/source", self.base_url))
                 .header("X-Language", policy.language.as_deref().unwrap_or("auto"))
                 .json(&json!({"url": url, "language": policy.language, "hints": policy.hints})),
-            self.token.as_deref(),
-        )
-        .send()
-        .await
-        .map_err(|error| TranscribeError::new(format!("source ASR failed: {error}")))?;
+        );
+        let response = apply_bearer(request, self.token.as_deref())
+            .send()
+            .await
+            .map_err(|error| TranscribeError::new(format!("source ASR failed: {error}")))?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(TranscribeError::new(format!(
                 "source ASR returned {}",
                 response.status()
@@ -5415,6 +5452,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             languages: Vec::new(),
         };
         transcript.update_language_summary();
+        call.success((end_ms > 0).then_some(end_ms as f64 / 1000.0));
         Ok(transcript)
     }
 

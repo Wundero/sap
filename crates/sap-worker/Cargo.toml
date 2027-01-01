@@ -9,6 +9,7 @@ tracing.workspace = true
 async-trait.workspace = true
 sap-domain = { path = "../sap-domain" }
 sap-store = { path = "../sap-store" }
+sap-telemetry = { path = "../sap-telemetry" }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

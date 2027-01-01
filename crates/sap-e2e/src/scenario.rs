@@ -346,6 +346,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         speech_second_check: Default::default(),
         filter_invented_text: true,
         audit: Default::default(),
+        settings: Default::default(),
         scheduling: Default::default(),
         shutdown: shutdown.clone(),
     });

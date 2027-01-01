@@ -1,0 +1,236 @@
+{
+  "resource_attributes": [
+    "service.name",
+    "service.version",
+    "service.instance.id",
+    "service.namespace",
+    "deployment.environment.name",
+    "telemetry.sdk.name",
+    "telemetry.sdk.language"
+  ],
+  "disallowed_label_tokens": [
+    "tenant",
+    "app",
+    "user",
+    "recording",
+    "session",
+    "transcript",
+    "prompt",
+    "speaker",
+    "email",
+    "cookie",
+    "credential",
+    "secret",
+    "authorization",
+    "password"
+  ],
+  "sensitive_attributes": [
+    "transcript",
+    "prompt",
+    "speaker_name",
+    "speaker_names",
+    "user_ref",
+    "user_reference",
+    "content",
+    "text",
+    "authorization",
+    "cookie",
+    "audio_base64",
+    "email",
+    "secret",
+    "password"
+  ],
+  "metrics": {
+    "http.server.request.duration": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "http.request.method",
+        "http.route",
+        "http.response.status_code"
+      ]
+    },
+    "http.server.active_requests": {
+      "unit": "1",
+      "kind": "updown_counter",
+      "labels": [
+        "http.request.method",
+        "http.route"
+      ]
+    },
+    "sap.api.requests": {
+      "unit": "1",
+      "kind": "counter",
+      "labels": [
+        "http.request.method",
+        "http.route",
+        "http.response.status_code"
+      ]
+    },
+    "sap.api.errors": {
+      "unit": "1",
+      "kind": "counter",
+      "labels": [
+        "http.request.method",
+        "http.route",
+        "http.response.status_code"
+      ]
+    },
+    "sap.api.websockets.open": {
+      "unit": "1",
+      "kind": "updown_counter",
+      "labels": [
+        "sap.websocket.operation"
+      ]
+    },
+    "sap.live.time_to_first_words": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "sap.live.mode"
+      ]
+    },
+    "sap.live.audio_lag": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "sap.live.mode"
+      ]
+    },
+    "sap.live.reconnects": {
+      "unit": "1",
+      "kind": "counter",
+      "labels": [
+        "sap.websocket.operation"
+      ]
+    },
+    "sap.jobs.queue.depth": {
+      "unit": "1",
+      "kind": "gauge",
+      "labels": [
+        "queue",
+        "work_kind",
+        "state"
+      ]
+    },
+    "sap.jobs.queue.oldest_age": {
+      "unit": "s",
+      "kind": "gauge",
+      "labels": [
+        "queue",
+        "work_kind"
+      ]
+    },
+    "sap.jobs.queue.age": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "queue",
+        "work_kind"
+      ]
+    },
+    "sap.jobs.completed": {
+      "unit": "1",
+      "kind": "counter",
+      "labels": [
+        "queue",
+        "work_kind"
+      ]
+    },
+    "sap.jobs.failures": {
+      "unit": "1",
+      "kind": "counter",
+      "labels": [
+        "queue",
+        "work_kind",
+        "error.type"
+      ]
+    },
+    "sap.jobs.retries": {
+      "unit": "1",
+      "kind": "counter",
+      "labels": [
+        "queue",
+        "work_kind"
+      ]
+    },
+    "sap.worker.stage.duration": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "stage",
+        "status"
+      ]
+    },
+    "gen_ai.client.operation.duration": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model",
+        "status",
+        "error.type"
+      ]
+    },
+    "gen_ai.server.request.duration": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model",
+        "status",
+        "error.type"
+      ]
+    },
+    "sap.model.audio.seconds": {
+      "unit": "s",
+      "kind": "counter",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.model.audio.throughput": {
+      "unit": "s/s",
+      "kind": "histogram",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.model.batch.size": {
+      "unit": "1",
+      "kind": "histogram",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model"
+      ]
+    },
+    "sap.model.load.duration": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "gen_ai.request.model",
+        "status"
+      ]
+    },
+    "sap.model.errors": {
+      "unit": "1",
+      "kind": "counter",
+      "labels": [
+        "gen_ai.operation.name",
+        "gen_ai.request.model",
+        "error.type"
+      ]
+    },
+    "db.client.operation.duration": {
+      "unit": "s",
+      "kind": "histogram",
+      "labels": [
+        "db.system",
+        "db.operation.name",
+        "status"
+      ]
+    }
+  }
+}

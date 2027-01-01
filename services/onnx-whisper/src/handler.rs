@@ -109,11 +109,35 @@ pub async fn transcribe(
     let offset_seconds = trimmed.start_seconds();
     let original_seconds = trimmed.original_duration_seconds();
 
-    let mut result = state
+    let started = std::time::Instant::now();
+    let audio_seconds =
+        (sample_rate > 0).then(|| trimmed.samples.len() as f64 / f64::from(sample_rate));
+    let mut result = match state
         .engine
         .recognize(&trimmed.samples, sample_rate, language)
         .await
-        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
+    {
+        Ok(result) => {
+            sap_telemetry::model_call::record_server_operation(
+                "transcribe",
+                "whisper-large-v3",
+                started.elapsed(),
+                audio_seconds,
+                None,
+            );
+            result
+        }
+        Err(err) => {
+            sap_telemetry::model_call::record_server_operation(
+                "transcribe",
+                "whisper-large-v3",
+                started.elapsed(),
+                audio_seconds,
+                Some("model_error"),
+            );
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, err));
+        }
+    };
     for token in &mut result.tokens {
         let start = (token.start + offset_seconds).clamp(0.0, original_seconds);
         let end = (token.end + offset_seconds).clamp(start, original_seconds.max(start));

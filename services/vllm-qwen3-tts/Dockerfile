@@ -12,7 +12,7 @@ RUN uv sync --frozen --no-dev --extra model
 # Fail image builds if the pinned vLLM/vLLM-Omni pair cannot import together.
 RUN CUDA_VISIBLE_DEVICES="" uv run --frozen --no-dev --extra model python -c \
     "import vllm, vllm_omni; from vllm_omni import AsyncOmni, Omni; assert vllm.__version__ == vllm_omni.__version__ == '0.34.0'"
-COPY serve.py .
+COPY telemetry.py serve.py .
 ENV MODEL_PATH=/models/qwen3-tts-1.7b
 ENV PORT=8000
 ENV VLLM_USE_FLASHINFER_SAMPLER=0

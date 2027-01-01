@@ -47,6 +47,7 @@ exceptions = [
   { allow = ["Unlicense"], crate = "pharos" },
   { allow = ["Unicode-3.0"], crate = "potential_utf" },
   { allow = ["CC0-1.0"], crate = "ppmd-rust" },
+  { allow = ["0BSD"], crate = "quoted_printable" },
   { allow = ["ISC"], crate = "ring" },
   { allow = ["ISC"], crate = "rustls-webpki" },
   { allow = ["BSD-3-Clause"], crate = "sha1_smol" },

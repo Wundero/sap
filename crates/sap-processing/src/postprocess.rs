@@ -658,6 +658,7 @@ mod tests {
             language: Some("fr".into()),
             language_confidence: Some(1.0),
             language_source: Some(sap_domain::LanguageSource::Detected),
+            echo: None,
         });
         transcript.utterances.push(Utterance {
             id: uuid::Uuid::new_v4(),
@@ -673,6 +674,7 @@ mod tests {
             language: None,
             language_confidence: None,
             language_source: None,
+            echo: None,
         });
         transcript.utterances.push(Utterance {
             id: uuid::Uuid::new_v4(),
@@ -688,6 +690,7 @@ mod tests {
             language: Some("en-US".into()),
             language_confidence: Some(1.0),
             language_source: Some(sap_domain::LanguageSource::Detected),
+            echo: None,
         });
         transcript.utterances.push(Utterance {
             id: uuid::Uuid::new_v4(),
@@ -703,6 +706,7 @@ mod tests {
             language: Some("   ".into()),
             language_confidence: Some(1.0),
             language_source: Some(sap_domain::LanguageSource::Detected),
+            echo: None,
         });
         postprocess_transcript(&mut transcript, &policy);
         assert_eq!(transcript.utterances[0].text, "hello");

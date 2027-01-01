@@ -297,6 +297,9 @@ mod tests {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         };
         let mut marked = kept.clone();
         marked.id = Uuid::new_v4();
@@ -315,6 +318,7 @@ mod tests {
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         };
         assert_eq!(transcript.view(false).utterances, vec![kept.clone()]);
         let review = transcript.view(true);
@@ -391,6 +395,7 @@ mod tests {
             language: language.map(str::to_owned),
             language_confidence: language.map(|_| 1.0),
             language_source: language.map(|_| LanguageSource::Detected),
+            echo: None,
         };
         let mut transcript = Transcript {
             status: TranscriptStatus::Final,

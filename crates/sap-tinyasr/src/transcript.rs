@@ -20,6 +20,7 @@ pub(crate) fn transcript_from_pieces(
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings,
+        languages: Vec::new(),
     }
 }
 
@@ -72,6 +73,9 @@ fn utterance_from_words(words: &[tinyasr::Word]) -> Option<Utterance> {
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
         echo: None,
+        language: None,
+        language_confidence: None,
+        language_source: None,
     })
 }
 

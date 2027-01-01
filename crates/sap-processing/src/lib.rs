@@ -6144,6 +6144,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                     language: None,
                     language_confidence: None,
                     language_source: None,
@@ -6371,6 +6372,7 @@ mod tests {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
                 language: None,
                 language_confidence: None,
                 language_source: None,
@@ -6486,6 +6488,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                     language: None,
                     language_confidence: None,
                     language_source: None,
@@ -6613,6 +6616,7 @@ mod tests {
             language: Some("fr".into()),
             language_confidence: Some(0.75),
             language_source: Some(sap_domain::LanguageSource::Detected),
+            echo: None,
         }];
         assign_speakers(
             &mut utterances,
@@ -6891,6 +6895,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                     language: None,
                     language_confidence: None,
                     language_source: None,
@@ -7061,6 +7066,7 @@ mod tests {
             language: Some("en".into()),
             language_confidence: Some(1.0),
             language_source: Some(sap_domain::LanguageSource::Detected),
+            echo: None,
         };
         let second = Utterance {
             id: uuid::Uuid::new_v4(),
@@ -7083,6 +7089,7 @@ mod tests {
             language: Some("en".into()),
             language_confidence: Some(1.0),
             language_source: Some(sap_domain::LanguageSource::Detected),
+            echo: None,
         };
         let merged = merge_segment_utterances(vec![first, second]).unwrap();
         assert_eq!(merged.text, "hello world");

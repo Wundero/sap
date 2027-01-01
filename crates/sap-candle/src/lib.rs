@@ -3,7 +3,6 @@
 //! The first implementation is Whisper ASR. Qwen3-ASR's audio encoder is not yet
 //! implemented in Candle; see `docs/candle-inference.md` for the port assessment.
 
-mod assets;
 mod whisper;
 
 use std::sync::Arc;
@@ -14,7 +13,7 @@ use sap_domain::Transcript;
 use sap_processing::{
     AsrStage, AudioInput, BackendFactory, BackendOptions, BackendRegistry, BoundAsr,
     FaultIsolatedTranscriber, ModelBinding, ModelError, StageKind, TranscribeError,
-    TranscribePolicy, Transcriber, decode_pcm16k,
+    TranscribePolicy, Transcriber, decode_pcm16k, prepare_model_assets,
 };
 use whisper::WhisperEngine;
 
@@ -114,7 +113,7 @@ impl BackendFactory for CandleBackendFactory {
                 "native backend requires a verified cached weights path; ensure pipeline weights are prepared before building",
             ));
         };
-        let assets = assets::prepare_assets(weights_path)
+        let assets = prepare_model_assets(weights_path)
             .map_err(|message| Self::unavailable(&binding, StageKind::Asr, message))?;
         let engine = WhisperEngine::load(&assets)
             .map_err(|message| Self::unavailable(&binding, StageKind::Asr, message))?;

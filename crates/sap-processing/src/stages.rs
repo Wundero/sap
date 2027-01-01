@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use crate::registry::{BackendKind, ModelBinding, ModelError, SidecarProtocol, StageKind};
 use crate::{
     AudioInput, DiarizationTurn, Diarizer, HttpDiarizer, PrimaryHttpTranscriber,
-    SecondaryHttpTranscriber, TranscribeError, TranscribePolicy, Transcriber,
+    SecondaryHttpTranscriber, StreamingSession, TranscribeError, TranscribePolicy, Transcriber,
 };
 
 /// Metadata identifying the immutable model behind a stage.
@@ -114,6 +114,29 @@ impl Transcriber for BoundAsr {
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         self.inner.transcribe_source(url, policy).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.inner.model_identity()
+    }
+
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
+        self.inner.open_stream(language).await
     }
 }
 
@@ -336,6 +359,75 @@ impl Transcriber for FaultIsolatedTranscriber {
                 format!("in-process model task failed: {error}")
             })
         })?
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.inner.model_identity()
+    }
+
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
+        let permit = self.permit().await?;
+        let inner = self.inner.clone();
+        let language = language.map(str::to_owned);
+        let mut handle = tokio::spawn(async move {
+            let stream = inner.open_stream(language.as_deref()).await?;
+            Ok::<Box<dyn StreamingSession>, TranscribeError>(Box::new(PermittedStreamingSession {
+                inner: stream,
+                permit: Some(permit),
+            }))
+        });
+        match tokio::time::timeout(self.queue_timeout, &mut handle).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => Err(TranscribeError::new(if error.is_panic() {
+                "in-process model panicked while opening a stream".to_owned()
+            } else {
+                format!("in-process model stream task failed: {error}")
+            })),
+            Err(_) => {
+                handle.abort();
+                Err(TranscribeError::new(format!(
+                    "in-process model stream open timed out after {} ms",
+                    self.queue_timeout.as_millis()
+                )))
+            }
+        }
+    }
+}
+
+struct PermittedStreamingSession {
+    inner: Box<dyn StreamingSession>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+#[async_trait]
+impl StreamingSession for PermittedStreamingSession {
+    async fn push_pcm(&mut self, pcm: &[i16]) -> Result<Vec<crate::StreamEvent>, TranscribeError> {
+        self.inner.push_pcm(pcm).await
+    }
+
+    async fn finish(&mut self) -> Result<Vec<crate::StreamEvent>, TranscribeError> {
+        let result = self.inner.finish().await;
+        self.permit.take();
+        result
+    }
+
+    fn last_first_text_ms(&self) -> Option<u64> {
+        self.inner.last_first_text_ms()
     }
 }
 

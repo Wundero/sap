@@ -232,6 +232,17 @@ echo "    --include 've.pt' 't3_mtl23ls_v2.safetensors' 's3gen.pt' 'grapheme_mtl
 echo "  Fine-tuned presets are staged under $MODELS_DIR/chatterbox-finetunes (populated at build time)."
 echo "  NEVER download at runtime — models must be baked into Docker images."
 
+# --- tinyasr packs (opt-in: only packs listed in TINYASR_PACKS) ---
+# Example: TINYASR_PACKS=kk-ky,tr-az scripts/fetch-models.sh
+TINYASR_DIR="$MODELS_DIR/tinyasr"
+if [ -n "${TINYASR_PACKS:-}" ]; then
+    python3 "$SCRIPT_DIR/fetch_tinyasr_packs.py" \
+        --packs "$TINYASR_PACKS" \
+        --dest "$TINYASR_DIR"
+else
+    echo "tinyasr: no packs configured (set TINYASR_PACKS); skipping packs"
+fi
+
 # --- Verification ---
 echo ""
 echo "Verifying model directories..."

@@ -23,10 +23,12 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 toml = "1"
+tar = { version = "0.4", default-features = false }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+tempfile = "3"
 wiremock.workspace = true

@@ -117,15 +117,16 @@ export class TinyAsrWorkerBackend implements TinyAsrBackend {
     threads?: number,
     fallbackWasm?: ArrayBuffer | Uint8Array,
   ): Promise<void> {
+    // Copy before transfer so caller buffers remain valid if Worker init fails and we fall back.
     const buffer =
       wasm instanceof ArrayBuffer
-        ? wasm
+        ? wasm.slice(0)
         : wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength);
     const fallback =
       fallbackWasm === undefined
         ? undefined
         : fallbackWasm instanceof ArrayBuffer
-          ? fallbackWasm
+          ? fallbackWasm.slice(0)
           : fallbackWasm.buffer.slice(
               fallbackWasm.byteOffset,
               fallbackWasm.byteOffset + fallbackWasm.byteLength,

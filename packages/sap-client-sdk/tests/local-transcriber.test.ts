@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { TinyAsrDirectBackend, TinyAsrWorkerBackend } from "../src/tinyasr-backend";
 import {
   LocalModelRegistry,
   PINNED_MODEL_FILES,
@@ -882,6 +884,55 @@ test("auto prefetch with expectedLanguages works offline for the detected langua
     if (originalNavigator === undefined) Reflect.deleteProperty(globalThis, "navigator");
     else Object.defineProperty(globalThis, "navigator", originalNavigator);
   }
+});
+
+test("worker init transfers copies so a failed Worker can fall back to the direct engine", async () => {
+  const wasmBytes = readFileSync(new URL("../assets/tinyasr/tinyasr.wasm", import.meta.url));
+  const wasm = wasmBytes.buffer.slice(
+    wasmBytes.byteOffset,
+    wasmBytes.byteOffset + wasmBytes.byteLength,
+  );
+  const fallbackWasm = wasm.slice(0);
+  const transferred: Array<{ wasm: number; fallbackWasm: number }> = [];
+  const worker = {
+    onmessage: null as ((event: { data: unknown }) => void) | null,
+    onerror: null as ((event: unknown) => void) | null,
+    postMessage(message: unknown, transfer?: readonly Transferable[]) {
+      const request = message as {
+        id: number;
+        type: string;
+        wasm?: ArrayBuffer;
+        fallbackWasm?: ArrayBuffer;
+      };
+      if (request.type === "init") {
+        transferred.push({
+          wasm: request.wasm?.byteLength ?? 0,
+          fallbackWasm: request.fallbackWasm?.byteLength ?? 0,
+        });
+        // Model browser transfer semantics: transferring detaches the sent buffers.
+        structuredClone(message, { transfer: [...(transfer ?? [])] });
+        queueMicrotask(() =>
+          worker.onmessage?.({
+            data: { id: request.id, ok: false, error: "worker unavailable" },
+          }),
+        );
+      }
+    },
+    terminate() {},
+  };
+  const backend = new TinyAsrWorkerBackend(worker);
+  await expect(backend.init(wasm, 1, fallbackWasm)).rejects.toThrow("worker unavailable");
+
+  // The worker received bytes and detached its own copies; local buffers stay usable.
+  expect(transferred).toEqual([
+    { wasm: wasmBytes.byteLength, fallbackWasm: wasmBytes.byteLength },
+  ]);
+  expect(wasm.byteLength).toBe(wasmBytes.byteLength);
+  expect(fallbackWasm.byteLength).toBe(wasmBytes.byteLength);
+  const direct = new TinyAsrDirectBackend();
+  await direct.init(wasm);
+  await direct.init(fallbackWasm);
+  await direct.close();
 });
 
 test("pinned tinyasr files and pack metadata stay aligned", () => {

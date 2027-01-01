@@ -625,6 +625,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getCosts: {
+    operationId: "getCosts",
+    method: "GET",
+    path: "/v1/costs",
+    summary: "Read tenant costs",
+    tag: "reporting",
+    pathParams: [],
+    queryParams: ["from", "to", "recorded_from", "recorded_to", "app_id", "user_id", "user_reference", "recording_id", "resource_type", "operation", "adjustments_only", "step", "group_by", "limit", "cursor", "format"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getJob: {
     operationId: "getJob",
     method: "GET",
@@ -697,6 +712,21 @@ export const operations = {
     hasRequestBody: false,
     requestContentType: null,
     responseContentType: "application/octet-stream",
+    successStatus: 200,
+    websocket: false,
+  },
+  getRecordingCost: {
+    operationId: "getRecordingCost",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}/cost",
+    summary: "Read a recording's cost and finality",
+    tag: "reporting",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
     successStatus: 200,
     websocket: false,
   },
@@ -783,6 +813,21 @@ export const operations = {
     tag: "speakers",
     pathParams: ["speaker_id"],
     queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getUsage: {
+    operationId: "getUsage",
+    method: "GET",
+    path: "/v1/usage",
+    summary: "Read tenant usage",
+    tag: "reporting",
+    pathParams: [],
+    queryParams: ["from", "to", "recorded_from", "recorded_to", "app_id", "user_id", "user_reference", "recording_id", "resource_type", "operation", "adjustments_only", "step", "group_by", "limit", "cursor", "format"],
     headerParams: ["Sap-User-Reference"],
     hasRequestBody: false,
     requestContentType: null,
@@ -1468,17 +1513,20 @@ export interface GeneratedClient {
   getAppKey(...args: OperationArgs<"getAppKey">): Promise<OperationResponse<"getAppKey">>;
   getAppOAuthClient(...args: OperationArgs<"getAppOAuthClient">): Promise<OperationResponse<"getAppOAuthClient">>;
   getConversation(...args: OperationArgs<"getConversation">): Promise<OperationResponse<"getConversation">>;
+  getCosts(...args: OperationArgs<"getCosts">): Promise<OperationResponse<"getCosts">>;
   getJob(...args: OperationArgs<"getJob">): Promise<OperationResponse<"getJob">>;
   getLimits(...args: OperationArgs<"getLimits">): Promise<OperationResponse<"getLimits">>;
   getModelFile(...args: OperationArgs<"getModelFile">): Promise<OperationResponse<"getModelFile">>;
   getRecording(...args: OperationArgs<"getRecording">): Promise<OperationResponse<"getRecording">>;
   getRecordingAudio(...args: OperationArgs<"getRecordingAudio">): Promise<OperationResponse<"getRecordingAudio">>;
+  getRecordingCost(...args: OperationArgs<"getRecordingCost">): Promise<OperationResponse<"getRecordingCost">>;
   getRecordingTranscript(...args: OperationArgs<"getRecordingTranscript">): Promise<OperationResponse<"getRecordingTranscript">>;
   getRegisteredOAuthClient(...args: OperationArgs<"getRegisteredOAuthClient">): Promise<OperationResponse<"getRegisteredOAuthClient">>;
   getRegistrationToken(...args: OperationArgs<"getRegistrationToken">): Promise<OperationResponse<"getRegistrationToken">>;
   getSession(...args: OperationArgs<"getSession">): Promise<OperationResponse<"getSession">>;
   getSessionTranscript(...args: OperationArgs<"getSessionTranscript">): Promise<OperationResponse<"getSessionTranscript">>;
   getSpeaker(...args: OperationArgs<"getSpeaker">): Promise<OperationResponse<"getSpeaker">>;
+  getUsage(...args: OperationArgs<"getUsage">): Promise<OperationResponse<"getUsage">>;
   health(...args: OperationArgs<"health">): Promise<OperationResponse<"health">>;
   listAppDestinations(...args: OperationArgs<"listAppDestinations">): Promise<OperationResponse<"listAppDestinations">>;
   listAppKeys(...args: OperationArgs<"listAppKeys">): Promise<OperationResponse<"listAppKeys">>;
@@ -1640,17 +1688,20 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getAppKey: (...args) => executeOperation(options, "getAppKey", ...args),
     getAppOAuthClient: (...args) => executeOperation(options, "getAppOAuthClient", ...args),
     getConversation: (...args) => executeOperation(options, "getConversation", ...args),
+    getCosts: (...args) => executeOperation(options, "getCosts", ...args),
     getJob: (...args) => executeOperation(options, "getJob", ...args),
     getLimits: (...args) => executeOperation(options, "getLimits", ...args),
     getModelFile: (...args) => executeOperation(options, "getModelFile", ...args),
     getRecording: (...args) => executeOperation(options, "getRecording", ...args),
     getRecordingAudio: (...args) => executeOperation(options, "getRecordingAudio", ...args),
+    getRecordingCost: (...args) => executeOperation(options, "getRecordingCost", ...args),
     getRecordingTranscript: (...args) => executeOperation(options, "getRecordingTranscript", ...args),
     getRegisteredOAuthClient: (...args) => executeOperation(options, "getRegisteredOAuthClient", ...args),
     getRegistrationToken: (...args) => executeOperation(options, "getRegistrationToken", ...args),
     getSession: (...args) => executeOperation(options, "getSession", ...args),
     getSessionTranscript: (...args) => executeOperation(options, "getSessionTranscript", ...args),
     getSpeaker: (...args) => executeOperation(options, "getSpeaker", ...args),
+    getUsage: (...args) => executeOperation(options, "getUsage", ...args),
     health: (...args) => executeOperation(options, "health", ...args),
     listAppDestinations: (...args) => executeOperation(options, "listAppDestinations", ...args),
     listAppKeys: (...args) => executeOperation(options, "listAppKeys", ...args),

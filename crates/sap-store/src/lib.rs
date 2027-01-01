@@ -20,6 +20,7 @@ mod reporting;
 mod settings;
 mod storage;
 mod tenant_apps;
+mod tenant_reporting;
 mod tenants;
 mod webhooks;
 
@@ -90,6 +91,10 @@ pub use webhooks::{
 pub use recordings::{
     PrunedObjects, RecordingDeletion, RecordingEventRecord, RecordingRecord, UploadPartProgress,
     create_recording_tx, create_session_transcription_jobs_tx, progress_from_chunks,
+};
+pub use tenant_reporting::{
+    CostReportRow, RecordingCostAdjustment, RecordingCostRecord, RecordingCostStatus, ReportGroup,
+    ReportPage, ReportQuery, ReportStep, UsageReportRow, canonical_groups,
 };
 
 use std::collections::HashMap;

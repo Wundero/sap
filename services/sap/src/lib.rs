@@ -34,6 +34,7 @@ pub mod quotas;
 pub mod recording_stream;
 pub mod recordings;
 pub mod reembedding;
+pub mod reporting;
 pub mod retention;
 pub mod rolling;
 pub mod session;

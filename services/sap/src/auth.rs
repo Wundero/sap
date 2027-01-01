@@ -236,6 +236,40 @@ impl Caller {
             .or(self.user_reference.as_deref())
     }
 
+    /// Resolves the tenant/app reporting scope for usage and cost routes.
+    ///
+    /// App credentials require `metrics:read` and are bounded to their own app.
+    /// Tenant admin credentials require `usage:read` (or `metrics:read`) and see
+    /// every app in their tenant. Delegated grants and admin credentials cannot
+    /// read tenant reporting.
+    pub fn reporting_scope(&self) -> Result<(TenantId, Option<AppId>), AuthError> {
+        if self.grant.is_some() {
+            return Err(AuthError::Forbidden);
+        }
+        match self.role {
+            Role::TenantAdmin => {
+                if self.app_id.is_some() {
+                    return Err(AuthError::Forbidden);
+                }
+                let tenant_id = self.tenant_id.ok_or(AuthError::Forbidden)?;
+                if self.scopes.contains("usage:read") || self.scopes.contains("metrics:read") {
+                    Ok((tenant_id, None))
+                } else {
+                    Err(AuthError::Forbidden)
+                }
+            }
+            Role::Member => {
+                let owner = self.owner()?;
+                if self.scopes.contains("metrics:read") {
+                    Ok((owner.tenant_id, Some(owner.app_id)))
+                } else {
+                    Err(AuthError::Forbidden)
+                }
+            }
+            Role::Sysadmin | Role::Viewer => Err(AuthError::Forbidden),
+        }
+    }
+
     /// Checks an operation that may only be performed with an app credential.
     pub fn require(&self, action: Action) -> Result<(), AuthError> {
         if self.grant.is_some() {
@@ -1055,5 +1089,44 @@ mod tests {
             ..caller(Role::Sysadmin, &["apps:manage", "clients:manage"])
         };
         assert!(oauth_admin.require(Action::Admin).is_err());
+    }
+
+    #[test]
+    fn reporting_scope_requires_scope_and_rejects_grants() {
+        let app = caller(Role::Member, &["metrics:read"]);
+        let (tenant_id, app_id) = app.reporting_scope().unwrap();
+        assert_eq!(Some(tenant_id), app.tenant_id);
+        assert_eq!(app_id, app.app_id);
+
+        let no_scope = caller(Role::Member, &["jobs:read"]);
+        assert!(no_scope.reporting_scope().is_err());
+
+        let tenant_admin = Caller {
+            role: Role::TenantAdmin,
+            app_id: None,
+            ..caller(Role::TenantAdmin, &["usage:read"])
+        };
+        let (tenant_id, app_id) = tenant_admin.reporting_scope().unwrap();
+        assert_eq!(Some(tenant_id), tenant_admin.tenant_id);
+        assert_eq!(app_id, None);
+
+        let tenant_no_scope = Caller {
+            role: Role::TenantAdmin,
+            app_id: None,
+            ..caller(Role::TenantAdmin, &[])
+        };
+        assert!(tenant_no_scope.reporting_scope().is_err());
+
+        let grant = Caller {
+            grant: Some(GrantBinding {
+                id: uuid::Uuid::new_v4(),
+                resource_kind: ResourceKind::Recording,
+                resource_id: uuid::Uuid::new_v4(),
+                user_ref: "user".into(),
+                expires_in: Duration::from_secs(60),
+            }),
+            ..app
+        };
+        assert!(grant.reporting_scope().is_err());
     }
 }

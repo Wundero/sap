@@ -909,3 +909,94 @@ export interface ManagementHistoryPage {
   items: ManagementEvent[];
   next_cursor: number | null;
 }
+
+export type ReportStep = "hour" | "day" | "month";
+export type ReportGroup = "time" | "app" | "user" | "recording" | "resource_type";
+
+export interface UsageQuery {
+  from?: string;
+  to?: string;
+  recordedFrom?: string;
+  recordedTo?: string;
+  appId?: string;
+  userId?: string;
+  userReference?: string;
+  recordingId?: string;
+  resourceType?: string;
+  operation?: string;
+  adjustmentsOnly?: boolean;
+  step?: ReportStep;
+  groupBy?: ReportGroup[] | string;
+  limit?: number;
+  cursor?: string;
+}
+
+export type CostQuery = UsageQuery;
+
+export interface UsageReportRow {
+  bucket_start: string | null;
+  app_id: string | null;
+  user_id: string | null;
+  user_reference: string | null;
+  recording_id: string | null;
+  resource_type: string | null;
+  quantity: number;
+  adjustment_quantity: number;
+  adjustments_count: number;
+  estimated: boolean;
+  latest_recorded_at: string | null;
+}
+
+export interface UsageReport {
+  rows: UsageReportRow[];
+  next_cursor: string | null;
+  group_by: string[];
+  step: string;
+  dollars_enabled: boolean;
+}
+
+export interface CostReportRow {
+  bucket_start: string | null;
+  app_id: string | null;
+  user_id: string | null;
+  user_reference: string | null;
+  recording_id: string | null;
+  resource_type: string | null;
+  quantity: string;
+  amount_usd: string;
+  adjustments_usd: string;
+  adjustments_count: number;
+  provisional: boolean;
+  unpriced: boolean;
+  latest_recorded_at: string | null;
+}
+
+export interface CostReport {
+  rows: CostReportRow[];
+  next_cursor: string | null;
+  group_by: string[];
+  step: string;
+  dollars_enabled: boolean;
+}
+
+export type RecordingCostStatus = "provisional" | "final" | "adjusted";
+
+export interface RecordingCostAdjustment {
+  occurred_at: string;
+  recorded_at: string;
+  amount_usd: string;
+  reason: string;
+  resource_type: string;
+}
+
+export interface RecordingCost {
+  recording_id: string;
+  status: RecordingCostStatus;
+  currency: string;
+  amount_usd: string;
+  original_amount_usd: string;
+  adjustment_amount_usd: string;
+  unpriced: boolean;
+  adjustments: RecordingCostAdjustment[];
+  latest_recorded_at: string | null;
+}

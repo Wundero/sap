@@ -73,6 +73,22 @@ pub struct Config {
     pub usage: UsageConfig,
     pub network: NetworkClassifier,
     pub costs: sap_domain::cost::PriceBook,
+    pub reporting: ReportingConfig,
+}
+
+/// Deployment-wide reporting behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportingConfig {
+    /// Whether tenant reporting endpoints may return dollar amounts.
+    pub dollars_enabled: bool,
+}
+
+impl Default for ReportingConfig {
+    fn default() -> Self {
+        Self {
+            dollars_enabled: true,
+        }
+    }
 }
 
 /// Usage-ledger detail and rollup retention settings.
@@ -293,6 +309,13 @@ struct FileConfig {
     network: NetworkFileConfig,
     #[serde(default)]
     costs: sap_domain::cost::PriceBook,
+    #[serde(default)]
+    reporting: ReportingFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct ReportingFileConfig {
+    dollars_enabled: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -828,6 +851,7 @@ impl Config {
         let usage = build_usage_config(file.usage)?;
         let network = build_network_config(file.network)?;
         let costs = build_costs_config(file.costs, network.region.as_deref())?;
+        let reporting = build_reporting_config(file.reporting)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -915,6 +939,7 @@ impl Config {
             usage,
             network,
             costs,
+            reporting,
         })
     }
 }
@@ -1022,6 +1047,13 @@ fn build_costs_config(
         .validate()
         .map_err(|error| format!("invalid costs configuration: {error}"))?;
     Ok(costs)
+}
+
+fn build_reporting_config(config: ReportingFileConfig) -> Result<ReportingConfig, String> {
+    let dollars_enabled = parse_env_bool("SAP_REPORTING_DOLLARS_ENABLED")?
+        .or(config.dollars_enabled)
+        .unwrap_or(true);
+    Ok(ReportingConfig { dollars_enabled })
 }
 
 fn build_usage_config(config: UsageFileConfig) -> Result<UsageConfig, String> {
@@ -2250,6 +2282,28 @@ sha256 = "{}"
         assert_eq!(
             build_usage_config(UsageFileConfig::default()).unwrap(),
             UsageConfig::default()
+        );
+    }
+
+    #[test]
+    fn reporting_dollars_enabled_defaults_on_and_parses_off() {
+        let defaulted: FileConfig = toml::from_str("").unwrap();
+        assert!(
+            build_reporting_config(defaulted.reporting)
+                .unwrap()
+                .dollars_enabled
+        );
+        let disabled: FileConfig = toml::from_str(
+            r#"
+            [reporting]
+            dollars_enabled = false
+            "#,
+        )
+        .unwrap();
+        assert!(
+            !build_reporting_config(disabled.reporting)
+                .unwrap()
+                .dollars_enabled
         );
     }
 

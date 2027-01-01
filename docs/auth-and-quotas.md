@@ -53,7 +53,11 @@ App scopes are `audio:write`, `jobs:read`, `live:use`, `snippets:write`, `tts:us
 `compliance:override`. Tenant-level scopes are `apps:manage`, `clients:manage`,
 `usage:read`, and `limits:manage`. Role checks and scope checks are separate; both must pass.
 Revoking a grant requires `grants:manage`; loosening a session above the deployment default
-compliance level requires `compliance:override`.
+compliance level requires `compliance:override`. Tenant reporting routes require
+`metrics:read` for app credentials or `usage:read` (or `metrics:read`) for a
+`tenant_admin` credential; app callers are bounded to their app and tenant admins
+to their tenant. Delegated grants are rejected on reporting routes. See
+[tenant-reporting.md](tenant-reporting.md).
 
 ## Tenants and lifecycle
 

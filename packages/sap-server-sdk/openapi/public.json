@@ -551,6 +551,138 @@
         ],
         "type": "object"
       },
+      "CostReportResponse": {
+        "description": "Tenant cost report response.",
+        "properties": {
+          "dollars_enabled": {
+            "description": "Whether dollar reporting is enabled for this deployment.",
+            "type": "boolean"
+          },
+          "group_by": {
+            "description": "Applied grouping keys in canonical order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Cursor for the next page, when more rows exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "description": "Grouped cost rows.",
+            "items": {
+              "$ref": "#/components/schemas/CostReportRow"
+            },
+            "type": "array"
+          },
+          "step": {
+            "description": "Applied time bucket step.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rows",
+          "group_by",
+          "step",
+          "dollars_enabled"
+        ],
+        "type": "object"
+      },
+      "CostReportRow": {
+        "description": "One grouped cost row in a tenant cost report.",
+        "properties": {
+          "adjustments_count": {
+            "description": "Number of adjustment rows included.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "adjustments_usd": {
+            "description": "Signed tenant-price adjustments included in `amount_usd`.",
+            "type": "string"
+          },
+          "amount_usd": {
+            "description": "Tenant price including markup, including signed adjustments.",
+            "type": "string"
+          },
+          "app_id": {
+            "description": "Owning app id when grouped by app.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bucket_start": {
+            "description": "UTC time bucket start when grouped by time.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_recorded_at": {
+            "description": "Latest recorded-at timestamp in the group.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provisional": {
+            "description": "Whether any included line is provisional.",
+            "type": "boolean"
+          },
+          "quantity": {
+            "description": "Summed cost quantity.",
+            "type": "string"
+          },
+          "recording_id": {
+            "description": "Recording id when grouped by recording.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_type": {
+            "description": "Cost category when grouped by resource type.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unpriced": {
+            "description": "Whether any included line is unpriced.",
+            "type": "boolean"
+          },
+          "user_id": {
+            "description": "App-scoped internal user id when grouped by user.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_reference": {
+            "description": "App-scoped user reference when grouped by user (only for the owning app).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "quantity",
+          "amount_usd",
+          "adjustments_usd",
+          "adjustments_count",
+          "provisional",
+          "unpriced"
+        ],
+        "type": "object"
+      },
       "CreateAppKey": {
         "additionalProperties": false,
         "properties": {
@@ -3683,6 +3815,107 @@
         ],
         "type": "object"
       },
+      "RecordingCostAdjustment": {
+        "description": "One append-only adjustment on a recording's cost.",
+        "properties": {
+          "amount_usd": {
+            "description": "Signed tenant price including markup.",
+            "type": "string"
+          },
+          "occurred_at": {
+            "description": "Original occurrence time of the corrected usage.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Operator-provided correction reason.",
+            "type": "string"
+          },
+          "recorded_at": {
+            "description": "Time the adjustment was recorded.",
+            "type": "string"
+          },
+          "resource_type": {
+            "description": "Cost category of the adjustment.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurred_at",
+          "recorded_at",
+          "amount_usd",
+          "reason",
+          "resource_type"
+        ],
+        "type": "object"
+      },
+      "RecordingCostResponse": {
+        "description": "Tenant-visible cost and finality for one recording.",
+        "properties": {
+          "adjustment_amount_usd": {
+            "description": "Signed tenant price of adjustment rows.",
+            "type": "string"
+          },
+          "adjustments": {
+            "description": "Append-only adjustments in recorded order.",
+            "items": {
+              "$ref": "#/components/schemas/RecordingCostAdjustment"
+            },
+            "type": "array"
+          },
+          "amount_usd": {
+            "description": "Total tenant price including markup and signed adjustments.",
+            "type": "string"
+          },
+          "currency": {
+            "description": "Currency code; always USD.",
+            "type": "string"
+          },
+          "latest_recorded_at": {
+            "description": "Latest recorded-at timestamp for any included row.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original_amount_usd": {
+            "description": "Tenant price of original cost rows, excluding adjustments.",
+            "type": "string"
+          },
+          "recording_id": {
+            "description": "Recording id.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RecordingCostStatus",
+            "description": "Current finality status."
+          },
+          "unpriced": {
+            "description": "Whether any cost line is unpriced.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recording_id",
+          "status",
+          "currency",
+          "amount_usd",
+          "original_amount_usd",
+          "adjustment_amount_usd",
+          "unpriced",
+          "adjustments"
+        ],
+        "type": "object"
+      },
+      "RecordingCostStatus": {
+        "description": "Finality status of a recording's tenant cost.",
+        "enum": [
+          "provisional",
+          "final",
+          "adjusted"
+        ],
+        "type": "string"
+      },
       "RecordingEvent": {
         "properties": {
           "data": {
@@ -5360,6 +5593,130 @@
           "id",
           "size_bytes",
           "recording_id"
+        ],
+        "type": "object"
+      },
+      "UsageReportResponse": {
+        "description": "Tenant usage report response.",
+        "properties": {
+          "dollars_enabled": {
+            "description": "Whether dollar reporting is enabled for this deployment.",
+            "type": "boolean"
+          },
+          "group_by": {
+            "description": "Applied grouping keys in canonical order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Cursor for the next page, when more rows exist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "description": "Grouped usage rows.",
+            "items": {
+              "$ref": "#/components/schemas/UsageReportRow"
+            },
+            "type": "array"
+          },
+          "step": {
+            "description": "Applied time bucket step.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rows",
+          "group_by",
+          "step",
+          "dollars_enabled"
+        ],
+        "type": "object"
+      },
+      "UsageReportRow": {
+        "description": "One grouped usage row in a tenant usage report.",
+        "properties": {
+          "adjustment_quantity": {
+            "description": "Signed correction quantity included in `quantity`.",
+            "format": "double",
+            "type": "number"
+          },
+          "adjustments_count": {
+            "description": "Number of correction rows included.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "app_id": {
+            "description": "Owning app id when grouped by app.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bucket_start": {
+            "description": "UTC time bucket start when grouped by time.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "estimated": {
+            "description": "Whether any included usage row was estimated.",
+            "type": "boolean"
+          },
+          "latest_recorded_at": {
+            "description": "Latest recorded-at timestamp in the group.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "description": "Net quantity including signed corrections.",
+            "format": "double",
+            "type": "number"
+          },
+          "recording_id": {
+            "description": "Recording id when grouped by recording.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_type": {
+            "description": "Usage dimension when grouped by resource type.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_id": {
+            "description": "App-scoped internal user id when grouped by user.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_reference": {
+            "description": "App-scoped user reference when grouped by user (only for the owning app).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "quantity",
+          "adjustment_quantity",
+          "adjustments_count",
+          "estimated"
         ],
         "type": "object"
       },
@@ -8231,6 +8588,198 @@
         ]
       }
     },
+    "/v1/costs": {
+      "get": {
+        "operationId": "getCosts",
+        "parameters": [
+          {
+            "description": "Inclusive lower bound on occurrence time (RFC 3339).",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive upper bound on occurrence time (RFC 3339).",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive lower bound on recorded time, useful for late adjustments (RFC 3339).",
+            "in": "query",
+            "name": "recorded_from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive upper bound on recorded time (RFC 3339).",
+            "in": "query",
+            "name": "recorded_to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one app id (app credentials are always bound to their own app).",
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one app-scoped internal user id.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one app-scoped user reference.",
+            "in": "query",
+            "name": "user_reference",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one recording id.",
+            "in": "query",
+            "name": "recording_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to a usage dimension or cost category.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one metered operation.",
+            "in": "query",
+            "name": "operation",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return only adjustments/corrections when true.",
+            "in": "query",
+            "name": "adjustments_only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Time bucket step: hour, day or month (default day).",
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated grouping keys: time, app, user, recording, resource_type (default time).",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum rows to return (1..=1000, default 100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque keyset cursor from a previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Response format: json (default) or csv.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostReportResponse"
+                }
+              }
+            },
+            "description": "Cost report JSON or CSV"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read tenant costs",
+        "tags": [
+          "reporting"
+        ]
+      }
+    },
     "/v1/grants/{grant_id}": {
       "delete": {
         "operationId": "revokeGrant",
@@ -9053,6 +9602,58 @@
         "summary": "Upload a framed audio chunk",
         "tags": [
           "recordings"
+        ]
+      }
+    },
+    "/v1/recordings/{recording_id}/cost": {
+      "get": {
+        "operationId": "getRecordingCost",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingCostResponse"
+                }
+              }
+            },
+            "description": "Recording cost"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read a recording's cost and finality",
+        "tags": [
+          "reporting"
         ]
       }
     },
@@ -10478,6 +11079,198 @@
         "summary": "Cancel synthesis",
         "tags": [
           "tts"
+        ]
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "operationId": "getUsage",
+        "parameters": [
+          {
+            "description": "Inclusive lower bound on occurrence time (RFC 3339).",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive upper bound on occurrence time (RFC 3339).",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive lower bound on recorded time, useful for late adjustments (RFC 3339).",
+            "in": "query",
+            "name": "recorded_from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive upper bound on recorded time (RFC 3339).",
+            "in": "query",
+            "name": "recorded_to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one app id (app credentials are always bound to their own app).",
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one app-scoped internal user id.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one app-scoped user reference.",
+            "in": "query",
+            "name": "user_reference",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one recording id.",
+            "in": "query",
+            "name": "recording_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to a usage dimension or cost category.",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter to one metered operation.",
+            "in": "query",
+            "name": "operation",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Return only adjustments/corrections when true.",
+            "in": "query",
+            "name": "adjustments_only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Time bucket step: hour, day or month (default day).",
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated grouping keys: time, app, user, recording, resource_type (default time).",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum rows to return (1..=1000, default 100).",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque keyset cursor from a previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Response format: json (default) or csv.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageReportResponse"
+                }
+              }
+            },
+            "description": "Usage report JSON or CSV"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read tenant usage",
+        "tags": [
+          "reporting"
         ]
       }
     },

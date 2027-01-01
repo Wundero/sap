@@ -41,6 +41,9 @@ seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 detail_retention_seconds = 2592000 # usage detail retention; 0/omitted keeps detail
 rollup_retention_seconds = 31536000 # hourly/daily rollup retention; 0/omitted keeps rollups
 
+[reporting]
+dollars_enabled = true # false disables /v1/costs and recording cost; usage remains
+
 [costs.aws]
 region = "us-east-1"
 purchase_type = "on_demand" # or "spot"
@@ -361,6 +364,11 @@ audio_snippet_column = "audio"
   markup, price overrides, recalculation, exact-decimal policy, machine split,
   admin-only idle/overhead/email rules and the AWS bill comparison plan are in
   [costs.md](costs.md).
+- `[reporting] dollars_enabled` (env `SAP_REPORTING_DOLLARS_ENABLED`, runtime setting
+  `reporting.dollars_enabled`) turns tenant dollar reporting off while leaving
+  `/v1/usage` available. Cost endpoints then return `403 dollar_amounts_disabled`.
+  Public tenant reporting filters, groupings, cursors/CSV, finality/adjustments and
+  privacy rules are in [tenant-reporting.md](tenant-reporting.md).
 - `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
   recordings, conversations and jobs accept an optional `policy.compliance` object
   (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers, and

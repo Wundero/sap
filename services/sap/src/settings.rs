@@ -107,6 +107,10 @@ pub const REGISTRY: &[SettingKey] = &[
         path: "tenants.default_limits",
         description: "Deployment-wide quota defaults for new tenants",
     },
+    SettingKey {
+        path: "reporting.dollars_enabled",
+        description: "Whether tenant reporting endpoints may return dollar amounts",
+    },
 ];
 
 const SECRET_SETTING_MARKERS: &[&str] = &[
@@ -469,6 +473,16 @@ impl SettingsRuntime {
             .unwrap_or(fallback)
     }
 
+    /// Returns whether tenant reporting may return dollar amounts.
+    pub async fn dollars_enabled(&self, fallback: bool) -> bool {
+        let document = self.current_or_base().await;
+        document
+            .as_ref()
+            .and_then(|doc| doc.get("reporting.dollars_enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(fallback)
+    }
+
     /// Returns effective worker concurrency.
     pub async fn worker_concurrency(&self, fallback: usize) -> usize {
         let document = self.current_or_base().await;
@@ -705,6 +719,11 @@ impl SettingsRuntime {
             }
         } else if candidate_owned.get("worker.echo").is_some() {
             errors.push("invalid worker.echo".into());
+        }
+        if let Some(value) = candidate_owned.get("reporting.dollars_enabled")
+            && !value.is_boolean()
+        {
+            errors.push("reporting.dollars_enabled must be a boolean".into());
         }
         for key in ["retention.seconds", "audit.retention_seconds"] {
             if let Some(value) = candidate_owned.get(key)
@@ -1144,6 +1163,7 @@ pub fn base_document_from_config(config: &Config) -> Value {
         config.audit.retention_seconds,
         config.compliance,
         &config.tenant_default_limits,
+        config.reporting.dollars_enabled,
     )
 }
 
@@ -1190,6 +1210,7 @@ pub async fn base_document_from_state(state: &AppState) -> Value {
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     let compliance = state.settings.compliance(state.compliance.settings).await;
+    let reporting_dollars_enabled = state.settings.dollars_enabled(true).await;
     document_from_parts(
         pipeline.get("asr").cloned().unwrap_or_else(|| json!([])),
         pipeline.get("diarization").cloned().unwrap_or(Value::Null),
@@ -1213,6 +1234,7 @@ pub async fn base_document_from_state(state: &AppState) -> Value {
         state.audit.retention_seconds,
         compliance,
         &tenant_default_limits,
+        reporting_dollars_enabled,
     )
 }
 
@@ -1234,6 +1256,7 @@ fn document_from_parts(
     audit_retention_seconds: u64,
     compliance: DeploymentCompliance,
     tenant_default_limits: &BTreeMap<String, i64>,
+    reporting_dollars_enabled: bool,
 ) -> Value {
     let mut map = Map::new();
     map.insert("pipeline.asr".into(), asr);
@@ -1274,6 +1297,10 @@ fn document_from_parts(
     map.insert(
         "tenants.default_limits".into(),
         serde_json::to_value(tenant_default_limits).unwrap_or_else(|_| json!({})),
+    );
+    map.insert(
+        "reporting.dollars_enabled".into(),
+        json!(reporting_dollars_enabled),
     );
     Value::Object(map)
 }

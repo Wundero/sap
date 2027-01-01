@@ -34,6 +34,7 @@ async fn test_server() -> (
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
         speech_second_check: Default::default(),
+        filter_invented_text: true,
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),

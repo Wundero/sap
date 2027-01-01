@@ -118,6 +118,36 @@ pub enum FlagReason {
     TruncatedOutput,
     /// Speech was kept only by the loudness second check after earshot found none.
     UncertainSpeechDetection,
+    /// Model output matched the keyterm prompt echo and was removed.
+    PromptEcho,
+    /// A trailing subtitle credit appended by the model was removed.
+    SubtitleCredit,
+}
+
+/// Counts of invented model text removed from a transcript.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct InventedTextRemovals {
+    /// Prompt-echo segments removed.
+    #[serde(default)]
+    pub prompt_echo: u64,
+    /// Trailing subtitle-credit removals.
+    #[serde(default)]
+    pub subtitle_credit: u64,
+}
+
+impl InventedTextRemovals {
+    /// Returns whether no invented text was removed.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.prompt_echo == 0 && self.subtitle_credit == 0
+    }
+
+    /// Adds another removal count into this total.
+    pub fn add(&mut self, other: Self) {
+        self.prompt_echo = self.prompt_echo.saturating_add(other.prompt_echo);
+        self.subtitle_credit = self.subtitle_credit.saturating_add(other.subtitle_credit);
+    }
 }
 
 /// How an utterance's language was determined.
@@ -283,6 +313,10 @@ pub struct Transcript {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(required = false)]
     pub second_check_model_ms: Option<u64>,
+    /// Counts of invented model text removed from this transcript.
+    #[serde(default, skip_serializing_if = "InventedTextRemovals::is_empty")]
+    #[schema(required = false)]
+    pub invented_text_removed: InventedTextRemovals,
 }
 
 impl Transcript {
@@ -380,6 +414,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         };
         assert_eq!(transcript.view(false).utterances, vec![kept.clone()]);
         let review = transcript.view(true);
@@ -428,6 +463,7 @@ mod tests {
     #[test]
     fn legacy_transcript_without_speech_check_fields_deserializes() {
         let transcript = Transcript {
+            invented_text_removed: Default::default(),
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             languages: Vec::new(),
@@ -455,8 +491,37 @@ mod tests {
     }
 
     #[test]
+    fn invented_text_counts_default_empty_and_round_trip() {
+        let legacy: Transcript = serde_json::from_value(serde_json::json!({
+            "status": "final",
+            "language": "en",
+            "utterances": []
+        }))
+        .unwrap();
+        assert!(legacy.invented_text_removed.is_empty());
+        let mut transcript = legacy;
+        transcript.invented_text_removed = InventedTextRemovals {
+            prompt_echo: 2,
+            subtitle_credit: 1,
+        };
+        let value = serde_json::to_value(&transcript).unwrap();
+        assert_eq!(value["invented_text_removed"]["prompt_echo"], 2);
+        assert_eq!(value["invented_text_removed"]["subtitle_credit"], 1);
+        assert_eq!(
+            serde_json::from_value::<Transcript>(value)
+                .unwrap()
+                .invented_text_removed,
+            InventedTextRemovals {
+                prompt_echo: 2,
+                subtitle_credit: 1
+            }
+        );
+    }
+
+    #[test]
     fn speech_check_fields_round_trip() {
         let transcript = Transcript {
+            invented_text_removed: Default::default(),
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             languages: Vec::new(),
@@ -514,6 +579,8 @@ mod tests {
                 FlagReason::UncertainSpeechDetection,
                 "uncertain_speech_detection",
             ),
+            (FlagReason::PromptEcho, "prompt_echo"),
+            (FlagReason::SubtitleCredit, "subtitle_credit"),
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), expected);
             assert_eq!(
@@ -571,6 +638,7 @@ mod tests {
             echo: None,
         };
         let mut transcript = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -591,6 +659,7 @@ mod tests {
         assert_eq!(transcript.languages, vec!["fr".to_owned(), "en".to_owned()]);
 
         let mut tie = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -613,6 +682,7 @@ mod tests {
     #[test]
     fn model_provenance_round_trips() {
         let transcript = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

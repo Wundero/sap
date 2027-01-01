@@ -130,6 +130,37 @@ not yet implemented, detected language confidence is `1.0` when an ASR model rep
 language; caller and inherited languages carry the same certainty until calibrated scores
 are available.
 
+## Invented model output filters
+
+Each ASR segment's raw model output is filtered before find/replace and before ROVER
+merging or comparison across models. Prompt echoes are removed only when the whole segment
+text is the keyterm term list, a run from the list start or end (at least two terms), or
+one term repeated; a single spoken keyterm is kept. Trailing subtitle credits are removed
+only from the end of a segment using the language-grouped data file
+`crates/sap-processing/data/subtitle_credits.json`, so the same words mid-sentence or
+followed by real speech are kept. Entries marked `requires_no_speech_evidence`
+(Turkish/Norwegian "thanks for watching") are removed only when there is no-speech
+evidence (an utterance flagged `uncertain_speech_detection` or a second-check-only
+segment); ordinary real speech such as "Thank you." is never removed by this filter.
+Whisper backends (Candle native and `onnx-whisper`) trim near-silent leading and trailing
+edges below `-60 dBFS` before transcription, keeping about 0.5 s around speech, and return
+an empty transcript for all-silent input. Trimming preserves the original timeline offset
+in segment/word/token times and original audio duration. Edge trimming is model-side
+audio preprocessing and stays enabled independently of `filter_invented_text`, which
+controls output-text filtering and second-check filtering.
+
+Removed text is removed with the shared text-edit engine so remaining words, timestamps,
+contested spans, and keyterm offsets stay aligned. Each removal flags the utterance with
+`prompt_echo` or `subtitle_credit` (and `flagged_for_review: true`), increments transcript
+`invented_text_removed` counts, and updates ASR model audit record parameters with the
+effective `filter_invented_text` flag plus `invented_text_removed` counts/reason keys only;
+logs contain counts and reasons, never transcript text. ROVER deduplicates counts per
+field by maximum across hypotheses and unions removal flags across matched contributing
+hypotheses. Recordings, live non-streaming and streaming provisional transcripts, and
+rolling-correction re-transcriptions apply the same filters. The global config switch
+`filter_invented_text` (TOML `[worker]` or `SAP_FILTER_INVENTED_TEXT`, default `true`)
+turns all filters off, including second-check filtering.
+
 ## Loudness second check
 
 Earshot chunks are supplemented by the loudness second check on regions they do not cover:

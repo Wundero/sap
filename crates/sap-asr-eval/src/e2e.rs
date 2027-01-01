@@ -2922,6 +2922,7 @@ mod tests {
 
     fn transcript(language: Option<&str>, utterances: Vec<(&str, u64, u64)>) -> Transcript {
         Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -2970,6 +2971,7 @@ mod tests {
         assert_eq!(failure.stage, E2eStage::Timing);
 
         let words_past_end = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

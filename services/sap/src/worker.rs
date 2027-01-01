@@ -13,7 +13,7 @@ use sap_domain::{
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, EchoConfig,
     Embedder, ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber,
-    decode_pcm16k, decode_to_wav, ensure_model_provenance, mark_echo_utterances,
+    decode_pcm16k, decode_to_wav, ensure_model_provenance, filter_transcript, mark_echo_utterances,
     match_speaker_embeddings, match_speakers, postprocess_transcript, replace_names_in_transcript,
 };
 use sap_store::{Claim, Store};
@@ -49,6 +49,7 @@ struct TranscriptionHandler {
     default_requirements: ComplianceRequirements,
     pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
     audit_sinks: Vec<String>,
+    filter_invented_text: bool,
 }
 
 #[async_trait]
@@ -131,12 +132,14 @@ impl WorkHandler for TranscriptionHandler {
             .get_job_session_id(owner, claim.job_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        let audit_policy =
+            crate::audit::policy_with_filter_flag(&claim.input, self.filter_invented_text);
         let audit_records = crate::audit::plan_model_audit(
             self.pipeline.as_deref(),
             self.compliance_profile.as_ref(),
             self.embedder_compliance.as_ref(),
             &requirements,
-            &claim.input,
+            &audit_policy,
             &user_ref,
             session_id,
             Some(claim.job_id),
@@ -319,7 +322,27 @@ impl WorkHandler for TranscriptionHandler {
                 transcript
             };
             ensure_transcriber_provenance(&mut transcript, self.transcriber.as_ref());
+            if self.filter_invented_text {
+                filter_transcript(&mut transcript, policy.keyterms.as_deref(), false);
+            }
             postprocess_transcript(&mut transcript, &policy);
+            if !transcript.invented_text_removed.is_empty() {
+                let records = crate::audit::with_invented_text_removals(
+                    &audit_records,
+                    transcript.invented_text_removed,
+                    self.filter_invented_text,
+                );
+                self.store
+                    .ensure_model_audit(
+                        owner,
+                        session_id,
+                        Some(claim.job_id),
+                        &records,
+                        &self.audit_sinks,
+                    )
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?;
+            }
             if !transcript.warnings.is_empty() {
                 tracing::warn!(
                     warnings = %transcript.warnings.join("; "),
@@ -491,7 +514,45 @@ pub async fn run(
     audit_sinks: Vec<String>,
     shutdown: crate::shutdown::Shutdown,
 ) {
+    run_with_filter(
+        store,
+        audio_stores,
+        transcriber,
+        embedder,
+        speaker_sources,
+        queues,
+        worker_id,
+        compliance_profile,
+        embedder_compliance,
+        default_requirements,
+        pipeline,
+        audit_sinks,
+        shutdown,
+        true,
+    )
+    .await;
+}
+
+/// Runs worker slots with an explicit invented-text filter switch.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with_filter(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    transcriber: Arc<dyn Transcriber>,
+    embedder: Option<Arc<dyn Embedder>>,
+    speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
+    queues: Vec<String>,
+    worker_id: String,
+    compliance_profile: Option<ModelCompliance>,
+    embedder_compliance: Option<ModelCompliance>,
+    default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
+    shutdown: crate::shutdown::Shutdown,
+    filter_invented_text: bool,
+) {
     let handler = TranscriptionHandler {
+        filter_invented_text,
         store,
         audio_stores,
         transcriber,
@@ -824,6 +885,7 @@ mod tests {
                 ));
             }
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -865,6 +927,7 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -984,6 +1047,7 @@ mod tests {
         let job = queue_local_audio_job(&store, &local, "retry").await;
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(FlakyTranscriber {
@@ -1065,6 +1129,7 @@ mod tests {
         let _denied_job = queue_local_audio_job(&store, &local, "denied").await;
         let denied_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let denied_handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: AudioStoreRegistry::new(
                 "local",
@@ -1169,6 +1234,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     window_ms: 30_000,
                     confidence: Default::default(),
                     speech_second_check: Default::default(),
+                    filter_invented_text: true,
                 },
                 None,
                 sap_processing::DeploymentCompliance::default(),
@@ -1184,6 +1250,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             retry_delay: Duration::ZERO,
         };
         let non_owner = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: Arc::new(StaticTranscriber),
@@ -1216,6 +1283,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(attempts, 0, "a skipped claim must not consume an attempt");
 
         let owner = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(StaticTranscriber),
@@ -1291,6 +1359,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .unwrap();
 
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
@@ -1346,6 +1415,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1513,6 +1583,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             retry_delay: Duration::ZERO,
         };
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: Arc::new(SpeakerTranscriber),
@@ -1710,6 +1781,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 ),
             ]));
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(StaticTranscriber),
@@ -1818,6 +1890,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 ),
             ]));
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(StaticTranscriber),
@@ -1922,6 +1995,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .unwrap();
 
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
@@ -2047,6 +2121,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .await
             .unwrap();
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(PrimaryHttpTranscriber::new(server.uri())),
@@ -2222,6 +2297,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .mount(&server)
             .await;
         let transcriber = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: registry,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
@@ -2273,6 +2349,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 return Err(sap_processing::TranscribeError("asr window failed".into()));
             }
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -2503,6 +2580,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let asr_calls = Arc::new(AtomicUsize::new(0));
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let first = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), Some(1), diarize_calls.clone(), None),
@@ -2531,6 +2609,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(saved, 1);
 
         let retry = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
@@ -2582,6 +2661,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let asr_calls = Arc::new(AtomicUsize::new(0));
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let first = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), Some(0)),
@@ -2613,6 +2693,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(saved, 0);
 
         let retry = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
@@ -2683,6 +2764,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let embed_calls = Arc::new(AtomicUsize::new(0));
         let first = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
@@ -2709,6 +2791,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(embed_calls.load(Ordering::SeqCst), 1);
 
         let retry = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
@@ -2787,6 +2870,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let embed_calls = Arc::new(AtomicUsize::new(0));
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber_with_embeddings(
@@ -2869,6 +2953,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let job = queue_wav_audio_job(&store, &local, "stale").await;
         let embed_calls = Arc::new(AtomicUsize::new(0));
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(
@@ -2906,7 +2991,6 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert!(speaker["external_id"].is_null());
         let _ = tokio::fs::remove_dir_all(root).await;
     }
-
     fn echo_speech(pcm: &mut [i16], start_ms: usize, end_ms: usize, amplitude: f32, seed: f32) {
         let start = start_ms * 16;
         let end = end_ms * 16;
@@ -3055,6 +3139,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         };
         let remote_transcript = sap_domain::Transcript {
             status: sap_domain::TranscriptStatus::Final,
@@ -3076,6 +3161,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         };
         for (job_id, track, audio_id, transcript) in [
             (local_job, local_track, local_audio_id, &local_transcript),
@@ -3260,6 +3346,135 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         let _ = tokio::fs::remove_dir_all(root).await;
     }
+
+    struct InventedCreditTranscriber;
+
+    #[async_trait]
+    impl Transcriber for InventedCreditTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
+            Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![sap_domain::Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "Hello. Subtitles by the Amara.org community".into(),
+                    speaker: None,
+                    words: vec![
+                        sap_domain::Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 500,
+                            text: "Hello.".into(),
+                            confidence: Some(0.9),
+                            estimated: false,
+                        },
+                        sap_domain::Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 500,
+                            end_ms: 1_000,
+                            text: " Subtitles by the Amara.org community".into(),
+                            confidence: Some(0.9),
+                            estimated: false,
+                        },
+                    ],
+                    agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: Vec::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_filters_invented_output_and_audits_counts_without_text() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root =
+            std::env::temp_dir().join(format!("sap-worker-invented-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let job = queue_local_audio_job(&store, &local, "invented").await;
+        let handler = TranscriptionHandler {
+            filter_invented_text: true,
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(InventedCreditTranscriber),
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        let options = WorkerOptions {
+            worker_id: "invented-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "Hello.");
+        assert_eq!(result["invented_text_removed"]["subtitle_credit"], 1);
+        assert!(
+            result["utterances"][0]["flag_reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| reason == "subtitle_credit")
+        );
+        let parameters: serde_json::Value = sqlx::query_scalar(
+            "SELECT parameters FROM model_audit_records WHERE job_id = $1 \
+             ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(parameters["invented_text_removed"]["subtitle_credit"], 1);
+        assert_eq!(
+            parameters["invented_text_removed"]["reasons"],
+            serde_json::json!(["subtitle_credit"])
+        );
+        assert!(!parameters.to_string().contains("Amara"));
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
 }
 
 #[cfg(test)]
@@ -3354,6 +3569,7 @@ mod hint_tests {
             ],
         };
         let mut transcript = sap_domain::Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -3377,6 +3593,7 @@ mod hint_tests {
         assert_eq!(transcript.model_provenance[0].model, "private-asr");
 
         let mut empty = sap_domain::Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

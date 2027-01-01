@@ -274,6 +274,11 @@ export const PolicySchema = z.object({
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
+export const InventedTextRemovalsSchema = z.object({
+  prompt_echo: z.number().int().min(0).optional(),
+  subtitle_credit: z.number().int().min(0).optional()
+}).loose();
+
 export const ModelPurposeSchema = z.enum(["asr","diarization","embedding","alignment"]);
 
 export const ModelStatusSchema = z.enum(["succeeded","failed","skipped"]);
@@ -292,7 +297,7 @@ export const TranscriptSpeechDisagreementSchema = z.object({
   start_ms: z.number().int().min(0)
 }).loose();
 
-export const FlagReasonSchema = z.enum(["low_agreement","low_word_confidence","uncertain_language","repetition","implausible_text_length","unknown_word_confidence","truncated_output","uncertain_speech_detection"]);
+export const FlagReasonSchema = z.enum(["low_agreement","low_word_confidence","uncertain_language","repetition","implausible_text_length","unknown_word_confidence","truncated_output","uncertain_speech_detection","prompt_echo","subtitle_credit"]);
 
 export const KeytermMatchSchema = z.object({
   confidence: z.number(),
@@ -357,6 +362,7 @@ export const TranscriptUtteranceSchema = z.object({
 }).loose();
 
 export const TranscriptSchema = z.object({
+  invented_text_removed: InventedTextRemovalsSchema.optional(),
   language: z.string().nullable(),
   languages: z.array(z.string()).optional(),
   model_provenance: z.array(ModelProvenanceSchema),

@@ -4,6 +4,8 @@
 //! - `GET /health` — liveness probe.
 //! - `POST /asr` — offline speech recognition on raw WAV bytes.
 
+#![allow(clippy::items_after_test_module)]
+
 mod engine;
 mod types;
 mod wav;
@@ -92,12 +94,32 @@ pub async fn transcribe(
         .unwrap_or("");
 
     let (samples, sample_rate) = decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+    let trimmed = sap_audio::io::trim_near_silent_edges_with_offset(
+        &samples,
+        u32::try_from(sample_rate).unwrap_or(16_000),
+        sap_audio::io::EDGE_KEEP_MS,
+    );
+    if trimmed.is_empty() {
+        return Ok(Json(TranscribeResponse {
+            text: String::new(),
+            tokens: Vec::new(),
+            language: language.to_owned(),
+        }));
+    }
+    let offset_seconds = trimmed.start_seconds();
+    let original_seconds = trimmed.original_duration_seconds();
 
-    let result = state
+    let mut result = state
         .engine
-        .recognize(&samples, sample_rate, language)
+        .recognize(&trimmed.samples, sample_rate, language)
         .await
         .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
+    for token in &mut result.tokens {
+        let start = (token.start + offset_seconds).clamp(0.0, original_seconds);
+        let end = (token.end + offset_seconds).clamp(start, original_seconds.max(start));
+        token.start = start;
+        token.end = end;
+    }
 
     Ok(Json(TranscribeResponse {
         text: result.text,
@@ -124,6 +146,32 @@ mod tests {
             let mut writer =
                 hound::WavWriter::new(std::io::Cursor::new(&mut buffer), spec).expect("wav writer");
             for index in 0..16000 {
+                let t = index as f32 / 16000.0;
+                let sample = (2.0 * std::f32::consts::PI * 440.0 * t).sin();
+                writer
+                    .write_sample((sample * f32::from(i16::MAX)) as i16)
+                    .expect("write sample");
+            }
+            writer.finalize().expect("finalize wav");
+        }
+        buffer
+    }
+
+    fn wav_with_leading_silence(silence_secs: f32, speech_secs: f32) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut buffer = Vec::new();
+        {
+            let mut writer =
+                hound::WavWriter::new(std::io::Cursor::new(&mut buffer), spec).expect("wav writer");
+            for _ in 0..(16000.0 * silence_secs) as usize {
+                writer.write_sample(0_i16).expect("write silence");
+            }
+            for index in 0..(16000.0 * speech_secs) as usize {
                 let t = index as f32 / 16000.0;
                 let sample = (2.0 * std::f32::consts::PI * 440.0 * t).sin();
                 writer
@@ -179,6 +227,78 @@ mod tests {
         assert_eq!(json.tokens.len(), 1);
         assert_eq!(json.tokens[0].text, "hello world");
         assert!((json.tokens[0].confidence - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn transcribe_offsets_tokens_after_trimmed_leading_silence() {
+        let state = AppState {
+            engine: Arc::new(MockAsrEngine::new(Ok(AsrResult {
+                text: "hello".to_string(),
+                tokens: vec![TokenInfo {
+                    text: "hello".to_string(),
+                    confidence: 1.0,
+                    start: 0.0,
+                    end: 0.5,
+                }],
+                language: "en".to_string(),
+            }))),
+        };
+        let app = Router::new()
+            .route("/asr", post(transcribe))
+            .with_state(state);
+        let bytes = wav_with_leading_silence(2.0, 0.5);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .header("X-Language", "en")
+                    .body(Body::from(bytes))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        let json: TranscribeResponse = serde_json::from_slice(&body).expect("deserialize response");
+        assert_eq!(json.tokens.len(), 1);
+        assert!(json.tokens[0].start > 1.4, "{}", json.tokens[0].start);
+        assert!((json.tokens[0].end - json.tokens[0].start - 0.5).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn all_silent_audio_returns_empty_without_calling_engine() {
+        let state = AppState {
+            engine: Arc::new(MockAsrEngine::new(Ok(AsrResult {
+                text: "invented".to_string(),
+                tokens: Vec::new(),
+                language: "en".to_string(),
+            }))),
+        };
+        let app = Router::new()
+            .route("/asr", post(transcribe))
+            .with_state(state);
+        let bytes = wav_with_leading_silence(1.0, 0.0);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .header("X-Language", "en")
+                    .body(Body::from(bytes))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        let json: TranscribeResponse = serde_json::from_slice(&body).expect("deserialize response");
+        assert!(json.text.is_empty());
+        assert!(json.tokens.is_empty());
     }
 
     #[tokio::test]

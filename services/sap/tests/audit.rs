@@ -86,6 +86,7 @@ fn router(store: Store, root: &std::path::Path, audit: AuditConfig) -> axum::Rou
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store, AuthMode::Required),
@@ -335,6 +336,7 @@ async fn session_does_not_start_when_audit_write_fails() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_router = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),

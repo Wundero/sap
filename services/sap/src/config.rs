@@ -32,6 +32,7 @@ pub struct Config {
     pub echo: sap_processing::EchoConfig,
     pub confidence: ConfidenceConfig,
     pub speech_second_check: LoudnessConfig,
+    pub filter_invented_text: bool,
     pub diarization: Option<DiarizationBackendConfig>,
     pub embedding_url: Option<String>,
     pub embedding_model: Option<String>,
@@ -191,6 +192,8 @@ pub struct ModelPipelineConfig {
     pub confidence: ConfidenceConfig,
     /// Loudness second-check thresholds used when earshot finds no speech.
     pub speech_second_check: LoudnessConfig,
+    /// Whether invented model output filters run on raw segments.
+    pub filter_invented_text: bool,
 }
 
 /// Diarization backend selected in configuration.
@@ -418,6 +421,7 @@ struct WorkerConfig {
     echo_text_window_ms: Option<u64>,
     confidence: Option<ConfidenceConfig>,
     second_check: Option<SecondCheckFileConfig>,
+    filter_invented_text: Option<bool>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
@@ -441,6 +445,12 @@ fn build_confidence(
     confidence.default.threshold = qa_flag_threshold;
     confidence.validate()?;
     Ok(confidence)
+}
+
+fn build_filter_invented_text(configured: Option<bool>) -> Result<bool, String> {
+    Ok(parse_env_bool("SAP_FILTER_INVENTED_TEXT")?
+        .or(configured)
+        .unwrap_or(true))
 }
 
 fn build_second_check(configured: Option<SecondCheckFileConfig>) -> Result<LoudnessConfig, String> {
@@ -636,6 +646,7 @@ impl Config {
         echo.validate()?;
         let confidence = build_confidence(file.worker.confidence, qa_flag_threshold)?;
         let speech_second_check = build_second_check(file.worker.second_check)?;
+        let filter_invented_text = build_filter_invented_text(file.worker.filter_invented_text)?;
         let diarization_backend = env_nonempty("SAP_DIARIZATION_BACKEND")
             .or(file.diarization.backend)
             .unwrap_or_else(|| "http".into());
@@ -684,7 +695,7 @@ impl Config {
         };
         let compliance = build_compliance(file.compliance)?;
         let audit = build_audit(file.audit)?;
-        let model_pipeline = build_model_pipeline(
+        let mut model_pipeline = build_model_pipeline(
             file.models,
             file.pipeline,
             config_dir.as_deref(),
@@ -692,6 +703,9 @@ impl Config {
             confidence.clone(),
             speech_second_check,
         )?;
+        if let Some(model_pipeline) = &mut model_pipeline {
+            model_pipeline.filter_invented_text = filter_invented_text;
+        }
         let cluster = build_cluster_config(file.cluster)?;
         if worker
             && model_pipeline.is_none()
@@ -740,6 +754,7 @@ impl Config {
             echo,
             confidence,
             speech_second_check,
+            filter_invented_text,
             diarization,
             embedding_url,
             embedding_model,
@@ -1166,6 +1181,7 @@ fn build_model_pipeline(
         window_ms,
         confidence,
         speech_second_check,
+        filter_invented_text: true,
     }))
 }
 
@@ -1995,6 +2011,20 @@ sha256 = "{}"
         )
         .unwrap();
         assert!(build_confidence(invalid.worker.confidence, 0.7).is_err());
+    }
+
+    #[test]
+    fn filter_invented_text_defaults_on_and_can_be_disabled_in_config() {
+        let default: FileConfig = toml::from_str("").unwrap();
+        assert!(build_filter_invented_text(default.worker.filter_invented_text).unwrap());
+        let disabled: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            filter_invented_text = false
+            "#,
+        )
+        .unwrap();
+        assert!(!build_filter_invented_text(disabled.worker.filter_invented_text).unwrap());
     }
 
     #[test]

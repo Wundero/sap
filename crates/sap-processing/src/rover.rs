@@ -231,6 +231,9 @@ pub fn rover_vote_hypotheses_with_threshold(
 
 /// Merges weighted hypotheses using per-model confidence calibration and an optional
 /// request-level review threshold override.
+///
+/// Invented-text removal counts are deduplicated across hypotheses per field and
+/// removal flags are unioned across matched contributing hypotheses.
 pub fn rover_vote_hypotheses_with_review(
     hypotheses: Vec<WeightedHypothesis>,
     confidence_config: &ConfidenceConfig,
@@ -252,6 +255,14 @@ pub fn rover_vote_hypotheses_with_review(
     let has_words = hypotheses
         .iter()
         .any(|hypothesis| !words(&hypothesis.transcript).is_empty());
+    // Dedupe invented-text counts across merged hypotheses by taking the maximum per field.
+    let mut invented = sap_domain::InventedTextRemovals::default();
+    for hypothesis in &hypotheses {
+        let counts = hypothesis.transcript.invented_text_removed;
+        invented.prompt_echo = invented.prompt_echo.max(counts.prompt_echo);
+        invented.subtitle_credit = invented.subtitle_credit.max(counts.subtitle_credit);
+    }
+    let mut preserved_reasons: Vec<sap_domain::FlagReason> = Vec::new();
     let mut provenance = Vec::new();
     let mut inputs = Vec::with_capacity(hypotheses.len());
     for hypothesis in hypotheses {
@@ -288,6 +299,7 @@ pub fn rover_vote_hypotheses_with_review(
             ));
         }
         return Ok(Transcript {
+            invented_text_removed: invented,
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -314,6 +326,18 @@ pub fn rover_vote_hypotheses_with_review(
             (None, None) => true,
         };
         if matches {
+            // Flags are unioned across matched contributing hypotheses.
+            for utterance in &hypothesis.transcript.utterances {
+                for reason in &utterance.flag_reasons {
+                    if matches!(
+                        reason,
+                        sap_domain::FlagReason::PromptEcho | sap_domain::FlagReason::SubtitleCredit
+                    ) && !preserved_reasons.contains(reason)
+                    {
+                        preserved_reasons.push(*reason);
+                    }
+                }
+            }
             merge_model_provenance(
                 &mut provenance,
                 hypothesis.transcript.model_provenance.iter().cloned(),
@@ -525,7 +549,16 @@ pub fn rover_vote_hypotheses_with_review(
             .filter_map(|span| contested_span(span, &utterance.words))
             .collect();
     }
+    if !preserved_reasons.is_empty() {
+        utterance.flagged_for_review = true;
+        for reason in preserved_reasons {
+            if !utterance.flag_reasons.contains(&reason) {
+                utterance.flag_reasons.push(reason);
+            }
+        }
+    }
     let mut transcript = Transcript {
+        invented_text_removed: invented,
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
@@ -1029,6 +1062,7 @@ mod tests {
             .collect();
         (
             Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1070,6 +1104,7 @@ mod tests {
         let empty = |language: Option<&str>| {
             (
                 Transcript {
+                    invented_text_removed: Default::default(),
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
@@ -1268,6 +1303,7 @@ mod tests {
         let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
         (
             Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1939,5 +1975,39 @@ mod tests {
     fn invalid_threshold_is_rejected() {
         assert!(rover_vote_hypotheses_with_threshold(vec![], -0.1).is_err());
         assert!(rover_vote_hypotheses_with_threshold(vec![], 1.5).is_err());
+    }
+
+    #[test]
+    fn rover_preserves_invented_text_counts_and_flags() {
+        let (mut transcript, weight) = hypothesis(&["hello"], 1.0);
+        transcript.invented_text_removed = sap_domain::InventedTextRemovals {
+            prompt_echo: 1,
+            subtitle_credit: 2,
+        };
+        transcript.utterances[0].flagged_for_review = true;
+        transcript.utterances[0]
+            .flag_reasons
+            .push(sap_domain::FlagReason::SubtitleCredit);
+        let merged = rover_vote(vec![(transcript, weight)]).unwrap();
+        assert_eq!(merged.invented_text_removed.subtitle_credit, 2);
+        assert_eq!(merged.invented_text_removed.prompt_echo, 1);
+        assert!(merged.utterances[0].flagged_for_review);
+        assert!(
+            merged.utterances[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::SubtitleCredit)
+        );
+
+        let (mut first, first_weight) = hypothesis(&["hello"], 1.0);
+        let (mut second, second_weight) = hypothesis(&["hello"], 1.0);
+        let counts = sap_domain::InventedTextRemovals {
+            prompt_echo: 1,
+            subtitle_credit: 2,
+        };
+        first.invented_text_removed = counts;
+        second.invented_text_removed = counts;
+        let merged = rover_vote(vec![(first, first_weight), (second, second_weight)]).unwrap();
+        assert_eq!(merged.invented_text_removed.prompt_echo, 1);
+        assert_eq!(merged.invented_text_removed.subtitle_credit, 2);
     }
 }

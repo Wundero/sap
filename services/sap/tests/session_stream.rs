@@ -40,6 +40,7 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         .unwrap();
 
     let app = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),

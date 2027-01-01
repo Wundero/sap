@@ -306,6 +306,7 @@ impl Transcriber for FixedCorrector {
             })
             .collect();
         Ok(Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -379,6 +380,7 @@ async fn setup_window_with_audio(
     CorrectionHandler {
         store: store.clone(),
         audio_stores: registry,
+        filter_invented_text: true,
         transcriber: Arc::new(FixedCorrector {
             text: "hello world hello world hello world hello world hello world",
             calls: Arc::new(AtomicUsize::new(0)),
@@ -505,6 +507,7 @@ async fn late_correction_never_replaces_final_transcript() {
         .await
         .unwrap();
     let final_transcript = Transcript {
+        invented_text_removed: Default::default(),
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
@@ -655,6 +658,7 @@ async fn session_api_validates_and_exposes_rolling_correction() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = sap_server::api::router(sap_server::api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),

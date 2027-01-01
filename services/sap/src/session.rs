@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
     DraftAnnotation, DraftMode, LanguageSource, ModelPurpose, ResourceOwner, SessionId,
-    TrackRelationship, Transcript, TranscriptStatus, validate_track_relationships,
+    TrackRelationship, Transcript, TranscriptStatus, Utterance, validate_track_relationships,
 };
 use sap_processing::{
     AudioInput, BuiltPipeline, LoudnessConfig, PcmSpeech, StreamingAudioDecoder, TranscribePolicy,
@@ -433,6 +433,39 @@ pub(crate) struct LiveUpdate {
     pub(crate) new_pcm: Vec<i16>,
 }
 
+fn filter_live_transcript(
+    transcript: &mut Transcript,
+    keyterms: Option<&[sap_domain::KeytermEntry]>,
+    enabled: bool,
+    no_speech_evidence: bool,
+) {
+    if enabled {
+        sap_processing::filter_transcript(transcript, keyterms, no_speech_evidence);
+    }
+}
+
+fn filter_live_transcript_and_completed(
+    transcript: &mut Transcript,
+    completed: &mut [Utterance],
+    keyterms: Option<&[sap_domain::KeytermEntry]>,
+    enabled: bool,
+    no_speech_evidence: bool,
+) {
+    if !enabled {
+        return;
+    }
+    filter_live_transcript(transcript, keyterms, enabled, no_speech_evidence);
+    for utterance in completed {
+        if let Some(filtered) = transcript
+            .utterances
+            .iter()
+            .find(|candidate| candidate.id == utterance.id)
+        {
+            *utterance = filtered.clone();
+        }
+    }
+}
+
 struct LiveTrack {
     spool_path: std::path::PathBuf,
     spool: Option<tokio::fs::File>,
@@ -443,6 +476,7 @@ struct LiveTrack {
     session: Option<Box<dyn sap_processing::StreamingSession>>,
     utterance: Option<usize>,
     next_utterance_start_ms: u64,
+    last_audited_removals: sap_domain::InventedTextRemovals,
 }
 
 impl LiveTrack {
@@ -583,12 +617,16 @@ impl LiveSession {
                     .pipeline_for(&requirements)
                     .await
                     .map_err(|error| format!("compliance policy: {error}"))?;
+                let audit_policy = crate::audit::policy_with_filter_flag(
+                    &record.policy,
+                    state.filter_invented_text,
+                );
                 let records = crate::audit::pipeline_audit_records(
                     &built.bindings,
                     Some(runtime.window_ms()),
                     state.compliance.embedder.is_some(),
                     &requirements,
-                    &record.policy,
+                    &audit_policy,
                     &subject_ref,
                     Some(record.id),
                     None,
@@ -646,6 +684,7 @@ impl LiveSession {
         for key in keys {
             let (mut transcript, stored_processed) = progress.remove(&key).unwrap_or((
                 Transcript {
+                    invented_text_removed: Default::default(),
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
@@ -720,6 +759,7 @@ impl LiveSession {
             tracks.insert(
                 key,
                 LiveTrack {
+                    last_audited_removals: Default::default(),
                     spool_path,
                     spool: Some(spool),
                     decoder,
@@ -757,12 +797,14 @@ impl LiveSession {
             self.tracks.insert(
                 key,
                 LiveTrack {
+                    last_audited_removals: Default::default(),
                     spool_path,
                     spool: Some(spool),
                     decoder: StreamingAudioDecoder::new().ok(),
                     pending_pcm: Vec::new(),
                     processed_samples: 0,
                     transcript: Transcript {
+                        invented_text_removed: Default::default(),
                         skipped_audio_ms: 0,
                         speech_disagreements: Vec::new(),
                         second_check_model_ms: None,
@@ -877,7 +919,22 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
+            let should_filter = events.iter().any(|event| {
+                matches!(
+                    event,
+                    sap_processing::StreamEvent::Final { .. }
+                        | sap_processing::StreamEvent::TurnEnd
+                )
+            });
             new_utterances = track.apply_events(events, end_ms);
+            let keyterms = self.policy.resolved().keyterms;
+            filter_live_transcript_and_completed(
+                &mut track.transcript,
+                &mut new_utterances,
+                keyterms.as_deref(),
+                state.filter_invented_text && should_filter,
+                false,
+            );
             annotate_keyterms(&mut track.transcript, self.policy.keyterms.as_deref());
             if track.transcript.language.is_none() {
                 track.transcript.language = language.clone();
@@ -915,6 +972,12 @@ impl LiveSession {
                     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
                 });
                 ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
+                filter_live_transcript(
+                    &mut window,
+                    policy.resolved().keyterms.as_deref(),
+                    state.filter_invented_text,
+                    plan.second_check,
+                );
                 postprocess_transcript(&mut window, &policy);
                 for warning in std::mem::take(&mut window.warnings) {
                     if !track.transcript.warnings.contains(&warning) {
@@ -947,6 +1010,10 @@ impl LiveSession {
                     &mut track.transcript.model_provenance,
                     window.model_provenance,
                 );
+                track
+                    .transcript
+                    .invented_text_removed
+                    .add(window.invented_text_removed);
                 for mut utterance in window.utterances {
                     utterance.start_ms += base_ms;
                     utterance.end_ms += base_ms;
@@ -972,6 +1039,15 @@ impl LiveSession {
         track.processed_samples = end_samples;
         let transcript = track.transcript.clone();
         let processed_samples = track.processed_samples;
+        let current_removals = track.transcript.invented_text_removed;
+        let pending_audit = current_removals != track.last_audited_removals;
+        let session_removals = pending_audit.then(|| {
+            let mut total = sap_domain::InventedTextRemovals::default();
+            for track in self.tracks.values() {
+                total.add(track.transcript.invented_text_removed);
+            }
+            total
+        });
         state
             .store
             .publish_provisional_transcript_track(
@@ -984,6 +1060,52 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
+        if let Some(removals) = session_removals {
+            let requirements = state
+                .compliance
+                .requirements_for_policy(&self.record.policy);
+            match crate::audit::plan_session_audit(
+                state,
+                &requirements,
+                &self.record.policy,
+                None,
+                Some(self.record.id),
+                None,
+            )
+            .await
+            {
+                Ok(records) => {
+                    let records = crate::audit::with_invented_text_removals(
+                        &records,
+                        removals,
+                        state.filter_invented_text,
+                    );
+                    match crate::audit::ensure_audit_current(
+                        state,
+                        self.owner,
+                        Some(self.record.id),
+                        None,
+                        &records,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            if let Some(track) = self.tracks.get_mut(&(stream_id, channel_index)) {
+                                track.last_audited_removals = current_removals;
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "failed to append live invented-text audit counts"
+                        ),
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    %error,
+                    "failed to plan live invented-text audit counts"
+                ),
+            }
+        }
         if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled
             && let Err(error) = state
                 .store
@@ -1187,6 +1309,7 @@ mod tests {
 
     fn empty_transcript() -> Transcript {
         Transcript {
+            invented_text_removed: Default::default(),
             status: TranscriptStatus::Provisional,
             language: None,
             languages: Vec::new(),
@@ -1254,12 +1377,14 @@ mod tests {
     #[test]
     fn live_stream_final_event_sets_utterance_language_metadata() {
         let mut track = LiveTrack {
+            last_audited_removals: Default::default(),
             spool_path: std::path::PathBuf::new(),
             spool: None,
             decoder: None,
             pending_pcm: Vec::new(),
             processed_samples: 0,
             transcript: Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1295,5 +1420,114 @@ mod tests {
         assert_eq!(completed[0].language_confidence, Some(1.0));
         assert_eq!(track.transcript.language.as_deref(), Some("fr"));
         assert_eq!(track.transcript.languages, vec!["fr".to_owned()]);
+    }
+    #[test]
+    fn live_stream_filter_removes_credit_and_prompt_echo_and_honors_off_switch() {
+        let mut track = LiveTrack {
+            last_audited_removals: Default::default(),
+            spool_path: std::path::PathBuf::new(),
+            spool: None,
+            decoder: None,
+            pending_pcm: Vec::new(),
+            processed_samples: 0,
+            transcript: empty_transcript(),
+            session: None,
+            utterance: None,
+            next_utterance_start_ms: 0,
+        };
+        let mut completed = track.apply_events(
+            vec![
+                sap_processing::StreamEvent::Final {
+                    text: "Hello. Subtitles by the Amara.org community".into(),
+                    language: Some("en".into()),
+                },
+                sap_processing::StreamEvent::TurnEnd,
+            ],
+            500,
+        );
+        assert_eq!(completed.len(), 1);
+        filter_live_transcript_and_completed(
+            &mut track.transcript,
+            &mut completed,
+            None,
+            true,
+            false,
+        );
+        assert_eq!(track.transcript.utterances[0].text, "Hello.");
+        assert_eq!(completed[0].text, "Hello.");
+        assert!(
+            completed[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::SubtitleCredit)
+        );
+        assert_eq!(track.transcript.invented_text_removed.subtitle_credit, 1);
+        assert!(
+            track.transcript.utterances[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::SubtitleCredit)
+        );
+
+        let mut completed = track.apply_events(
+            vec![
+                sap_processing::StreamEvent::Final {
+                    text: "alpha alpha".into(),
+                    language: Some("en".into()),
+                },
+                sap_processing::StreamEvent::TurnEnd,
+            ],
+            1_000,
+        );
+        assert_eq!(completed.len(), 1);
+        let keyterms = vec![sap_domain::KeytermEntry::Plain("alpha".into())];
+        filter_live_transcript_and_completed(
+            &mut track.transcript,
+            &mut completed,
+            Some(&keyterms),
+            true,
+            false,
+        );
+        assert!(track.transcript.utterances[1].text.is_empty());
+        assert!(completed[0].text.is_empty());
+        assert!(
+            completed[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::PromptEcho)
+        );
+        assert_eq!(track.transcript.invented_text_removed.prompt_echo, 1);
+        assert!(
+            track.transcript.utterances[1]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::PromptEcho)
+        );
+
+        let disabled = empty_transcript();
+        let mut disabled_track = LiveTrack {
+            last_audited_removals: Default::default(),
+            spool_path: std::path::PathBuf::new(),
+            spool: None,
+            decoder: None,
+            pending_pcm: Vec::new(),
+            processed_samples: 0,
+            transcript: disabled,
+            session: None,
+            utterance: None,
+            next_utterance_start_ms: 0,
+        };
+        disabled_track.apply_events(
+            vec![
+                sap_processing::StreamEvent::Final {
+                    text: "Hello. Subtitles by the Amara.org community".into(),
+                    language: Some("en".into()),
+                },
+                sap_processing::StreamEvent::TurnEnd,
+            ],
+            500,
+        );
+        filter_live_transcript(&mut disabled_track.transcript, None, false, false);
+        assert_eq!(
+            disabled_track.transcript.utterances[0].text,
+            "Hello. Subtitles by the Amara.org community"
+        );
+        assert!(disabled_track.transcript.invented_text_removed.is_empty());
     }
 }

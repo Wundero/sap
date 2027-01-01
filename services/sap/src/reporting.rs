@@ -749,6 +749,7 @@ fn usage_csv(response: &UsageReportResponse) -> String {
         "bucket_start,app_id,user_id,user_reference,recording_id,resource_type,quantity,adjustment_quantity,adjustments_count,estimated,latest_recorded_at\n",
     );
     for row in &response.rows {
+        let user_reference = csv_safe_text(row.user_reference.as_deref().unwrap_or_default());
         out.push_str(&csv_line(&[
             row.bucket_start.as_deref().unwrap_or_default(),
             &row.app_id
@@ -757,7 +758,7 @@ fn usage_csv(response: &UsageReportResponse) -> String {
             &row.user_id
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
-            row.user_reference.as_deref().unwrap_or_default(),
+            &user_reference,
             &row.recording_id
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
@@ -777,6 +778,7 @@ fn costs_csv(response: &CostReportResponse) -> String {
         "bucket_start,app_id,user_id,user_reference,recording_id,resource_type,quantity,amount_usd,adjustments_usd,adjustments_count,provisional,unpriced,latest_recorded_at\n",
     );
     for row in &response.rows {
+        let user_reference = csv_safe_text(row.user_reference.as_deref().unwrap_or_default());
         out.push_str(&csv_line(&[
             row.bucket_start.as_deref().unwrap_or_default(),
             &row.app_id
@@ -785,7 +787,7 @@ fn costs_csv(response: &CostReportResponse) -> String {
             &row.user_id
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
-            row.user_reference.as_deref().unwrap_or_default(),
+            &user_reference,
             &row.recording_id
                 .map(|value| value.to_string())
                 .unwrap_or_default(),
@@ -810,6 +812,14 @@ fn csv_line(fields: &[&str]) -> String {
         .join(",");
     line.push('\n');
     line
+}
+
+fn csv_safe_text(value: &str) -> String {
+    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    }
 }
 
 fn csv_field(value: &str) -> String {

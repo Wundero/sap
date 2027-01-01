@@ -279,7 +279,16 @@ impl EmailRuntime {
 /// Builds the runtime when email is configured; returns `None` when email is off.
 pub async fn build_runtime(config: &Config) -> Result<Option<Arc<EmailRuntime>>, EmailError> {
     match &config.email {
-        Some(email) => Ok(Some(Arc::new(EmailRuntime::build(email.clone()).await?))),
+        Some(email) => {
+            let key = sap_store::email_encryption_key_from_environment()
+                .map_err(|error| EmailError::permanent(error.to_string()))?;
+            if key.is_none() {
+                return Err(EmailError::permanent(
+                    "SAP_EMAIL_ENCRYPTION_KEY is required when email is enabled",
+                ));
+            }
+            Ok(Some(Arc::new(EmailRuntime::build(email.clone()).await?)))
+        }
         None => Ok(None),
     }
 }

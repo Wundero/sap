@@ -544,17 +544,17 @@ impl Store {
         version: &str,
         checksum: &str,
     ) -> Result<bool, StoreError> {
-        let row = sqlx::query(
-            "SELECT 1 FROM model_evaluation_gates \
+        let passed: Option<bool> = sqlx::query_scalar(
+            "SELECT passed FROM model_evaluation_gates \
              WHERE model_id = $1 AND version = $2 AND lower(checksum) = lower($3) \
-               AND passed ORDER BY id DESC LIMIT 1",
+             ORDER BY id DESC LIMIT 1",
         )
         .bind(model_id)
         .bind(version)
         .bind(checksum)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.is_some())
+        Ok(passed.unwrap_or(false))
     }
 
     /// Lists recent evaluation gate evidence for a model, newest first.

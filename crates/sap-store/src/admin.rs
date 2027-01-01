@@ -457,6 +457,17 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
+            "DELETE FROM live_tickets WHERE app_id = $1 OR principal_id IN \
+                     (SELECT id FROM principals WHERE app_id = $1)",
+        )
+        .bind(id.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM resource_grants WHERE app_id = $1")
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
             "DELETE FROM api_keys WHERE principal_id IN \
                      (SELECT id FROM principals WHERE app_id = $1)",
         )

@@ -404,14 +404,22 @@ impl<S> GuardedSocket<S> {
         let Some(store) = self.store.as_ref() else {
             return true;
         };
-        let active = store
+        match store
             .refresh_reconnect_token(&reconnect.token_hash, reconnect.ttl_seconds)
             .await
-            .unwrap_or(false);
-        if active {
-            self.last_refresh = Some(Instant::now());
+        {
+            Ok(active) => {
+                if active {
+                    self.last_refresh = Some(Instant::now());
+                }
+                active
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to refresh reconnect token; keeping socket open");
+                self.last_refresh = Some(Instant::now());
+                true
+            }
         }
-        active
     }
 }
 

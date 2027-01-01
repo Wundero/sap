@@ -5,9 +5,12 @@
 - **Unknown word confidence must remain visible.** Treating Whisper's placeholder `1.0` or
   missing word confidence as merely excluded from one signal still let the remaining
   default signals produce `confidence_score: Some(1.0)`. Single-model scoring now returns
-  `confidence_score: None`, `flagged_for_review: true`, and
-  `FlagReason::UnknownWordConfidence` whenever word confidence is unknown. ROVER keeps
-  `Word.confidence: None` through voting and grouping instead of defaulting to `Some(1.0)`.
+  `confidence_score: None` and includes `FlagReason::UnknownWordConfidence` whenever word
+  confidence is unknown. Missing word confidence alone does not set
+  `flagged_for_review`; flags come from known signals (language certainty, repetition,
+  implausible text length, truncation warnings, or a known confidence score below the
+  threshold). ROVER keeps `Word.confidence: None` through voting and grouping instead of
+  defaulting to `Some(1.0)`.
 - **Pipeline builds bypassed calibration.** `ValidatedPipeline::build_with_weights` built
   its `MultiModelTranscriber` with default thresholds even though the server wrapper had
   configured calibration. `build_with_weights_and_confidence` now receives the server's

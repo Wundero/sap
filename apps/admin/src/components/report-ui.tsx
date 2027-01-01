@@ -135,6 +135,9 @@ export function TextFilter({
   placeholder,
   hint,
   type = "text",
+  min,
+  max,
+  step,
 }: {
   id: string;
   label: string;
@@ -143,6 +146,9 @@ export function TextFilter({
   placeholder?: string;
   hint?: string;
   type?: "text" | "number";
+  min?: number;
+  max?: number;
+  step?: string | number;
 }) {
   return (
     <FilterField htmlFor={id} label={label} hint={hint}>
@@ -152,8 +158,9 @@ export function TextFilter({
         type={type}
         defaultValue={defaultValue}
         placeholder={placeholder}
-        min={type === "number" ? 1 : undefined}
-        max={type === "number" ? 500 : undefined}
+        min={min}
+        max={max}
+        step={step}
         autoComplete="off"
       />
     </FilterField>

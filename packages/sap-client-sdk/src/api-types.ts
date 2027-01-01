@@ -1523,9 +1523,12 @@ export interface components {
          *     `application/x-www-form-urlencoded` directly to support all client authentication methods.
          */
         OAuthTokenRequest: {
-            /** @description Signed client assertion or trusted workload OIDC token. */
+            /** @description Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON. */
             client_assertion?: string | null;
-            /** @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer`. */
+            /**
+             * @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or
+             *     `urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.
+             */
             client_assertion_type?: string | null;
             /** @description Client identifier for body-authenticated clients. */
             client_id?: string | null;
@@ -2340,9 +2343,12 @@ export interface operations {
         requestBody: {
             content: {
                 "application/x-www-form-urlencoded": {
-                    /** @description Signed client assertion or trusted workload OIDC token. */
+                    /** @description Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON. */
                     client_assertion?: string | null;
-                    /** @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer`. */
+                    /**
+                     * @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or
+                     *     `urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.
+                     */
                     client_assertion_type?: string | null;
                     /** @description Client identifier for body-authenticated clients. */
                     client_id?: string | null;

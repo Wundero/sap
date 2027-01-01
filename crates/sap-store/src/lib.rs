@@ -4589,9 +4589,15 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
             flagged_for_review: false,
+            flag_reasons: Vec::new(),
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }
     }
 

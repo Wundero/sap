@@ -30,7 +30,7 @@ pub(crate) struct StreamQuery {
     pub ticket: Option<String>,
 }
 
-fn admit_server_live(
+pub(crate) fn admit_server_live(
     state: &AppState,
     source: RecordingSource,
     draft_mode: DraftMode,

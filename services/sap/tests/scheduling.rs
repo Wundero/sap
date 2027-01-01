@@ -99,6 +99,7 @@ impl Transcriber for StaticTranscriber {
         Ok(Transcript {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            languages: Vec::new(),
             utterances: vec![Utterance {
                 id: Uuid::new_v4(),
                 start_ms: 0,
@@ -107,13 +108,23 @@ impl Transcriber for StaticTranscriber {
                 speaker: None,
                 words: Vec::new(),
                 agreement_score: None,
+                confidence_score: None,
                 flagged_for_review: false,
+                flag_reasons: Vec::new(),
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         })
     }
 }
@@ -192,6 +203,8 @@ fn app_state(fixture: &Fixture, scheduling: Arc<SchedulingState>, live: bool) ->
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        speech_second_check: Default::default(),
+        filter_invented_text: true,
         audit: Default::default(),
         scheduling,
     }
@@ -340,6 +353,7 @@ async fn live_transcript_completes_while_recording_worker_is_blocked() {
             Vec::new(),
             worker_scheduling,
             worker_shutdown_clone,
+            true,
         )
         .await;
     });
@@ -571,6 +585,7 @@ async fn recordings_complete_while_live_sessions_stream() {
             Vec::new(),
             worker_scheduling,
             worker_shutdown_clone,
+            true,
         )
         .await;
     });
@@ -664,6 +679,7 @@ async fn live_and_uploaded_recordings_share_the_same_final_pass() {
                 Vec::new(),
                 scheduling,
                 transcribe_shutdown,
+                true,
             )
             .await;
         }
@@ -756,9 +772,15 @@ fn correction_turn(index: u64) -> Utterance {
         speaker: None,
         words: Vec::new(),
         agreement_score: None,
+        confidence_score: None,
         flagged_for_review: false,
+        flag_reasons: Vec::new(),
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
+        echo: None,
+        language: None,
+        language_confidence: None,
+        language_source: None,
     }
 }
 
@@ -818,6 +840,7 @@ async fn recording_backlog_does_not_skip_ready_correction_and_late_windows_skip(
         store: fixture.store.clone(),
         audio_stores: fixture.audio_stores.clone(),
         transcriber: Arc::new(transcriber),
+        filter_invented_text: true,
     };
     let scheduling = SchedulingState::new(Roles::all(), 4, 1, 30_000);
     assert!(
@@ -894,6 +917,7 @@ async fn recording_backlog_does_not_skip_ready_correction_and_late_windows_skip(
         store: fixture.store.clone(),
         audio_stores: fixture.audio_stores.clone(),
         transcriber: Arc::new(transcriber),
+        filter_invented_text: true,
     };
     let scheduling = SchedulingState::new(Roles::all(), 4, 64, 30_000);
     assert!(

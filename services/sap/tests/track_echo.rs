@@ -36,6 +36,7 @@ async fn test_server() -> (
         speech_second_check: Default::default(),
         filter_invented_text: true,
         cluster: None,
+        scheduling: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),
         auth,

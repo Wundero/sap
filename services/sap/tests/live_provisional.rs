@@ -389,6 +389,7 @@ async fn live_app(
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        scheduling: Default::default(),
     })
 }
 

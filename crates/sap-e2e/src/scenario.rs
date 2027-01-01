@@ -344,6 +344,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         models: None,
         compliance: sap_server::compliance::RuntimeCompliance::default(),
         speech_second_check: Default::default(),
+        filter_invented_text: true,
         audit: Default::default(),
         scheduling: Default::default(),
         shutdown: shutdown.clone(),

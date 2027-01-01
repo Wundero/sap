@@ -781,6 +781,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             speech_second_check: config.speech_second_check.clone(),
             filter_invented_text: config.filter_invented_text,
             audit: config.audit.clone(),
+            scheduling: scheduling.clone(),
             shutdown: shutdown.clone(),
         });
     }
@@ -991,6 +992,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         worker_sinks,
                         worker_scheduling,
                         worker_shutdown,
+                        filter_invented_text,
                     )
                     .await;
                 });

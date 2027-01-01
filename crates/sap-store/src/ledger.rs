@@ -432,6 +432,9 @@ impl Store {
         to: Option<&str>,
     ) -> Result<UsageRollupRebuild, StoreError> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query("LOCK TABLE usage_rollups IN EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await?;
         let hourly = rebuild_for_granularity(&mut tx, "hour", from, to).await?;
         let daily = rebuild_for_granularity(&mut tx, "day", from, to).await?;
         tx.commit().await?;

@@ -9,7 +9,8 @@ use crate::manifest::{
     AllowedUse, AllowedUseError, Corpus, ExcludedItems, Item, Reference, ReferenceKind, Split,
 };
 use crate::normalize::{
-    NORMALIZATION_VERSION, ScoringUnit, normalize, normalize_mixed, scoring_unit,
+    NORMALIZATION_VERSION, ScoringUnit, normalize, normalize_mixed_for_languages, same_language,
+    scoring_unit,
 };
 use crate::report::{ModelInfo, supports_language, system_languages};
 use crate::runner::RunRecord;
@@ -426,12 +427,12 @@ pub fn merge_ceiling_split_strict(
         {
             continue;
         }
-        let reference = reference_tokens(&item.reference);
+        let item_languages = reference_languages(&item.reference);
+        let reference = reference_tokens(&item.reference, &item_languages);
         if reference.is_empty() {
             unscoreable_items += 1;
             continue;
         }
-        let item_languages = reference_languages(&item.reference);
         let tuning_allowed = corpus.item_allows(item, AllowedUse::Tuning)
             && run.item_allows(&item.id, AllowedUse::Tuning);
         let mut alignments = BTreeMap::new();
@@ -782,25 +783,37 @@ fn add_contribution(
     }
 }
 
-fn reference_tokens(reference: &Reference) -> Vec<ReferenceToken> {
+fn reference_tokens(reference: &Reference, languages: &[String]) -> Vec<ReferenceToken> {
+    let mixed = languages.len() > 1;
     reference
         .segments
         .iter()
         .flat_map(|segment| {
-            normalize(&segment.text, &segment.language)
-                .into_iter()
-                .map(|text| ReferenceToken {
-                    text,
-                    language: segment.language.clone(),
-                })
+            let language = languages
+                .iter()
+                .find(|language| same_language(language, &segment.language))
+                .cloned()
+                .unwrap_or_else(|| segment.language.clone());
+            let tokens = if mixed {
+                normalize_mixed_for_languages(&segment.text, languages)
+            } else {
+                normalize(&segment.text, &segment.language)
+            };
+            tokens.into_iter().map(move |text| ReferenceToken {
+                text,
+                language: language.clone(),
+            })
         })
         .collect()
 }
 
 fn reference_languages(reference: &Reference) -> Vec<String> {
-    let mut languages = Vec::new();
+    let mut languages: Vec<String> = Vec::new();
     for segment in &reference.segments {
-        if !languages.contains(&segment.language) {
+        if !languages
+            .iter()
+            .any(|language| same_language(language, &segment.language))
+        {
             languages.push(segment.language.clone());
         }
     }
@@ -817,7 +830,7 @@ fn align(
     let hypothesis_tokens = if languages.len() == 1 {
         normalize(hypothesis, &languages[0])
     } else {
-        normalize_mixed(hypothesis)
+        normalize_mixed_for_languages(hypothesis, &languages)
     };
     align_tokens(reference, &hypothesis_tokens)
 }
@@ -1641,6 +1654,58 @@ mod tests {
         assert_eq!(fr_oracle.counts.ref_tokens, 1);
         assert_eq!(en_oracle.counts.errors, 0);
         assert_eq!(fr_oracle.counts.errors, 0);
+    }
+
+    #[test]
+    fn mixed_language_normalization_applies_language_rules_consistently() {
+        let corpus = corpus(
+            vec![item(
+                "one",
+                Split::Test,
+                &[("en", "café"), ("fr", "bonjour")],
+            )],
+            all_uses(),
+        );
+        let run = run(&corpus, &[("a", "café bonjour")]);
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Test), false).unwrap();
+        let en = system(&report, Some("misc"), "en", "a");
+        let fr = system(&report, Some("misc"), "fr", "a");
+        assert_eq!(en.counts.ref_tokens, 1);
+        assert_eq!(en.counts.errors, 0);
+        assert_eq!(fr.counts.ref_tokens, 1);
+        assert_eq!(fr.counts.errors, 0);
+    }
+
+    #[test]
+    fn region_variants_of_same_language_share_normalization_and_group() {
+        let corpus = corpus(
+            vec![item(
+                "one",
+                Split::Test,
+                &[("en-US", "café"), ("en-GB", "hello")],
+            )],
+            all_uses(),
+        );
+        let run = run(&corpus, &[("a", "café hello")]);
+        let report = merge_ceiling_split_strict(&corpus, &run, Some(Split::Test), false).unwrap();
+        let languages: Vec<&str> = report
+            .languages
+            .iter()
+            .map(|group| group.language.as_str())
+            .collect();
+        assert_eq!(languages, vec!["en-US"]);
+        let group = report
+            .languages
+            .iter()
+            .find(|group| group.language == "en-US")
+            .unwrap();
+        let system = group
+            .systems
+            .iter()
+            .find(|system| system.name == "a")
+            .unwrap();
+        assert_eq!(system.counts.ref_tokens, 2);
+        assert_eq!(system.counts.errors, 0);
     }
 
     #[test]

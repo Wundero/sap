@@ -66,17 +66,13 @@ impl PeerDiscovery for DnsDiscovery {
             match self.resolver.txt(name).await {
                 Ok(records) => {
                     for record in records {
-                        for entry in record
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|entry| !entry.is_empty())
-                        {
-                            match self.parse_seed_entry(entry).await {
+                        for entry in split_seed_entries(&record) {
+                            match self.parse_seed_entry(&entry).await {
                                 Ok((node_id, addr)) => merge_peer(&mut peers, node_id, addr),
                                 Err(error) => tracing::warn!(
                                     %error,
                                     %name,
-                                    entry,
+                                    entry = %entry,
                                     "ignoring malformed cluster discovery entry"
                                 ),
                             }
@@ -199,10 +195,45 @@ impl DnsDiscovery {
     }
 }
 
+fn split_seed_entries(record: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for token in record
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        let continues = !token.contains('@')
+            && looks_like_address(token)
+            && entries.last().is_some_and(|entry| entry.contains('@'));
+        if continues {
+            if let Some(entry) = entries.last_mut() {
+                entry.push(',');
+                entry.push_str(token);
+            }
+        } else {
+            entries.push(token.to_owned());
+        }
+    }
+    entries
+}
+
+fn looks_like_address(raw: &str) -> bool {
+    raw.parse::<SocketAddr>().is_ok()
+        || (raw.contains("://") && raw.parse::<RelayUrl>().is_ok())
+        || raw.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.trim().trim_end_matches('.').is_empty() && port.parse::<u16>().is_ok()
+        })
+}
+
 fn merge_peer(peers: &mut BTreeMap<NodeId, EndpointAddr>, node_id: NodeId, addr: EndpointAddr) {
     match peers.get_mut(&node_id) {
         Some(existing) => {
-            existing.addrs.extend(addr.addrs);
+            let mut merged = existing.clone();
+            for relay in addr.relay_urls() {
+                merged = merged.with_relay_url(relay.clone());
+            }
+            merged.addrs.extend(addr.addrs);
+            *existing = merged;
         }
         None => {
             peers.insert(node_id, addr);
@@ -437,5 +468,63 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn txt_entries_parse_multiple_addresses_per_peer_and_multiple_peers() {
+        let resolver = Arc::new(FakeResolver::default());
+        let first = node_id(12);
+        let second = node_id(13);
+        resolver.txt(
+            "cluster.internal",
+            vec![
+                &format!("{first}@10.0.0.1:4000,10.0.0.2:4000"),
+                &format!("not-a-peer,{second}@10.0.0.3:4000"),
+            ],
+        );
+        let discovery = DnsDiscovery::new(vec!["cluster.internal".into()], resolver.clone());
+        let peers = discovery.discover().await.unwrap();
+        assert_eq!(peers.len(), 2);
+        let by_id: BTreeMap<_, _> = peers
+            .iter()
+            .map(|seed| (seed.node_id.clone(), seed))
+            .collect();
+        assert_eq!(
+            socket_addrs(by_id[&first])
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            [
+                "10.0.0.1:4000".parse::<SocketAddr>().unwrap(),
+                "10.0.0.2:4000".parse().unwrap(),
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(
+            socket_addrs(by_id[&second]),
+            vec!["10.0.0.3:4000".parse::<SocketAddr>().unwrap()]
+        );
+    }
+
+    #[tokio::test]
+    async fn later_relay_urls_merge_into_existing_peer() {
+        let resolver = Arc::new(FakeResolver::default());
+        let id = node_id(14);
+        resolver.txt(
+            "cluster.internal",
+            vec![
+                &format!("{id}@10.0.0.1:4000"),
+                &format!("{id}@https://relay.example.test"),
+            ],
+        );
+        let discovery = DnsDiscovery::new(vec!["cluster.internal".into()], resolver.clone());
+        let peers = discovery.discover().await.unwrap();
+        assert_eq!(peers.len(), 1);
+        let addr = peers[0].endpoint_addr.as_ref().unwrap();
+        assert_eq!(
+            addr.ip_addrs().copied().collect::<Vec<_>>(),
+            vec!["10.0.0.1:4000".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(addr.relay_urls().count(), 1);
     }
 }

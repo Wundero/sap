@@ -18,6 +18,7 @@ use crate::auth::{Action, AuthCaller};
         crate::api::health,
         crate::api::ready,
         crate::api::cluster_metrics,
+        crate::api::metrics,
         crate::openapi::public_openapi,
         crate::models::manifest,
         crate::models::serve_file,
@@ -142,6 +143,7 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::SessionTranscript,
         crate::wire::SessionTranscriptEntry,
         crate::wire::SpeakerRecord,
+        sap_domain::LanguageEvidence,
         sap_domain::ModelProvenance,
         sap_domain::ModelPurpose,
         sap_domain::ModelStatus,
@@ -861,6 +863,14 @@ mod tests {
             "string"
         );
         assert_eq!(
+            transcript["properties"]["language_evidence"]["oneOf"][1]["$ref"],
+            "#/components/schemas/LanguageEvidence"
+        );
+        assert_required(
+            &schemas["LanguageEvidence"],
+            &["allowed_mass", "fallback_used", "low_score"],
+        );
+        assert_eq!(
             transcript["properties"]["skipped_audio_ms"]["format"],
             "int64"
         );
@@ -947,6 +957,10 @@ mod tests {
             policy["properties"]["keyterms"]["items"]["$ref"],
             "#/components/schemas/KeytermEntry"
         );
+        let expected_languages = &schemas["TranscribePolicy"]["properties"]["expected_languages"];
+        assert_eq!(expected_languages["maxItems"], 100);
+        assert_eq!(expected_languages["minItems"], 1);
+        assert_eq!(expected_languages["items"]["maxLength"], 32);
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
         assert_eq!(policy["properties"]["align_words"]["type"], "boolean");
         assert_eq!(policy["properties"]["align_words"]["default"], true);

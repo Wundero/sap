@@ -26,6 +26,11 @@ describe("generated typed admin client", () => {
     expect(operations.listTenants.method).toBe("GET");
     expect(operations.createTenant.method).toBe("POST");
     expect(operations.listAdminAudit.path).toBe("/v1/admin/audit");
+    expect(operations.listAdminJobs.method).toBe("GET");
+    expect(operations.promoteAdminModel.path).toBe(
+      "/v1/admin/models/{model_id}/promote",
+    );
+    expect(operations.getAdminClusterState.path).toBe("/v1/admin/cluster");
     expect(Object.keys(operations)).not.toContain("createJob");
     expect(Object.keys(operations)).not.toContain("listRecordings");
   });

@@ -7,6 +7,7 @@ mod corrections;
 mod grants;
 mod idempotency;
 mod lifecycle;
+mod ops;
 mod quotas;
 mod recordings;
 mod tenants;
@@ -28,6 +29,11 @@ pub use grants::{
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
 pub use lifecycle::{ModelPromotion, ModelVersionRecord};
+pub use ops::{
+    AdminJobFilter, AdminJobModelRecord, AdminJobRecord, AdminModelEvaluationFilter,
+    AdminModelEvaluationRecord, AdminModelShadowFilter, AdminModelShadowRecord,
+    AdminWorkQueueRecord, AdminWorkerRecord, NewAdminModelEvaluation, NewAdminShadowResult,
+};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
 pub use tenants::{ApiKeyMetadata, TenantDeletionPlan, TenantRecord};
 pub use webhooks::{

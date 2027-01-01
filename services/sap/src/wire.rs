@@ -1631,3 +1631,286 @@ pub(crate) struct IdempotencyKeyHeader {
     #[param(rename = "Idempotency-Key", max_length = 255, nullable = false)]
     pub idempotency_key: Option<String>,
 }
+
+// Admin operations API types.
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminModelLifecycleRequest {
+    pub manifest: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelLifecycleResult {
+    pub model_id: String,
+    pub active_version: String,
+    pub active_checksum: String,
+    #[schema(required = true)]
+    pub retired_version: Option<String>,
+    #[schema(required = true)]
+    pub retired_checksum: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminJobModel {
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    pub purpose: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminJobInfo {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub app_id: Uuid,
+    #[schema(required = true)]
+    pub session_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub audio_id: Option<Uuid>,
+    pub status: String,
+    pub queue: String,
+    pub priority: i32,
+    #[schema(required = true)]
+    pub error_code: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminJobDetail {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub app_id: Uuid,
+    #[schema(required = true)]
+    pub session_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub audio_id: Option<Uuid>,
+    pub status: String,
+    pub queue: String,
+    pub priority: i32,
+    #[schema(required = true)]
+    pub error_code: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub models: Vec<AdminJobModel>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminJobList {
+    pub jobs: Vec<AdminJobInfo>,
+    #[schema(required = true)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminWorkQueue {
+    pub queue: String,
+    pub pending: i64,
+    pub leased: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    #[schema(required = true)]
+    pub oldest_pending_at: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminWorkQueueList {
+    pub queues: Vec<AdminWorkQueue>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminWorkerInfo {
+    pub worker_id: String,
+    pub active_leases: i64,
+    pub queues: Vec<String>,
+    pub kinds: Vec<String>,
+    #[schema(required = true)]
+    pub oldest_lease_expires_at: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminWorkerList {
+    pub workers: Vec<AdminWorkerInfo>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelInfo {
+    pub model_id: String,
+    #[schema(required = true)]
+    pub active_version: Option<String>,
+    #[schema(required = true)]
+    pub active_checksum: Option<String>,
+    #[schema(required = true)]
+    pub spdx: Option<String>,
+    #[schema(required = true)]
+    pub commercial_use: Option<String>,
+    #[schema(required = true)]
+    pub backend: Option<String>,
+    #[schema(required = true)]
+    pub compliance_level: Option<String>,
+    pub versions: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelList {
+    pub models: Vec<AdminModelInfo>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelVersionInfo {
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    pub active: bool,
+    pub activated_at: String,
+    #[schema(required = true)]
+    pub retired_at: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelVersionList {
+    pub versions: Vec<AdminModelVersionInfo>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminModelEvaluationMetric {
+    pub slot: String,
+    #[schema(required = true)]
+    #[serde(default)]
+    pub candidate: Option<f64>,
+    #[schema(required = true)]
+    #[serde(default)]
+    pub current: Option<f64>,
+    pub passed: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelEvaluationInfo {
+    pub id: Uuid,
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    pub golden_version: String,
+    pub golden_commit: String,
+    pub split: String,
+    pub candidate_system: String,
+    pub current_system: String,
+    pub passed: bool,
+    pub missing_items: i64,
+    pub failed_metrics: i64,
+    pub metrics: Vec<AdminModelEvaluationMetric>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelEvaluationList {
+    pub evaluations: Vec<AdminModelEvaluationInfo>,
+    #[schema(required = true)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateModelEvaluation {
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    pub golden_version: String,
+    pub golden_commit: String,
+    pub split: String,
+    pub candidate_system: String,
+    pub current_system: String,
+    pub passed: bool,
+    #[serde(default)]
+    pub missing_items: i64,
+    pub metrics: Vec<AdminModelEvaluationMetric>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedModelEvaluation {
+    pub id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelShadowResult {
+    pub id: Uuid,
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    #[schema(required = true)]
+    pub session_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub job_id: Option<Uuid>,
+    pub outcome: String,
+    #[schema(required = true)]
+    pub error_code: Option<String>,
+    pub latency_ms: i64,
+    #[schema(required = true)]
+    pub utterances: Option<i32>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminModelShadowResultList {
+    pub results: Vec<AdminModelShadowResult>,
+    #[schema(required = true)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminClusterGpu {
+    pub name: String,
+    pub memory_mb: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminClusterModelKey {
+    pub model_id: String,
+    pub model_version: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminClusterNode {
+    pub node_id: String,
+    pub healthy: bool,
+    pub draining: bool,
+    #[schema(required = true)]
+    pub zone: Option<String>,
+    pub cpu_cores: i64,
+    pub memory_mb: i64,
+    pub gpus: Vec<AdminClusterGpu>,
+    pub active_requests: i64,
+    pub queued_requests: i64,
+    pub loaded_models: Vec<AdminClusterModelKey>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminClusterFreeSlots {
+    pub kind: String,
+    pub free: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminClusterModelMetrics {
+    pub model_id: String,
+    pub model_version: String,
+    pub copies: i64,
+    pub loaded_copies: i64,
+    pub refused_work: i64,
+    pub moves: i64,
+    pub free_slots: Vec<AdminClusterFreeSlots>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminClusterState {
+    pub enabled: bool,
+    #[schema(required = true)]
+    pub local_node: Option<String>,
+    pub nodes: Vec<AdminClusterNode>,
+    pub unplaced_models: Vec<AdminClusterModelKey>,
+    pub models: Vec<AdminClusterModelMetrics>,
+}

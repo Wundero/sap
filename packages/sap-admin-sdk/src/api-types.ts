@@ -6,11 +6,36 @@ export interface components {
     schemas: {
     AdminAuditItem: { action: string; actor_key_id: string | null; actor_principal_id: string | null; after: unknown; before: unknown; created_at: string; id: number; reported_actor: string | null; target_id: string; target_type: string; tenant_id: string | null; };
     AdminAuditList: { items: Array<components["schemas"]["AdminAuditItem"]>; next_cursor: number | null; };
+    AdminClusterFreeSlots: { free: number; kind: string; };
+    AdminClusterGpu: { memory_mb: number; name: string; };
+    AdminClusterModelKey: { model_id: string; model_version: string; };
+    AdminClusterModelMetrics: { copies: number; free_slots: Array<components["schemas"]["AdminClusterFreeSlots"]>; loaded_copies: number; model_id: string; model_version: string; moves: number; refused_work: number; };
+    AdminClusterNode: { active_requests: number; cpu_cores: number; draining: boolean; gpus: Array<components["schemas"]["AdminClusterGpu"]>; healthy: boolean; loaded_models: Array<components["schemas"]["AdminClusterModelKey"]>; memory_mb: number; node_id: string; queued_requests: number; zone: string | null; };
+    AdminClusterState: { enabled: boolean; local_node: string | null; models: Array<components["schemas"]["AdminClusterModelMetrics"]>; nodes: Array<components["schemas"]["AdminClusterNode"]>; unplaced_models: Array<components["schemas"]["AdminClusterModelKey"]>; };
     AdminCredentialList: { credentials: Array<components["schemas"]["ApiKeyInfo"]>; next_cursor?: string | null; };
+    AdminJobDetail: { app_id: string; audio_id: string | null; created_at: string; error_code: string | null; id: string; models: Array<components["schemas"]["AdminJobModel"]>; priority: number; queue: string; session_id: string | null; status: string; tenant_id: string; updated_at: string; };
+    AdminJobInfo: { app_id: string; audio_id: string | null; created_at: string; error_code: string | null; id: string; priority: number; queue: string; session_id: string | null; status: string; tenant_id: string; updated_at: string; };
+    AdminJobList: { jobs: Array<components["schemas"]["AdminJobInfo"]>; next_cursor: string | null; };
+    AdminJobModel: { checksum: string; model_id: string; model_version: string; purpose: string; };
     AdminKeyRole: "member" | "viewer";
     AdminModelAuditCompliance: { allow_foreign_residency: boolean; level: string; overridden: boolean; zero_retention: boolean; };
     AdminModelAuditItem: { app_id: string; checksum: string; compliance: components["schemas"]["AdminModelAuditCompliance"]; created_at: string; event_id: string; id: string; job_id: string | null; model_id: string; model_version: string; parameters: unknown; prev_hash: string; purpose: string; record_hash: string; seq: number; session_id: string | null; tenant_id: string; };
     AdminModelAuditList: { items: Array<components["schemas"]["AdminModelAuditItem"]>; next_cursor: number | null; };
+    AdminModelEvaluationInfo: { candidate_system: string; checksum: string; created_at: string; current_system: string; failed_metrics: number; golden_commit: string; golden_version: string; id: string; metrics: Array<components["schemas"]["AdminModelEvaluationMetric"]>; missing_items: number; model_id: string; model_version: string; passed: boolean; split: string; };
+    AdminModelEvaluationList: { evaluations: Array<components["schemas"]["AdminModelEvaluationInfo"]>; next_cursor: string | null; };
+    AdminModelEvaluationMetric: { candidate: number | null; current: number | null; passed: boolean; slot: string; };
+    AdminModelInfo: { active_checksum: string | null; active_version: string | null; backend: string | null; commercial_use: string | null; compliance_level: string | null; model_id: string; spdx: string | null; versions: number; };
+    AdminModelLifecycleRequest: { manifest: string; };
+    AdminModelLifecycleResult: { active_checksum: string; active_version: string; model_id: string; retired_checksum: string | null; retired_version: string | null; };
+    AdminModelList: { models: Array<components["schemas"]["AdminModelInfo"]>; next_cursor: string | null; };
+    AdminModelShadowResult: { checksum: string; created_at: string; error_code: string | null; id: string; job_id: string | null; latency_ms: number; model_id: string; model_version: string; outcome: string; session_id: string | null; utterances: number | null; };
+    AdminModelShadowResultList: { next_cursor: string | null; results: Array<components["schemas"]["AdminModelShadowResult"]>; };
+    AdminModelVersionInfo: { activated_at: string; active: boolean; checksum: string; model_id: string; model_version: string; retired_at: string | null; };
+    AdminModelVersionList: { versions: Array<components["schemas"]["AdminModelVersionInfo"]>; };
+    AdminWorkerInfo: { active_leases: number; kinds: Array<string>; oldest_lease_expires_at: string | null; queues: Array<string>; worker_id: string; };
+    AdminWorkerList: { workers: Array<components["schemas"]["AdminWorkerInfo"]>; };
+    AdminWorkQueue: { failed: number; leased: number; oldest_pending_at: string | null; pending: number; queue: string; succeeded: number; };
+    AdminWorkQueueList: { queues: Array<components["schemas"]["AdminWorkQueue"]>; };
     AllowDestination: { name: string; };
     AllowedDestination: { allowed: boolean; };
     AllowedSpeakerSource: { allowed: boolean; };
@@ -26,7 +51,9 @@ export interface components {
     CreateAppKey: { expires_at?: string | null; role: components["schemas"]["AdminKeyRole"]; scopes?: Array<string>; };
     CreatedApp: { id: string; principal_id: string; };
     CreatedKey: { id: string; key: string; };
+    CreatedModelEvaluation: { id: string; };
     CreatedTenant: { id: string; state: components["schemas"]["TenantState"]; };
+    CreateModelEvaluation: { candidate_system: string; checksum: string; current_system: string; golden_commit: string; golden_version: string; metrics: Array<components["schemas"]["AdminModelEvaluationMetric"]>; missing_items?: number; model_id: string; model_version: string; passed: boolean; split: string; };
     CreateTenant: { name: string; state?: "pending" | "active" | "suspended" | "deleting"; };
     CreateTenantKey: { expires_at?: string | null; role?: string; scopes?: Array<string>; };
     DeletedResource: { deleted: boolean; };
@@ -286,6 +313,18 @@ export interface operations {
         200: { content: { "application/json": components["schemas"]["AdminAuditList"] } };
         };
     };
+    getAdminClusterState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminClusterState"] } };
+        };
+    };
     listAdminCredentials: {
         parameters: {
             query?: { limit?: number; cursor?: string; };
@@ -356,6 +395,30 @@ export interface operations {
         requestBody?: { content: { "application/json": components["schemas"]["RotateKey"] } };
         responses: {
         200: { content: { "application/json": components["schemas"]["CreatedKey"] } };
+        };
+    };
+    listAdminJobs: {
+        parameters: {
+            query?: { tenant_id?: string; app_id?: string; session_id?: string; status?: string; queue?: string; model_id?: string; cursor?: string; limit?: number; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminJobList"] } };
+        };
+    };
+    getAdminJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { job_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminJobDetail"] } };
         };
     };
     listKeys: {
@@ -430,6 +493,102 @@ export interface operations {
         200: { content: { "application/json": components["schemas"]["AdminModelAuditList"] } };
         };
     };
+    listAdminModelEvaluations: {
+        parameters: {
+            query?: { model_id?: string; model_version?: string; after?: string; before?: string; cursor?: string; limit?: number; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminModelEvaluationList"] } };
+        };
+    };
+    recordAdminModelEvaluation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["CreateModelEvaluation"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["CreatedModelEvaluation"] } };
+        };
+    };
+    listAdminModelShadows: {
+        parameters: {
+            query?: { model_id?: string; model_version?: string; session_id?: string; job_id?: string; outcome?: string; after?: string; before?: string; cursor?: string; limit?: number; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminModelShadowResultList"] } };
+        };
+    };
+    listAdminModels: {
+        parameters: {
+            query?: { cursor?: string; limit?: number; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminModelList"] } };
+        };
+    };
+    getAdminModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { model_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminModelInfo"] } };
+        };
+    };
+    promoteAdminModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { model_id: string; };
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["AdminModelLifecycleRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminModelLifecycleResult"] } };
+        };
+    };
+    rollbackAdminModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { model_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminModelLifecycleResult"] } };
+        };
+    };
+    listAdminModelVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { model_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminModelVersionList"] } };
+        };
+    };
     listOidcIdentities: {
         parameters: {
             query?: { app_id?: string; principal_id?: string; issuer?: string; include_disabled?: boolean; limit?: number; cursor?: string; };
@@ -488,6 +647,18 @@ export interface operations {
         requestBody?: { content: { "application/json": components["schemas"]["UpdateOidcIdentity"] } };
         responses: {
         200: { content: { "application/json": components["schemas"]["OidcIdentityInfo"] } };
+        };
+    };
+    listAdminWorkQueues: {
+        parameters: {
+            query?: { tenant_id?: string; app_id?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminWorkQueueList"] } };
         };
     };
     listQuotas: {
@@ -728,6 +899,18 @@ export interface operations {
         requestBody?: { content: { "application/json": components["schemas"]["RotateKey"] } };
         responses: {
         200: { content: { "application/json": components["schemas"]["CreatedKey"] } };
+        };
+    };
+    listAdminWorkers: {
+        parameters: {
+            query?: { tenant_id?: string; app_id?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminWorkerList"] } };
         };
     };
 }

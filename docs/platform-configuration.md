@@ -359,7 +359,10 @@ audio_snippet_column = "audio"
   unscoped sysadmin keys keep full access. Send `X-Sap-Actor` with the signed-in person's
   identifier to record both credential and reported actor in admin audit entries. Admin
   reads for `admin_audit` and `model_audit` are at `GET /v1/admin/audit` and
-  `GET /v1/admin/model-audit`.
+  `GET /v1/admin/model-audit`. Admin operations reads cover jobs, queues, workers, models,
+  versions, evaluation/shadow results and cluster state; model promotion, rollback and
+  evaluation recording require the `settings` scope, enforce the evaluation gate and
+  licence/compliance validation, and audit before/after values.
 - Set `SAP_ADMIN_BIND` (or `[server] admin_bind`) to serve admin routes, `/admin/docs`, and
   `/openapi/admin.json` on a separate private listener; the main listener then serves only
   public/app routes. Leaving it unset keeps admin routes on the main listener.

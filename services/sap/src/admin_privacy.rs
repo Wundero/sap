@@ -139,6 +139,185 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
         &["id", "name", "state", "created_at", "updated_at"],
     ),
     ("TenantList", &["tenants", "next_cursor"]),
+    (
+        "AdminJobModel",
+        &["model_id", "model_version", "checksum", "purpose"],
+    ),
+    (
+        "AdminJobInfo",
+        &[
+            "id",
+            "tenant_id",
+            "app_id",
+            "session_id",
+            "audio_id",
+            "status",
+            "queue",
+            "priority",
+            "error_code",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        "AdminJobDetail",
+        &[
+            "id",
+            "tenant_id",
+            "app_id",
+            "session_id",
+            "audio_id",
+            "status",
+            "queue",
+            "priority",
+            "error_code",
+            "created_at",
+            "updated_at",
+            "models",
+        ],
+    ),
+    ("AdminJobList", &["jobs", "next_cursor"]),
+    (
+        "AdminWorkQueue",
+        &[
+            "queue",
+            "pending",
+            "leased",
+            "succeeded",
+            "failed",
+            "oldest_pending_at",
+        ],
+    ),
+    ("AdminWorkQueueList", &["queues"]),
+    (
+        "AdminWorkerInfo",
+        &[
+            "worker_id",
+            "active_leases",
+            "queues",
+            "kinds",
+            "oldest_lease_expires_at",
+        ],
+    ),
+    ("AdminWorkerList", &["workers"]),
+    (
+        "AdminModelInfo",
+        &[
+            "model_id",
+            "active_version",
+            "active_checksum",
+            "spdx",
+            "commercial_use",
+            "backend",
+            "compliance_level",
+            "versions",
+        ],
+    ),
+    ("AdminModelList", &["models", "next_cursor"]),
+    (
+        "AdminModelVersionInfo",
+        &[
+            "model_id",
+            "model_version",
+            "checksum",
+            "active",
+            "activated_at",
+            "retired_at",
+        ],
+    ),
+    ("AdminModelVersionList", &["versions"]),
+    (
+        "AdminModelLifecycleResult",
+        &[
+            "model_id",
+            "active_version",
+            "active_checksum",
+            "retired_version",
+            "retired_checksum",
+        ],
+    ),
+    (
+        "AdminModelEvaluationMetric",
+        &["slot", "candidate", "current", "passed"],
+    ),
+    (
+        "AdminModelEvaluationInfo",
+        &[
+            "id",
+            "model_id",
+            "model_version",
+            "checksum",
+            "golden_version",
+            "golden_commit",
+            "split",
+            "candidate_system",
+            "current_system",
+            "passed",
+            "missing_items",
+            "failed_metrics",
+            "metrics",
+            "created_at",
+        ],
+    ),
+    ("AdminModelEvaluationList", &["evaluations", "next_cursor"]),
+    ("CreatedModelEvaluation", &["id"]),
+    (
+        "AdminModelShadowResult",
+        &[
+            "id",
+            "model_id",
+            "model_version",
+            "checksum",
+            "session_id",
+            "job_id",
+            "outcome",
+            "error_code",
+            "latency_ms",
+            "utterances",
+            "created_at",
+        ],
+    ),
+    ("AdminModelShadowResultList", &["results", "next_cursor"]),
+    ("AdminClusterGpu", &["name", "memory_mb"]),
+    ("AdminClusterModelKey", &["model_id", "model_version"]),
+    (
+        "AdminClusterNode",
+        &[
+            "node_id",
+            "healthy",
+            "draining",
+            "zone",
+            "cpu_cores",
+            "memory_mb",
+            "gpus",
+            "active_requests",
+            "queued_requests",
+            "loaded_models",
+        ],
+    ),
+    ("AdminClusterFreeSlots", &["kind", "free"]),
+    (
+        "AdminClusterModelMetrics",
+        &[
+            "model_id",
+            "model_version",
+            "copies",
+            "loaded_copies",
+            "refused_work",
+            "moves",
+            "free_slots",
+        ],
+    ),
+    (
+        "AdminClusterState",
+        &[
+            "enabled",
+            "local_node",
+            "nodes",
+            "unplaced_models",
+            "models",
+        ],
+    ),
 ];
 
 /// Returns whether an audit detail key is safe to return to admins.
@@ -191,6 +370,8 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "model_id"
             | "model_version"
             | "checksum"
+            | "active"
+            | "passed"
     ) || (key == "name" && target_type == "tenant")
 }
 

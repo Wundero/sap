@@ -1138,8 +1138,11 @@ impl LiveSession {
                 shadow_policy.language = language.clone();
             }
             crate::model_pipeline::spawn_shadow_evaluation(
+                state.store.clone(),
                 pipeline,
                 self.record.id.to_string(),
+                Some(self.record.id),
+                None,
                 wav,
                 "audio/wav".into(),
                 shadow_policy,

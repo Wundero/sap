@@ -83,6 +83,17 @@ transcripts without these fields deserialize with `agreement_score: null`,
 `confidence_score: null`, `flagged_for_review: false`, empty `flag_reasons`, and no
 contested spans.
 
+When a policy supplies `expected_languages`, supported `Pick` model families (Whisper on
+the GPU fork or native Candle, Qwen3-ASR, Cohere 2) emit `language_evidence` with
+`allowed_mass` (share of the model's language score inside the list), `fallback_used`, and
+`low_score`. Script-only families emit evidence with `allowed_mass: null`; unsupported
+models, live streaming paths, and models that ignore the list warn and omit
+`language_evidence`. Chunked windows, ROVER consensus, and live windows merge evidence
+conservatively (minimum `allowed_mass`, OR of flags). A low score flags the transcript's
+utterances for review and is the seam for #133/#134's "something else" routing.
+Transcripts produced without an expected-language list omit `language_evidence` entirely
+and are unchanged.
+
 ## Model provenance
 
 Every final and provisional transcript carries `model_provenance`, a list of `ModelProvenance`

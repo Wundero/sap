@@ -93,6 +93,13 @@ pub(crate) async fn create_recording(
         RecordingSource::Upload => Action::AudioWrite,
         RecordingSource::Live => Action::LiveUse,
     })?;
+    if request.source == RecordingSource::Live
+        && state.scheduling.live_enabled()
+        && !state.scheduling.live_available()
+    {
+        state.scheduling.record_live_capacity_refusal();
+        return Err(ApiError::Unavailable("live capacity is full".into()));
+    }
     if request.source == RecordingSource::Upload && request.expected_size_bytes.is_none() {
         return Err(ApiError::BadRequest(
             "upload recordings must declare expected_size_bytes".into(),
@@ -137,7 +144,7 @@ pub(crate) async fn create_recording(
         request.rolling_correction.clone(),
     )
     .map_err(ApiError::BadRequest)?;
-    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
@@ -201,7 +208,7 @@ pub(crate) async fn create_recording(
         }
         if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
         {
-            let _ = state.store.delete_session(owner, session_id).await;
+            delete_session_and_objects(&state, owner, session_id).await;
             return Err(error);
         }
         if let Some(reservation) = live_reservation {
@@ -210,7 +217,7 @@ pub(crate) async fn create_recording(
                 .set_session_quota_reservation(owner, session_id, reservation.id())
                 .await
             {
-                let _ = state.store.delete_session(owner, session_id).await;
+                delete_session_and_objects(&state, owner, session_id).await;
                 return Err(error.into());
             }
             let _ = reservation.disarm();
@@ -221,7 +228,7 @@ pub(crate) async fn create_recording(
                 .set_session_user_ref(owner, session_id, user_ref)
                 .await
         {
-            let _ = state.store.delete_session(owner, session_id).await;
+            delete_session_and_objects(&state, owner, session_id).await;
             return Err(error.into());
         }
         let recording_id = match state
@@ -238,7 +245,7 @@ pub(crate) async fn create_recording(
         {
             Ok(recording_id) => recording_id,
             Err(error) => {
-                let _ = state.store.delete_session(owner, session_id).await;
+                delete_session_and_objects(&state, owner, session_id).await;
                 return Err(error.into());
             }
         };
@@ -591,6 +598,20 @@ pub(crate) async fn get_recording(
     Ok(Json(
         snapshot_with_echo(&state, owner, &record, query.include_echo.unwrap_or(false)).await?,
     ))
+}
+
+pub(crate) async fn delete_session_and_objects(
+    state: &AppState,
+    owner: ResourceOwner,
+    session_id: SessionId,
+) {
+    if let Ok(Some(deletion)) = state.store.delete_session(owner, session_id).await
+        && let Some(store) = state.audio_stores.get(&deletion.destination)
+    {
+        for key in deletion.object_keys {
+            let _ = store.delete(&key).await;
+        }
+    }
 }
 
 #[utoipa::path(
@@ -966,7 +987,7 @@ pub(crate) async fn transcribe_again(
             policy
         }
     };
-    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
     let requirements = state.compliance.requirements_for_policy(&policy).await;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;

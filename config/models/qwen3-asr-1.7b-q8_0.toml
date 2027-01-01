@@ -1,0 +1,40 @@
+# Qwen3-ASR 1.7B for the shared GPU worker (transcribe-cpp).
+#
+# Source: https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf at commit
+# 3555bd238a8572bbace3ebf60d23b036dc0a5dbe, converted from Qwen/Qwen3-ASR-1.7B.
+# Q8_0 has the same published LibriSpeech test-clean word error rate as F16 (1.62%) at
+# about half the size. sap has not measured it yet.
+#
+# scripts/fetch-models.sh downloads the file. To use it in a deployment, upload it to the
+# bucket in [models.s3] under the key below.
+schema = 1
+id = "qwen3-asr"
+version = "1.7b-3555bd23"
+name = "Qwen3-ASR 1.7B Q8_0"
+architecture = "qwen3_asr"
+precision = "q8_0"
+backend = "transcribe_cpp"
+# Estimate: 2.1 GiB of weights plus room for batches. Replace with a measured peak (#150).
+gpu_memory_mb = 6144
+
+[capabilities]
+stages = ["asr"]
+languages = [
+  "ar", "cs", "da", "de", "el", "en", "es", "fa", "fi", "fil", "fr", "hi", "hu", "id", "it",
+  "ja", "ko", "mk", "ms", "nl", "pl", "pt", "ro", "ru", "sv", "th", "tr", "vi", "yue", "zh",
+]
+streaming = false
+word_timestamps = false
+language_detection = true
+source_url = false
+
+[license]
+spdx = "Apache-2.0"
+url = "https://huggingface.co/Qwen/Qwen3-ASR-1.7B"
+attribution = "Qwen Team, Alibaba Cloud; GGUF conversion by handy-computer"
+commercial_use = "allowed"
+
+[weights]
+uri = "s3://sap-models/qwen3-asr/1.7b-3555bd23/Qwen3-ASR-1.7B-Q8_0.gguf"
+sha256 = "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7"
+size_bytes = 2185030624

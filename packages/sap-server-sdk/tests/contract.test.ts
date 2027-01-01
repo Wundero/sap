@@ -144,7 +144,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(54);
+    expect(expected.size).toBe(56);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -352,6 +352,23 @@ describe("generated Zod contracts", () => {
       }).success,
     ).toBe(true);
     expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        expected_languages: ["en", "es-MX"],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ expected_languages: [] }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ expected_languages: ["x".repeat(33)] }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        language: "fr",
+        expected_languages: ["en", "es"],
+      }).success,
+    ).toBe(true);
+    expect(
       generatedZod.TranscribePolicySchema.safeParse({ filter_filler_words: "yes" }).success,
     ).toBe(false);
     expect(
@@ -501,6 +518,19 @@ describe("generated Zod contracts", () => {
       ],
     });
     expect(parsed.success).toBe(true);
+    const withEvidence = generatedZod.TranscriptSchema.safeParse({
+      ...base,
+      model_provenance: [],
+      language_evidence: { allowed_mass: 0.4, fallback_used: false, low_score: true },
+    });
+    expect(withEvidence.success).toBe(true);
+    expect(
+      generatedZod.TranscriptSchema.safeParse({
+        ...base,
+        model_provenance: [],
+        language_evidence: { allowed_mass: 0.9 },
+      }).success,
+    ).toBe(false);
     const withAlignment = generatedZod.TranscriptSchema.safeParse({
       ...base,
       model_provenance: [
@@ -586,6 +616,8 @@ describe("generated Zod contracts", () => {
 const WRAPPER_EXCLUSIONS: Record<string, string> = {
   health: "raw health probe",
   ready: "raw readiness probe",
+  metrics: "raw Prometheus metrics endpoint",
+  clusterMetrics: "raw Prometheus GPU worker metrics endpoint",
   openapiPublic: "low-level OpenAPI document endpoint",
   attachConversationStream: "WebSocket conversation stream; caller connects directly",
   streamRecordingEvents: "WebSocket recording event stream",
@@ -643,9 +675,9 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(54);
+    expect(allOperations).toHaveLength(56);
     expect(wrapped.size).toBe(47);
-    expect(excluded).toHaveLength(7);
+    expect(excluded).toHaveLength(9);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);
     expect(uncovered).toEqual([...excluded].sort());

@@ -11,7 +11,6 @@ import {
   SPEND_RESET_PERIODS,
   canWriteSettings,
   canWriteTenants,
-  isTenantState,
   withMessage,
   type MutationAction,
 } from "../../operations";

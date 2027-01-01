@@ -48,6 +48,10 @@ id_type!(
     /// Identifies an API key or internal service credential.
     ApiKeyId
 );
+id_type!(
+    /// Identifies an OAuth client registered with sap.
+    OAuthClientId
+);
 
 /// Lifecycle state of a tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]

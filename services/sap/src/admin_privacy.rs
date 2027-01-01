@@ -134,6 +134,41 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "OAuthClientKeyInfo",
+        &[
+            "id",
+            "kid",
+            "alg",
+            "jwk",
+            "expires_at",
+            "revoked_at",
+            "created_at",
+        ],
+    ),
+    (
+        "OAuthClientInfo",
+        &[
+            "id",
+            "tenant_id",
+            "app_id",
+            "name",
+            "client_type",
+            "allowed_scopes",
+            "allowed_algorithms",
+            "jwks_url",
+            "workload_issuer",
+            "workload_audience",
+            "workload_subject_patterns",
+            "keys",
+            "created_at",
+            "revoked_at",
+        ],
+    ),
+    ("CreatedOAuthClient", &["client", "secret"]),
+    ("OAuthClientList", &["clients"]),
+    ("RotatedOAuthClient", &["client", "secret", "key"]),
+    ("RevokedOAuthClient", &["revoked"]),
+    (
         "AdminSettingsAlert",
         &[
             "id",
@@ -418,6 +453,7 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "key_id"
             | "new_key_id"
             | "role"
+            | "client_type"
             | "scopes"
             | "state"
             | "dimension"

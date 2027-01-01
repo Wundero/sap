@@ -75,6 +75,15 @@ export {
   type RetryOptions,
   type SapApiErrorCode,
 } from "./transport";
+export {
+  createOAuthClientSecretCredential,
+  createOAuthPrivateKeyJwtCredential,
+  createOAuthWorkloadCredential,
+  type OAuthClientSecretOptions,
+  type OAuthPrivateKeyAlgorithm,
+  type OAuthPrivateKeyJwtOptions,
+  type OAuthWorkloadOptions,
+} from "./oauth";
 export type * from "./types";
 
 export interface SapClientOptions {

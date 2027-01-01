@@ -1,4 +1,4 @@
-export type CredentialProvider = () => string | Promise<string>;
+export type CredentialProvider = (forceRefresh?: boolean) => string | Promise<string>;
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export type SapApiErrorCode =
@@ -202,7 +202,7 @@ export class Transport {
     let credentialRetried = false;
 
     for (let attempt = 1; ; attempt++) {
-      const token = await this.credential();
+      const token = await this.credential(credentialRetried);
       const response = await this.send(request, prepared, undefined, token, attempt).catch(
         async (error) => {
           if (error instanceof CallerAbort || !this.canRetry(request, undefined, attempt)) {
@@ -242,7 +242,7 @@ export class Transport {
     let credentialRetried = false;
 
     for (let attempt = 1; ; attempt++) {
-      const token = await this.credential();
+      const token = await this.credential(credentialRetried);
       const response = await this.send(request, prepared, key, token, attempt).catch(async (error) => {
         if (error instanceof CallerAbort || !this.canRetry(request, key, attempt)) throw error;
         await wait(retryDelay(new Response(), attempt, this.retry), request.options?.signal);

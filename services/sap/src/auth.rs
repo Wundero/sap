@@ -186,6 +186,8 @@ pub struct Caller {
     pub reported_actor: Option<String>,
     /// Explicit app-local user reference supplied by an app-key request or ticket.
     pub user_reference: Option<String>,
+    /// True for OAuth client-credentials tokens, which can never use admin routes.
+    pub oauth_client: bool,
 }
 
 impl Caller {
@@ -280,6 +282,9 @@ impl Caller {
     }
 
     fn check_permission(&self, action: Action) -> Result<(), AuthError> {
+        if self.oauth_client && action == Action::Admin {
+            return Err(AuthError::Forbidden);
+        }
         if self.role == Role::Sysadmin {
             return Ok(());
         }
@@ -442,16 +447,20 @@ pub struct AuthService {
     store: Store,
     mode: AuthMode,
     oidc: Option<OidcVerifier>,
+    oauth: crate::oauth::OAuthService,
 }
 
 impl AuthService {
     /// Builds the service for an explicit authentication mode.
     #[must_use]
     pub fn new(store: Store, mode: AuthMode) -> Self {
+        let oauth =
+            crate::oauth::OAuthService::new(store.clone(), crate::oauth::OAuthConfig::default());
         Self {
             store,
             mode,
             oidc: None,
+            oauth,
         }
     }
 
@@ -460,6 +469,29 @@ impl AuthService {
     pub fn with_oidc(mut self, config: OidcConfig) -> Self {
         self.oidc = Some(OidcVerifier::new(config));
         self
+    }
+
+    /// Configures OAuth authorization-server issuer and key cache settings.
+    #[must_use]
+    pub fn with_oauth_config(mut self, config: crate::oauth::OAuthConfig) -> Self {
+        self.oauth = crate::oauth::OAuthService::new(self.store.clone(), config);
+        self
+    }
+
+    /// Replaces the OAuth JWKS fetcher, primarily for offline tests.
+    #[must_use]
+    pub fn with_jwks_fetcher(
+        mut self,
+        fetcher: std::sync::Arc<dyn crate::oauth::JwksFetcher>,
+    ) -> Self {
+        self.oauth = self.oauth.with_jwks_fetcher(fetcher);
+        self
+    }
+
+    /// Returns the OAuth authorization server service.
+    #[must_use]
+    pub fn oauth_service(&self) -> &crate::oauth::OAuthService {
+        &self.oauth
     }
 
     /// Authenticates an Authorization header.
@@ -475,12 +507,36 @@ impl AuthService {
                 credential_id: None,
                 reported_actor: None,
                 user_reference: None,
+                oauth_client: false,
             });
         }
         let token = authorization
             .and_then(|value| value.strip_prefix("Bearer "))
             .filter(|value| !value.is_empty())
             .ok_or(AuthError::Unauthorized)?;
+        if token.starts_with("sapa_") {
+            let principal = self
+                .store
+                .authenticate_oauth_token(&hash_credential(token))
+                .await
+                .map_err(|_| AuthError::Unauthorized)?
+                .ok_or(AuthError::Unauthorized)?;
+            if principal.tenant_state != TenantState::Active {
+                return Err(AuthError::TenantInactive);
+            }
+            return Ok(Caller {
+                principal_id: principal.principal_id,
+                tenant_id: Some(principal.tenant_id),
+                app_id: Some(principal.app_id),
+                role: Role::Member,
+                scopes: principal.scopes.into_iter().collect(),
+                grant: None,
+                credential_id: None,
+                reported_actor: None,
+                user_reference: None,
+                oauth_client: true,
+            });
+        }
         if token.starts_with("sapk_") {
             let principal = self
                 .store
@@ -503,6 +559,7 @@ impl AuthService {
                 credential_id: Some(principal.key_id),
                 reported_actor: None,
                 user_reference: None,
+                oauth_client: false,
             });
         }
         if token.starts_with("sapg_") {
@@ -536,6 +593,7 @@ impl AuthService {
             credential_id: None,
             reported_actor: None,
             user_reference: None,
+            oauth_client: false,
         })
     }
 
@@ -593,6 +651,7 @@ impl AuthService {
             credential_id: None,
             reported_actor: None,
             user_reference,
+            oauth_client: false,
         })
     }
 
@@ -684,6 +743,7 @@ fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthErr
         app_id: Some(grant.owner.app_id),
         role,
         scopes: grant.scopes.into_iter().collect(),
+        oauth_client: false,
         grant: Some(GrantBinding {
             id: grant.grant_id,
             resource_kind: grant.resource_kind,
@@ -813,6 +873,7 @@ mod tests {
             credential_id: None,
             reported_actor: None,
             user_reference: None,
+            oauth_client: false,
         }
     }
 
@@ -853,5 +914,11 @@ mod tests {
         };
         assert!(admin.require(Action::Admin).is_ok());
         assert!(admin.owner().is_err());
+
+        let oauth_admin = Caller {
+            oauth_client: true,
+            ..caller(Role::Sysadmin, &["apps:manage", "clients:manage"])
+        };
+        assert!(oauth_admin.require(Action::Admin).is_err());
     }
 }

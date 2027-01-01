@@ -18,12 +18,17 @@ A **principal** is an authenticated caller:
 2. **OIDC token** — signed bearer token validated against the configured issuer, audience,
    JWKS URL, and JWKS cache TTL. Subjects must already map to a stored app principal;
    token claims never create tenants or app membership.
-3. **Delegated resource grant** — opaque `sapg_` credential issued by an app for one
+3. **OAuth access token** — opaque `sapa_` bearer token issued by sap-server
+   through `POST /oauth/token` for the client-credentials grant, valid for 15
+   minutes and checked in Postgres on every request. OAuth clients use an app's
+   scopes bounded by their registered allowed scopes and can never use admin
+   routes. See [oauth-client-credentials.md](oauth-client-credentials.md).
+4. **Delegated resource grant** — opaque `sapg_` credential issued by an app for one
    recording, conversation, TTS request, or speaker. Grants carry an app-local `user_ref`,
    role, scopes, expiry, and revocation. Normal handlers reject grants; only explicit
    resource handlers opt in through `require_resource` (plus model reads and
    grant-aware live-ticket issuance).
-4. **Single-use live ticket** — short-lived `sapt_` credential minted with
+5. **Single-use live ticket** — short-lived `sapt_` credential minted with
    `POST /v1/live-tickets` by either an app credential or a matching grant. Tickets are
    stored hashed, bound to principal/tenant/app/role/scopes/resource/operation/expiry, and
    to the request `Origin` when one was supplied. Non-browser clients may omit `Origin`;
@@ -150,8 +155,12 @@ existing same-listener behavior is unchanged.
 - Missing/invalid credentials return `401` with `WWW-Authenticate: Bearer`.
 - Valid credentials without permission return `403`.
 - Credential values are never accepted in ordinary HTTP query strings.
-- API keys, grant tokens, and tickets are hashed at rest. Logs never include raw
-  credentials.
+- API keys, OAuth secrets, OAuth access tokens, grant tokens, and tickets are
+  hashed at rest. Logs never include raw credentials.
+- OAuth token and authorization-server metadata endpoints are
+  `POST /oauth/token` and `GET /.well-known/oauth-authorization-server`; see
+  [oauth-client-credentials.md](oauth-client-credentials.md) for all three client
+  types, rotation, rate limits, SSRF-safe key fetching, and examples.
 
 ### WebSocket authentication
 
@@ -274,6 +283,8 @@ key.
   `SAP_WORKER_KEY` is the worker credential used by worker model calls/internal auth.
 - OIDC config: `SAP_OIDC_ISSUER`, `SAP_OIDC_AUDIENCE`, `SAP_OIDC_JWKS_URL`, and
   `SAP_OIDC_JWKS_TTL_SECONDS`.
+- OAuth authorization server issuer: `SAP_OAUTH_ISSUER` (default
+  `https://sap.local`; set it to the public server origin).
 - Sysadmin changes are recorded in `admin_audit`.
 - External secret-manager references for configuration secrets are future work; protect
   process environment/config file permissions where secrets are supplied before startup.
@@ -282,9 +293,11 @@ key.
 
 These are intentionally not implemented yet and are documented so behavior is explicit:
 
-- OIDC identity binding supports existing app principals; new tokens are not issued by sap
-  itself until the OAuth slice. Admin credential creation does not have request idempotency
-  keys; callers should resolve a conflict before retrying.
+- OIDC identity binding supports existing app principals only. Admin credential creation
+  does not have request idempotency keys; callers should resolve a conflict before retrying.
+- OAuth AWS workload roles (SigV4/STS token exchange), dynamic client registration
+  (#115), and the tenant-facing apps/clients API (#113) are separate follow-up
+  slices. OAuth client management is currently sysadmin-only.
 - WebSocket message-rate limits (chunks/drafts/control frames per second) and a dedicated
   connections/minute rate dimension are not implemented. Concurrent connections are capped
   by `ws_connections`, and HTTP plus ticket handshakes use `requests_per_minute`.

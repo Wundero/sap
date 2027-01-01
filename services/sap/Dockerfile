@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=planner /app/recipe.json recipe.json
+COPY --from=planner /app/vendor vendor
 RUN cargo chef cook --release --recipe-path recipe.json --package sap-server
 
 COPY . .

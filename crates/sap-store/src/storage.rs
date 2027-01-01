@@ -484,10 +484,10 @@ impl Store {
         .machine(usage.machine.clone().unwrap_or_default())
         .occurred_at(usage.occurred_at.clone().unwrap_or_default());
         if let Some(session_id) = usage.session_id {
-            first_record = first_record.session(session_id.0);
+            first_record = first_record.session(session_id);
         }
         if let Some(recording_id) = usage.recording_id {
-            first_record = first_record.recording(recording_id.0);
+            first_record = first_record.recording(recording_id);
         }
         let mut records = vec![first_record];
         if let (Some(direction), Some(class)) = (usage.transfer_direction, usage.network_class)
@@ -509,10 +509,10 @@ impl Store {
             .machine(usage.machine.clone().unwrap_or_default())
             .occurred_at(usage.occurred_at.clone().unwrap_or_default());
             if let Some(session_id) = usage.session_id {
-                transfer = transfer.session(session_id.0);
+                transfer = transfer.session(session_id);
             }
             if let Some(recording_id) = usage.recording_id {
-                transfer = transfer.recording(recording_id.0);
+                transfer = transfer.recording(recording_id);
             }
             records.push(transfer);
         }

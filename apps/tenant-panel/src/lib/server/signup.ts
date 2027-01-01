@@ -1,5 +1,7 @@
 import "server-only";
 
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { SapApiError } from "@sam-audio/server-sdk";
 import { getDb, type TenantDatabase } from "./db";
@@ -173,6 +175,25 @@ export async function verifySignupEmailToken(
     email: staged.email,
     tenantName,
   };
+}
+
+export function signPendingTeamClaim(pendingTeamId: string, key: string): string {
+  const signature = createHmac("sha256", key).update(pendingTeamId).digest("hex");
+  return `${pendingTeamId}.${signature}`;
+}
+
+export function verifyPendingTeamClaim(value: string, key: string): string | null {
+  const separator = value.lastIndexOf(".");
+  if (separator <= 0) return null;
+  const pendingTeamId = value.slice(0, separator);
+  const signature = value.slice(separator + 1);
+  const expected = createHmac("sha256", key).update(pendingTeamId).digest("hex");
+  const provided = Buffer.from(signature, "utf8");
+  const wanted = Buffer.from(expected, "utf8");
+  if (provided.length !== wanted.length || !timingSafeEqual(provided, wanted)) {
+    return null;
+  }
+  return pendingTeamId;
 }
 
 export async function claimPendingTeam(

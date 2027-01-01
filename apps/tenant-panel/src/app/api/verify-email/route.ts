@@ -3,7 +3,7 @@ import { getAuth } from "@/lib/server/auth";
 import { readTenantEnv } from "@/lib/server/env";
 import { assertSameOrigin } from "@/lib/server/origin";
 import { SIGNUP_INTENT_COOKIE } from "@/lib/server/cookies";
-import { verifySignupEmailToken } from "@/lib/server/signup";
+import { signPendingTeamClaim, verifySignupEmailToken } from "@/lib/server/signup";
 
 export const dynamic = "force-dynamic";
 
@@ -74,7 +74,10 @@ export async function POST(request: Request) {
   }
   if (result.kind === "active" && result.pendingTeamId) {
     const target = new URL("/verify-email", env.baseUrl);
-    target.searchParams.set("claim", result.pendingTeamId);
+    target.searchParams.set(
+      "claim",
+      signPendingTeamClaim(result.pendingTeamId, env.encryptionKey),
+    );
     return clearIntent(redirect(target));
   }
   if (result.kind === "pending") {

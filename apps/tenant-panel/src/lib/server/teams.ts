@@ -470,6 +470,11 @@ export async function removeTeamMember(
 ): Promise<void> {
   await requireTeamRole(db, input.actorUserId, input.teamId, "manage_team");
   await db.transaction(async (tx) => {
+    await tx
+      .select({ id: team.id })
+      .from(team)
+      .where(eq(team.id, input.teamId))
+      .for("update");
     const rows = await tx
       .select({
         id: teamMember.id,
@@ -518,6 +523,11 @@ export async function updateTeamMemberRole(
     throw new TeamRoleError(`Unknown team role "${input.role}"`);
   }
   await db.transaction(async (tx) => {
+    await tx
+      .select({ id: team.id })
+      .from(team)
+      .where(eq(team.id, input.teamId))
+      .for("update");
     const rows = await tx
       .select({ id: teamMember.id, role: teamMember.role })
       .from(teamMember)

@@ -3,7 +3,9 @@ import {
   loadSignupOptions,
   recoverSignup,
   SignupError,
+  signPendingTeamClaim,
   startSignup,
+  verifyPendingTeamClaim,
   verifySignupEmailToken,
 } from "../../src/lib/server/signup";
 
@@ -158,5 +160,16 @@ describe("sign-up modes through the public API", () => {
         jsonResponse({ code: "request_failed", message: "invalid" }, 400),
     });
     expect(result).toEqual({ kind: "invalid" });
+  });
+});
+
+describe("pending team claim tokens", () => {
+  test("sign and verify with the configured key only", () => {
+    const key = "test-encryption-key-placeholder-at-least-32-chars";
+    const token = signPendingTeamClaim("pending-team-1", key);
+    expect(verifyPendingTeamClaim(token, key)).toBe("pending-team-1");
+    expect(verifyPendingTeamClaim(token, `${key}-other`)).toBeNull();
+    expect(verifyPendingTeamClaim("pending-team-1.invalid", key)).toBeNull();
+    expect(verifyPendingTeamClaim("missing-signature", key)).toBeNull();
   });
 });

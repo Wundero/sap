@@ -54,7 +54,7 @@ export default async function VerifyEmailPage({
               action="/api/verify-email/claim"
               className="space-y-3"
             >
-              <input type="hidden" name="pendingTeamId" value={claim} />
+              <input type="hidden" name="claim_token" value={claim} />
               <p className="text-sm text-muted-foreground">
                 This browser did not start the sign-up. Enter the verified email
                 address to finish linking the tenant to your account.

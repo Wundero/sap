@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb } from "@/lib/server/db";
 import { readTenantEnv } from "@/lib/server/env";
 import { assertSameOrigin } from "@/lib/server/origin";
-import { claimPendingTeam, SignupError } from "@/lib/server/signup";
+import { claimPendingTeam, SignupError, verifyPendingTeamClaim } from "@/lib/server/signup";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +14,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Cross-site request rejected" }, { status: 403 });
   }
   const form = await request.formData();
-  const pendingTeamId = String(form.get("pendingTeamId") ?? "").trim();
+  const claim = String(form.get("claim_token") ?? "").trim();
+  const pendingTeamId = verifyPendingTeamClaim(claim, env.encryptionKey);
+  if (!pendingTeamId) {
+    const target = new URL("/verify-email", env.baseUrl);
+    target.searchParams.set("error", "invalid");
+    return NextResponse.redirect(target, 303);
+  }
   const email = String(form.get("email") ?? "").trim();
   const tenantName = String(form.get("tenantName") ?? "").trim();
   try {

@@ -176,9 +176,22 @@ else
 fi
 
 # --- GPU speech models (sap GPU worker) ---
-# GPU ASR GGUF weights (Qwen3-ASR, Cohere Transcribe, ...) are pinned by model
-# manifests with SHA-256 checksums and fetched through the model registry/S3
-# weight cache (see docs/model-registry.md), not by this host-side script.
+# Deployments fetch GGUF weights from S3 through the model registry (see
+# docs/model-registry.md). This copy is for local runs and `sap gpu-bench`.
+# The commit and checksum match config/models/qwen3-asr-1.7b-q8_0.toml.
+QWEN_ASR_FILE="$MODELS_DIR/qwen3-asr-gguf/Qwen3-ASR-1.7B-Q8_0.gguf"
+QWEN_ASR_SHA256="9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7"
+if [ ! -f "$QWEN_ASR_FILE" ]; then
+    echo "Downloading Qwen3-ASR 1.7B Q8_0 GGUF (2.2 GB)..."
+    mkdir -p "$(dirname "$QWEN_ASR_FILE")"
+    curl -fSL --retry 3 -o "$QWEN_ASR_FILE.part" \
+        "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/3555bd238a8572bbace3ebf60d23b036dc0a5dbe/Qwen3-ASR-1.7B-Q8_0.gguf"
+    echo "$QWEN_ASR_SHA256  $QWEN_ASR_FILE.part" | sha256sum -c -
+    mv "$QWEN_ASR_FILE.part" "$QWEN_ASR_FILE"
+    echo "Qwen3-ASR → $QWEN_ASR_FILE"
+else
+    echo "Qwen3-ASR already present at $QWEN_ASR_FILE"
+fi
 
 # --- TTS model services (Phase 20) ---
 TTS_QWEN_DIR="$MODELS_DIR/qwen3-tts-1.7b"

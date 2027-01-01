@@ -1056,6 +1056,13 @@ impl Store {
         .bind(seconds)
         .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "DELETE FROM admin_audit \
+             WHERE created_at < clock_timestamp() - ($1::bigint * interval '1 second')",
+        )
+        .bind(seconds)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(deleted)
     }

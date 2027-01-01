@@ -59,6 +59,8 @@ pub enum Action {
     WebhooksManage,
     /// Loosen a session's compliance level above the deployment default.
     ComplianceOverride,
+    /// Manage app-scoped privacy export and deletion.
+    PrivacyManage,
     /// Manage platform configuration.
     Admin,
     /// Read cluster capacity metrics.
@@ -92,6 +94,7 @@ impl Action {
             Self::ClientsManage => Some("clients:manage"),
             Self::UsageRead => Some("usage:read"),
             Self::LimitsManage => Some("limits:manage"),
+            Self::PrivacyManage => Some("privacy:manage"),
         }
     }
 
@@ -890,6 +893,7 @@ pub fn app_scopes() -> HashSet<String> {
         "metrics:read",
         "grants:manage",
         "compliance:override",
+        "privacy:manage",
     ]
     .into_iter()
     .map(str::to_owned)

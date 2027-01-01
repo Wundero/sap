@@ -897,7 +897,14 @@ pub(crate) async fn turn_audio(
     )
     .await?;
     let result = tts
-        .start(&state.store, owner, &turn.assistant_text, language, voice)
+        .start_for_user(
+            &state.store,
+            owner,
+            user_ref.as_deref(),
+            &turn.assistant_text,
+            language,
+            voice,
+        )
         .await
         .map_err(|error| match error {
             TtsError::BadRequest(message) | TtsError::Unavailable(message) => {
@@ -1158,6 +1165,15 @@ pub(crate) async fn handle_conversation_socket<S: crate::forward::LiveSocket>(
             if let Ok(Some(reset_at)) = state.store.spend_limit_reached(owner.tenant_id).await {
                 let _ = state.store.close_session(owner, session.id).await;
                 crate::session::warn_spend_limit_and_close(socket, &reset_at).await;
+                break;
+            }
+            if let Some(user_ref) = user_ref.as_deref()
+                && matches!(
+                    state.store.user_deletion_pending(owner, user_ref).await,
+                    Ok(true)
+                )
+            {
+                crate::session::close_for_inactive_tenant(socket).await;
                 break;
             }
         }
@@ -1558,7 +1574,7 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
             }
         };
         let Ok(mut audio) = tts
-            .start(&state.store, owner, &sentence, language, voice)
+            .start_for_user(&state.store, owner, user_ref, &sentence, language, voice)
             .await
         else {
             continue;

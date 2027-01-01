@@ -97,6 +97,8 @@ pub struct TenantSettingOverrideRecord {
     pub compliance_level: Option<String>,
     /// Restrict the tenant to these model identifiers (`id` or `id@version`).
     pub allowed_models: Vec<String>,
+    /// Per-tenant retention class overrides in seconds.
+    pub retention: BTreeMap<String, u64>,
     /// Reason for the latest override change.
     pub reason: Option<String>,
     /// Reported actor or credential identifier for the latest change.
@@ -171,6 +173,9 @@ fn override_from_row(
     let allowed_models = serde_json::from_value(allowed_models).map_err(|error| {
         StoreError::InvalidData(format!("invalid tenant allowed_models: {error}"))
     })?;
+    let retention: Value = row.try_get("retention")?;
+    let retention = serde_json::from_value(retention)
+        .map_err(|error| StoreError::InvalidData(format!("invalid tenant retention: {error}")))?;
     Ok(TenantSettingOverrideRecord {
         tenant_id: TenantId(row.try_get("tenant_id")?),
         limits,
@@ -178,6 +183,7 @@ fn override_from_row(
         markup_bps: row.try_get("markup_bps")?,
         compliance_level: row.try_get("compliance_level")?,
         allowed_models,
+        retention,
         reason: row.try_get("reason")?,
         updated_by: row.try_get("updated_by")?,
         updated_at: row.try_get("updated_at")?,
@@ -386,7 +392,7 @@ impl Store {
     ) -> Result<Option<TenantSettingOverrideRecord>, StoreError> {
         let row = sqlx::query(
             "SELECT tenant_id, limits, spend_reset_period, markup_bps, compliance_level, \
-                    allowed_models, reason, updated_by, \
+                    allowed_models, retention, reason, updated_by, \
                     to_char(updated_at AT TIME ZONE 'UTC', \
                         'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at \
              FROM tenant_setting_overrides WHERE tenant_id = $1",
@@ -410,26 +416,57 @@ impl Store {
         reason: Option<&str>,
         updated_by: Option<&str>,
     ) -> Result<TenantSettingOverrideRecord, StoreError> {
+        self.upsert_tenant_setting_override_with_retention(
+            tenant_id,
+            limits,
+            spend_reset_period,
+            markup_bps,
+            compliance_level,
+            allowed_models,
+            &BTreeMap::new(),
+            reason,
+            updated_by,
+        )
+        .await
+    }
+
+    /// Creates or replaces a tenant's settings override including retention classes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_tenant_setting_override_with_retention(
+        &self,
+        tenant_id: TenantId,
+        limits: &BTreeMap<String, i64>,
+        spend_reset_period: Option<&str>,
+        markup_bps: Option<i32>,
+        compliance_level: Option<&str>,
+        allowed_models: &[String],
+        retention: &BTreeMap<String, u64>,
+        reason: Option<&str>,
+        updated_by: Option<&str>,
+    ) -> Result<TenantSettingOverrideRecord, StoreError> {
         let limits_value = serde_json::to_value(limits)
             .map_err(|error| StoreError::Validation(error.to_string()))?;
         let models_value = serde_json::to_value(allowed_models)
             .map_err(|error| StoreError::Validation(error.to_string()))?;
+        let retention_value = serde_json::to_value(retention)
+            .map_err(|error| StoreError::Validation(error.to_string()))?;
         let row = sqlx::query(
             "INSERT INTO tenant_setting_overrides \
              (tenant_id, limits, spend_reset_period, markup_bps, compliance_level, \
-              allowed_models, reason, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+              allowed_models, retention, reason, updated_by) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (tenant_id) DO UPDATE SET \
                 limits = EXCLUDED.limits, \
                 spend_reset_period = EXCLUDED.spend_reset_period, \
                 markup_bps = EXCLUDED.markup_bps, \
                 compliance_level = EXCLUDED.compliance_level, \
                 allowed_models = EXCLUDED.allowed_models, \
+                retention = EXCLUDED.retention, \
                 reason = EXCLUDED.reason, \
                 updated_by = EXCLUDED.updated_by, \
                 updated_at = now() \
              RETURNING tenant_id, limits, spend_reset_period, markup_bps, compliance_level, \
-                allowed_models, reason, updated_by, \
+                allowed_models, retention, reason, updated_by, \
                 to_char(updated_at AT TIME ZONE 'UTC', \
                     'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at",
         )
@@ -439,6 +476,7 @@ impl Store {
         .bind(markup_bps)
         .bind(compliance_level)
         .bind(&models_value)
+        .bind(&retention_value)
         .bind(reason)
         .bind(updated_by)
         .fetch_one(&self.pool)

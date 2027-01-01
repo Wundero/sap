@@ -109,6 +109,7 @@ fn register_public_routes(
             post: crate::email_messages::confirm_email_verification
         ],
         "/v1/email/unsubscribe" => [post: crate::email_messages::unsubscribe_email],
+        "/v1/privacy/audio/{token}" => [get: crate::privacy::download_audio],
     );
     router.route(
         "/v1/email/ses/notifications",
@@ -313,6 +314,11 @@ fn register_non_admin_protected_routes(
         "/v1/budget-alerts/history" => [
             get: crate::budget_alerts::list_budget_alert_history
         ],
+        "/v1/privacy/exports" => [post: crate::privacy::create_export],
+        "/v1/privacy/deletions" => [post: crate::privacy::create_deletion],
+        "/v1/privacy/jobs/{job_id}" => [get: crate::privacy::get_job],
+        "/v1/privacy/jobs/{job_id}/retry" => [post: crate::privacy::retry_job],
+        "/v1/privacy/exports/{job_id}/download" => [get: crate::privacy::download_export],
     )
 }
 
@@ -688,6 +694,9 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
                 if let Err(error) = apply_user_reference(&mut caller, request.headers()) {
                     return error.into_response();
                 }
+                if let Err(error) = enforce_user_deletion(&state, &caller, path).await {
+                    return error.into_response();
+                }
                 if let Ok(owner) = caller.owner() {
                     let user_ref = caller.user_ref().map(str::to_owned);
                     match state
@@ -731,6 +740,9 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             if let Err(error) = apply_user_reference(&mut caller, request.headers()) {
                 return error.into_response();
             }
+            if let Err(error) = enforce_user_deletion(&state, &caller, path).await {
+                return error.into_response();
+            }
             if let Ok(owner) = caller.owner() {
                 let user_ref = caller.user_ref().map(str::to_owned);
                 match state
@@ -758,6 +770,31 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             error.into_response()
         }
     }
+}
+
+async fn enforce_user_deletion(
+    state: &AppState,
+    caller: &crate::auth::Caller,
+    path: &str,
+) -> Result<(), ApiError> {
+    if path.starts_with("/v1/privacy/") {
+        return Ok(());
+    }
+    let Ok(owner) = caller.owner() else {
+        return Ok(());
+    };
+    let Some(user_ref) = caller.user_ref() else {
+        return Ok(());
+    };
+    if state
+        .store
+        .user_deletion_pending(owner, user_ref)
+        .await
+        .map_err(ApiError::from)?
+    {
+        return Err(ApiError::Conflict("user deletion is in progress".into()));
+    }
+    Ok(())
 }
 
 fn apply_user_reference(

@@ -1707,6 +1707,8 @@ pub(crate) struct AdminTenantSettingsRequest {
     #[serde(default)]
     pub allowed_models: Option<Vec<String>>,
     #[serde(default)]
+    pub retention: Option<BTreeMap<String, u64>>,
+    #[serde(default)]
     #[schema(nullable = false)]
     pub reason: Option<String>,
 }
@@ -1722,6 +1724,7 @@ pub(crate) struct AdminTenantSettings {
     #[schema(required = true)]
     pub compliance_level: Option<String>,
     pub allowed_models: Vec<String>,
+    pub retention: BTreeMap<String, u64>,
     #[schema(required = true)]
     pub reason: Option<String>,
     #[schema(required = true)]

@@ -993,6 +993,25 @@ export const PolicyInputSchema = z.object({
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
+export const PrivacyJobCreatedSchema = z.object({
+  id: z.uuid(),
+  kind: z.string(),
+  status: z.string()
+}).loose();
+
+export const PrivacyJobInfoSchema = z.object({
+  attempts: z.number().int(),
+  completed_at: z.string().nullable(),
+  created_at: z.string(),
+  download_url: z.string().nullable(),
+  error: z.string().nullable(),
+  id: z.uuid(),
+  kind: z.string(),
+  result: z.unknown(),
+  status: z.string(),
+  updated_at: z.string()
+}).loose();
+
 export const RecordingSchema = z.object({
   checksum_sha256: z.string().nullable(),
   chunk_url: z.string(),

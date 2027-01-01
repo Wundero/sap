@@ -17,6 +17,7 @@ mod oauth;
 mod oauth_registration;
 mod ops;
 mod performance;
+mod privacy;
 mod quotas;
 mod recordings;
 mod reporting;
@@ -81,6 +82,7 @@ pub use ops::{
     AdminWorkQueueRecord, AdminWorkerRecord, NewAdminModelEvaluation, NewAdminShadowResult,
 };
 pub use performance::{QueueDepth, record_queue_depths};
+pub use privacy::{PrivacyAudioLinkRecord, PrivacyJobRecord, UserDeletionPlan, privacy_link_hash};
 pub use quotas::{
     QuotaRequest, RateLimitDecision, reserve_quota_in_tx, reserve_quota_in_tx_with_spend,
 };
@@ -129,8 +131,8 @@ use std::time::{Duration, Instant};
 use sap_domain::{
     AudioObject, AudioObjectId, ConversationId, ConversationState, DraftAnnotation, DraftMode,
     JobId, JobStatus, RecordingId, RecordingSource, ResourceOwner, SessionId, SessionStatus,
-    SpeakerId, SpeakerSampleId, TrackRelationship, Transcript, TranscriptId, TurnId, WorkId,
-    WorkKind, derive_recording_status, validate_track_relationships,
+    SpeakerId, SpeakerSampleId, TenantId, TrackRelationship, Transcript, TranscriptId, TurnId,
+    WorkId, WorkKind, derive_recording_status, validate_track_relationships,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -924,9 +926,15 @@ impl Store {
             "WITH next AS ( \
                  SELECT w.id FROM work_items w \
                  JOIN tenants t ON t.id = w.tenant_id AND t.state = 'active' \
+                 JOIN jobs j ON j.id = w.job_id \
+                 LEFT JOIN sessions s ON s.id = j.session_id \
                  WHERE ((w.status = 'pending' AND w.available_at <= now()) \
                      OR (w.status = 'leased' AND w.lease_expires_at <= now())) \
                    AND w.attempts < w.max_attempts AND w.kind = ANY($1) AND w.queue = ANY($4) \
+                   AND NOT EXISTS (SELECT 1 FROM privacy_jobs p \
+                       WHERE p.tenant_id = w.tenant_id AND p.app_id = w.app_id \
+                         AND p.kind = 'deletion' AND p.status IN ('pending', 'running') \
+                         AND p.user_ref = COALESCE(s.user_ref, j.user_ref)) \
                  ORDER BY w.priority DESC, w.available_at, w.created_at \
                  FOR UPDATE OF w SKIP LOCKED LIMIT 1 \
              ) \
@@ -2500,6 +2508,24 @@ impl Store {
         &self,
         retention: Duration,
     ) -> Result<PrunedObjects, StoreError> {
+        self.prune_finished_jobs_scoped(retention, None).await
+    }
+
+    /// Prunes finished jobs older than `retention` for one tenant (or all when None).
+    pub async fn prune_finished_jobs_for_tenant(
+        &self,
+        retention: Duration,
+        tenant_id: TenantId,
+    ) -> Result<PrunedObjects, StoreError> {
+        self.prune_finished_jobs_scoped(retention, Some(tenant_id))
+            .await
+    }
+
+    async fn prune_finished_jobs_scoped(
+        &self,
+        retention: Duration,
+        tenant_id: Option<TenantId>,
+    ) -> Result<PrunedObjects, StoreError> {
         let retention_ms = i64::try_from(retention.as_millis())
             .map_err(|_| StoreError::Validation("retention is too long".into()))?;
         let mut tx = self.pool.begin().await?;
@@ -2507,9 +2533,11 @@ impl Store {
             "SELECT id, audio_id, session_id FROM jobs \
              WHERE status IN ('succeeded', 'failed') \
                AND updated_at < now() - ($1 * interval '1 millisecond') \
+               AND ($2::uuid IS NULL OR tenant_id = $2) \
              FOR UPDATE",
         )
         .bind(retention_ms)
+        .bind(tenant_id.map(|id| id.0))
         .fetch_all(&mut *tx)
         .await?;
         if rows.is_empty() {
@@ -2881,12 +2909,45 @@ impl Store {
         owner: ResourceOwner,
         id: Uuid,
     ) -> Result<(), StoreError> {
-        sqlx::query("INSERT INTO tts_requests (id, tenant_id, app_id) VALUES ($1, $2, $3)")
-            .bind(id)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&self.pool)
-            .await?;
+        self.create_tts_request_for_user(owner, id, None).await
+    }
+
+    /// Records a streaming TTS request attributed to an app-local user reference.
+    pub async fn create_tts_request_for_user(
+        &self,
+        owner: ResourceOwner,
+        id: Uuid,
+        user_ref: Option<&str>,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO tts_requests (id, tenant_id, app_id, user_ref) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(user_ref)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Records the app-local user reference on a TTS request when none was set.
+    pub async fn set_tts_request_user_ref(
+        &self,
+        owner: ResourceOwner,
+        id: Uuid,
+        user_ref: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE tts_requests SET user_ref = $4 \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 AND user_ref IS NULL",
+        )
+        .bind(id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(user_ref)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -2962,15 +3023,30 @@ impl Store {
         display_name: Option<&str>,
         candidate_names: &[String],
     ) -> Result<SpeakerId, StoreError> {
+        self.create_speaker_for_user(owner, external_id, display_name, candidate_names, None)
+            .await
+    }
+
+    /// Creates a speaker identity associated with an app-local user reference.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn create_speaker_for_user(
+        &self,
+        owner: ResourceOwner,
+        external_id: &str,
+        display_name: Option<&str>,
+        candidate_names: &[String],
+        user_ref: Option<&str>,
+    ) -> Result<SpeakerId, StoreError> {
         let id = SpeakerId::new();
         let mut tx = self.pool.begin().await?;
-        create_speaker_tx(
+        create_speaker_with_user_ref_tx(
             &mut tx,
             owner,
             id,
             external_id,
             display_name,
             candidate_names,
+            user_ref,
         )
         .await?;
         tx.commit().await?;
@@ -3034,8 +3110,9 @@ impl Store {
         }
         sqlx::query(
             "INSERT INTO audio_objects \
-             (id, destination, object_key, media_type, size_bytes, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             (id, destination, object_key, media_type, size_bytes, tenant_id, app_id, user_ref) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, \
+                     (SELECT user_ref FROM speakers WHERE id = $8 AND tenant_id = $6 AND app_id = $7))",
         )
         .bind(audio.id.0)
         .bind(&audio.destination)
@@ -3044,6 +3121,7 @@ impl Store {
         .bind(audio.size_bytes)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(speaker_id.0)
         .execute(&mut *tx)
         .await?;
         let sample_id = SpeakerSampleId::new();
@@ -3729,6 +3807,29 @@ pub async fn create_speaker_tx(
     display_name: Option<&str>,
     candidate_names: &[String],
 ) -> Result<(), StoreError> {
+    create_speaker_with_user_ref_tx(
+        tx,
+        owner,
+        id,
+        external_id,
+        display_name,
+        candidate_names,
+        None,
+    )
+    .await
+}
+
+/// Creates a speaker inside an existing transaction with an optional app user attribution.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_speaker_with_user_ref_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: SpeakerId,
+    external_id: &str,
+    display_name: Option<&str>,
+    candidate_names: &[String],
+    user_ref: Option<&str>,
+) -> Result<(), StoreError> {
     if external_id.trim().is_empty() {
         return Err(StoreError::Validation(
             "external_id must not be empty".into(),
@@ -3737,8 +3838,8 @@ pub async fn create_speaker_tx(
     sap_domain::validate_candidate_names(candidate_names).map_err(StoreError::Validation)?;
     sqlx::query(
         "INSERT INTO speakers \
-         (id, external_id, display_name, candidate_names, tenant_id, app_id) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         (id, external_id, display_name, candidate_names, tenant_id, app_id, user_ref) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(id.0)
     .bind(external_id)
@@ -3746,6 +3847,7 @@ pub async fn create_speaker_tx(
     .bind(candidate_names.to_vec())
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
+    .bind(user_ref)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -4090,12 +4192,25 @@ pub async fn create_tts_request_tx(
     owner: ResourceOwner,
     id: Uuid,
 ) -> Result<(), StoreError> {
-    sqlx::query("INSERT INTO tts_requests (id, tenant_id, app_id) VALUES ($1, $2, $3)")
-        .bind(id)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&mut **tx)
-        .await?;
+    create_tts_request_with_user_ref_tx(tx, owner, id, None).await
+}
+
+/// Records a pre-created TTS request with an optional app user attribution.
+pub async fn create_tts_request_with_user_ref_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: Uuid,
+    user_ref: Option<&str>,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO tts_requests (id, tenant_id, app_id, user_ref) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .bind(user_ref)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 

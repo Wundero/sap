@@ -49,6 +49,8 @@ pub enum StorageDeletionSource {
     ExternalLifecycle,
     /// Deleted as part of tenant deletion.
     TenantDeletion,
+    /// Deleted as part of an app-scoped user privacy deletion.
+    PrivacyDeletion,
     /// Deleted by retention pruning.
     Retention,
     /// An incomplete multipart upload ended or was aborted.
@@ -63,6 +65,7 @@ impl StorageDeletionSource {
             Self::Internal => "internal",
             Self::ExternalLifecycle => "external_lifecycle",
             Self::TenantDeletion => "tenant_deletion",
+            Self::PrivacyDeletion => "privacy_deletion",
             Self::Retention => "retention",
             Self::MultipartAborted => "multipart_aborted",
         }
@@ -463,6 +466,84 @@ impl Store {
             mark_storage_object_deleted_tx(&mut tx, id, source, deleted_at, occurred_at).await?;
         tx.commit().await?;
         Ok(outcome)
+    }
+
+    /// Marks the active metering row for a destination key missing after a storage
+    /// read or delete observed `not found`. Already-deleted rows keep their earlier
+    /// actual deletion time and source.
+    pub async fn mark_storage_object_missing_by_key(
+        &self,
+        destination: &str,
+        object_key: &str,
+    ) -> Result<Option<StorageDeletionOutcome>, StoreError> {
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM storage_objects \
+             WHERE destination = $1 AND object_key = $2 AND status = 'active' \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(destination)
+        .bind(object_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        self.mark_storage_object_missing(id).await
+    }
+
+    /// Marks an active destination key deleted at `deleted_at` with `source`.
+    pub async fn mark_storage_object_deleted_by_key(
+        &self,
+        destination: &str,
+        object_key: &str,
+        source: StorageDeletionSource,
+        deleted_at: Option<&str>,
+        occurred_at: Option<&str>,
+    ) -> Result<Option<StorageDeletionOutcome>, StoreError> {
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM storage_objects \
+             WHERE destination = $1 AND object_key = $2 AND status = 'active' \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(destination)
+        .bind(object_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let mut tx = self.pool.begin().await?;
+        let outcome =
+            mark_storage_object_deleted_tx(&mut tx, id, source, deleted_at, occurred_at).await?;
+        tx.commit().await?;
+        Ok(Some(outcome))
+    }
+
+    /// Returns active storage metering rows attributed to one app user reference.
+    pub async fn active_storage_objects_for_user(
+        &self,
+        owner: ResourceOwner,
+        user_ref: &str,
+    ) -> Result<Vec<StorageObjectRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, object_id, tenant_id, app_id, user_ref, session_id, recording_id, \
+                    destination, object_key, kind, size_bytes, status, \
+                    to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, \
+                    to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS last_seen_at, \
+                    to_char(last_metered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS last_metered_at, \
+                    to_char(deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS deleted_at, \
+                    deletion_source, \
+                    to_char(lifecycle_expected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS lifecycle_expected_at \
+             FROM storage_objects \
+             WHERE tenant_id = $1 AND app_id = $2 AND user_ref = $3 AND status = 'active' \
+             ORDER BY created_at, id",
+        )
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(user_ref)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(storage_object_from_row).collect()
     }
 
     /// Appends one object-storage request (and optional remote transfer bytes) to the ledger.
@@ -1037,7 +1118,7 @@ impl Store {
     }
 }
 
-async fn mark_storage_object_deleted_tx(
+pub(crate) async fn mark_storage_object_deleted_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     source: StorageDeletionSource,
@@ -1138,7 +1219,9 @@ async fn mark_storage_object_deleted_tx(
     })
 }
 
-fn storage_object_from_row(row: &sqlx::postgres::PgRow) -> Result<StorageObjectRecord, StoreError> {
+pub(crate) fn storage_object_from_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<StorageObjectRecord, StoreError> {
     let kind: String = row.try_get("kind")?;
     Ok(StorageObjectRecord {
         id: row.try_get("id")?,
@@ -1163,7 +1246,9 @@ fn storage_object_from_row(row: &sqlx::postgres::PgRow) -> Result<StorageObjectR
     })
 }
 
-fn multipart_from_row(row: &sqlx::postgres::PgRow) -> Result<MultipartUploadRecord, StoreError> {
+pub(crate) fn multipart_from_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<MultipartUploadRecord, StoreError> {
     Ok(MultipartUploadRecord {
         id: row.try_get("id")?,
         tenant_id: TenantId(row.try_get("tenant_id")?),

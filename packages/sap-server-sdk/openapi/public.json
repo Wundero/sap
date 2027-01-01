@@ -4092,6 +4092,82 @@
         },
         "type": "object"
       },
+      "PrivacyJobCreated": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PrivacyJobInfo": {
+        "properties": {
+          "attempts": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "download_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "result": {},
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "attempts",
+          "error",
+          "created_at",
+          "updated_at",
+          "completed_at",
+          "download_url",
+          "result"
+        ],
+        "type": "object"
+      },
       "Recording": {
         "properties": {
           "checksum_sha256": {
@@ -10628,6 +10704,319 @@
         "summary": "Download a model file",
         "tags": [
           "models"
+        ]
+      }
+    },
+    "/v1/privacy/audio/{token}": {
+      "get": {
+        "operationId": "downloadPrivacyAudio",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Download audio through a short-lived privacy export link",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/v1/privacy/deletions": {
+      "post": {
+        "operationId": "createPrivacyDeletion",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyJobCreated"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Start an asynchronous deletion for the app's current user reference",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/v1/privacy/exports": {
+      "post": {
+        "operationId": "createPrivacyExport",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyJobCreated"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Start an asynchronous export for the app's current user reference",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/v1/privacy/exports/{job_id}/download": {
+      "get": {
+        "operationId": "downloadPrivacyExport",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Stream a completed privacy export archive",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/v1/privacy/jobs/{job_id}": {
+      "get": {
+        "operationId": "getPrivacyJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyJobInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Get privacy export or deletion job status",
+        "tags": [
+          "privacy"
+        ]
+      }
+    },
+    "/v1/privacy/jobs/{job_id}/retry": {
+      "post": {
+        "operationId": "retryPrivacyJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrivacyJobInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Retry a failed privacy job",
+        "tags": [
+          "privacy"
         ]
       }
     },

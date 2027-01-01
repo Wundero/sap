@@ -23,6 +23,14 @@ use crate::wire::{
 
 const DEFAULT_LIMIT: i64 = 100;
 const SPEND_RESET_PERIODS: &[&str] = &["daily", "weekly", "monthly", "yearly"];
+const RETENTION_KEYS: &[&str] = &[
+    "recordings",
+    "conversations",
+    "speech_requests",
+    "speaker_samples",
+    "usage_detail",
+    "usage_rollup",
+];
 
 fn require_admin(caller: &Caller, access: AdminAccess) -> Result<(), ApiError> {
     caller.require_admin(access).map_err(Into::into)
@@ -511,6 +519,7 @@ fn tenant_override_info(
             markup_bps: record.markup_bps,
             compliance_level: record.compliance_level,
             allowed_models: record.allowed_models,
+            retention: record.retention,
             reason: record.reason,
             updated_by: record.updated_by,
             updated_at: record.updated_at,
@@ -522,6 +531,7 @@ fn tenant_override_info(
             markup_bps: None,
             compliance_level: None,
             allowed_models: Vec::new(),
+            retention: BTreeMap::new(),
             reason: None,
             updated_by: None,
             updated_at,
@@ -629,6 +639,14 @@ pub(crate) async fn put_tenant_settings(
         }
         loosening = level > deployment.default_level;
     }
+    let retention = request.retention.unwrap_or_default();
+    for key in retention.keys() {
+        if !RETENTION_KEYS.contains(&key.as_str()) {
+            return Err(ApiError::BadRequest(format!(
+                "unknown tenant retention class '{key}'"
+            )));
+        }
+    }
     let allowed_models = request.allowed_models.unwrap_or_default();
     let mut seen_models = BTreeSet::new();
     for model in &allowed_models {
@@ -676,13 +694,14 @@ pub(crate) async fn put_tenant_settings(
     }
     let updated = state
         .store
-        .upsert_tenant_setting_override(
+        .upsert_tenant_setting_override_with_retention(
             tenant_id,
             &limits,
             request.spend_reset_period.as_deref(),
             request.markup_bps,
             compliance_level.map(|level| level.as_str()),
             &allowed_models,
+            &retention,
             reason.as_deref(),
             Some(&author(&caller)),
         )
@@ -782,6 +801,7 @@ fn tenant_override_audit(record: &TenantSettingOverrideRecord) -> Value {
         "markup_bps": record.markup_bps,
         "compliance_level": record.compliance_level,
         "allowed_models": record.allowed_models,
+        "retention": record.retention,
         "reason": record.reason,
         "updated_by": record.updated_by,
     })

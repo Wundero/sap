@@ -1172,3 +1172,22 @@ export interface EmailVerificationConfirmed {
 export interface EmailUnsubscribed {
   unsubscribed: boolean;
 }
+
+export interface PrivacyJobCreated {
+  id: string;
+  kind: string;
+  status: string;
+}
+
+export interface PrivacyJobInfo {
+  id: string;
+  kind: string;
+  status: string;
+  attempts: number;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+  download_url: string | null;
+  result: unknown;
+}

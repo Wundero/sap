@@ -170,8 +170,31 @@ impl TtsService {
         language: Option<&str>,
         voice: Option<&str>,
     ) -> Result<TtsStream, TtsError> {
-        self.start_inner(store, owner, Uuid::now_v7(), true, text, language, voice)
+        self.start_for_user(store, owner, None, text, language, voice)
             .await
+    }
+
+    /// Starts synthesis attributed to an app-local user reference.
+    pub async fn start_for_user(
+        &self,
+        store: &Store,
+        owner: ResourceOwner,
+        user_ref: Option<&str>,
+        text: &str,
+        language: Option<&str>,
+        voice: Option<&str>,
+    ) -> Result<TtsStream, TtsError> {
+        self.start_inner(
+            store,
+            owner,
+            Uuid::now_v7(),
+            true,
+            user_ref,
+            text,
+            language,
+            voice,
+        )
+        .await
     }
 
     /// Starts synthesis for a pre-created, grant-addressable TTS request.
@@ -184,7 +207,26 @@ impl TtsService {
         language: Option<&str>,
         voice: Option<&str>,
     ) -> Result<TtsStream, TtsError> {
-        self.start_inner(store, owner, id, false, text, language, voice)
+        self.start_existing_for_user(store, owner, id, None, text, language, voice)
+            .await
+    }
+
+    /// Starts synthesis for an existing request attributed to an app-local user reference.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_existing_for_user(
+        &self,
+        store: &Store,
+        owner: ResourceOwner,
+        id: Uuid,
+        user_ref: Option<&str>,
+        text: &str,
+        language: Option<&str>,
+        voice: Option<&str>,
+    ) -> Result<TtsStream, TtsError> {
+        if let Some(user_ref) = user_ref {
+            store.set_tts_request_user_ref(owner, id, user_ref).await?;
+        }
+        self.start_inner(store, owner, id, false, user_ref, text, language, voice)
             .await
     }
 
@@ -195,6 +237,7 @@ impl TtsService {
         owner: ResourceOwner,
         id: Uuid,
         create_record: bool,
+        user_ref: Option<&str>,
         text: &str,
         language: Option<&str>,
         voice: Option<&str>,
@@ -215,7 +258,9 @@ impl TtsService {
             .map(str::to_owned)
             .unwrap_or_else(|| self.default_voice.clone());
         if create_record {
-            store.create_tts_request(owner, id).await?;
+            store
+                .create_tts_request_for_user(owner, id, user_ref)
+                .await?;
         }
         let attribution = sap_telemetry::MeasurementAttribution {
             tenant_id: Some(owner.tenant_id.0),
@@ -355,9 +400,10 @@ pub(crate) async fn tts_stream(
     )
     .await?;
     let result = tts
-        .start(
+        .start_for_user(
             &state.store,
             owner,
+            user_ref.as_deref(),
             &request.text,
             request.language.as_deref(),
             request.voice.as_deref(),
@@ -449,9 +495,16 @@ pub(crate) async fn create_tts_resource(
         .as_ref()
         .map(|request_grant| crate::grants::prepare_tts_grant(&caller, request_grant))
         .transpose()?;
+    let tts_user_ref = prepared_grant
+        .as_ref()
+        .map(|grant| grant.user_ref.clone())
+        .or_else(|| caller.user_ref().map(str::to_owned));
     let id = Uuid::now_v7();
     let Some(key) = key else {
-        state.store.create_tts_request(owner, id).await?;
+        state
+            .store
+            .create_tts_request_for_user(owner, id, tts_user_ref.as_deref())
+            .await?;
         let mut body = json!({"id": id});
         if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
             let (grant_id, token) =
@@ -470,8 +523,15 @@ pub(crate) async fn create_tts_resource(
     let result = state
         .store
         .idempotent(owner, "tts.requests.create", &key, &fingerprint, |tx| {
+            let tts_user_ref = tts_user_ref.clone();
             Box::pin(async move {
-                sap_store::create_tts_request_tx(tx, owner, id).await?;
+                sap_store::create_tts_request_with_user_ref_tx(
+                    tx,
+                    owner,
+                    id,
+                    tts_user_ref.as_deref(),
+                )
+                .await?;
                 let mut response = json!({"id": id});
                 if let Some(grant) = &prepared_grant {
                     let created = sap_store::create_resource_grant_tx(
@@ -630,10 +690,11 @@ pub(crate) async fn tts_stream_existing(
     )
     .await?;
     let result = tts
-        .start_existing(
+        .start_existing_for_user(
             &state.store,
             owner,
             request_id,
+            user_ref.as_deref(),
             &request.text,
             request.language.as_deref(),
             request.voice.as_deref(),

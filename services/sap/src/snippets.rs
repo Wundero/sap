@@ -64,14 +64,19 @@ pub(crate) async fn create_speaker(
         .map(|grant| crate::grants::prepare_speaker_grant(&caller, grant))
         .transpose()?;
     let candidate_names = request.candidate_names.unwrap_or_default();
+    let speaker_user_ref = prepared_grant
+        .as_ref()
+        .map(|grant| grant.user_ref.clone())
+        .or_else(|| caller.user_ref().map(str::to_owned));
     let Some(key) = key else {
         let id = state
             .store
-            .create_speaker(
+            .create_speaker_for_user(
                 owner,
                 &request.external_id,
                 request.display_name.as_deref(),
                 &candidate_names,
+                speaker_user_ref.as_deref(),
             )
             .await
             .map_err(map_speaker_error)?;
@@ -108,14 +113,16 @@ pub(crate) async fn create_speaker(
         .store
         .idempotent(owner, "speakers.create", &key, &fingerprint, |tx| {
             let candidate_names = candidate_names.clone();
+            let speaker_user_ref = speaker_user_ref.clone();
             Box::pin(async move {
-                sap_store::create_speaker_tx(
+                sap_store::create_speaker_with_user_ref_tx(
                     tx,
                     owner,
                     id,
                     &request.external_id,
                     request.display_name.as_deref(),
                     &candidate_names,
+                    speaker_user_ref.as_deref(),
                 )
                 .await?;
                 let mut response = json!({

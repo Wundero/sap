@@ -35,7 +35,10 @@ model = "default"
 system_prompt = "You are a concise, helpful voice assistant."
 
 [retention]
-seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
+seconds = 2592000 # recordings, transcripts, and finished jobs; 0 disables pruning
+conversations_seconds = 0 # stopped conversations; 0 disables pruning
+speech_requests_seconds = 0 # speech request rows; 0 disables pruning
+speaker_samples_seconds = 0 # speaker samples; 0 disables pruning
 
 [usage]
 detail_retention_seconds = 2592000 # usage detail retention; 0/omitted keeps detail
@@ -114,7 +117,7 @@ from_address = "sap@example.com"
 # ca_file = "/etc/ssl/certs/private-smtp-ca.pem"
 
 [audit]
-retention_seconds = 189216000 # model audit retention; default six years
+retention_seconds = 189216000 # model and admin audit retention; default six years
 
 [[audit.sinks]]
 type = "webhook" # or cloudtrail_lake
@@ -418,10 +421,10 @@ audio_snippet_column = "audio"
   audio processing, keyed-hashed for patient-data fields, hash-chained and
   verifiable with `sap audit verify`; lookups use `sap audit query` or
   `GET /v1/audit-records`. `retention_seconds` defaults to six years
-  (`SAP_AUDIT_RETENTION_SECONDS`) and also governs when retired model weights in the
-  verified cache may be pruned. Outbox sinks (`cloudtrail_lake` or `webhook`) are
-  delivered from Postgres after being written in the audit transaction. See
-  [model-audit.md](model-audit.md).
+  (`SAP_AUDIT_RETENTION_SECONDS`), prunes both model audit and admin audit rows, and
+  also governs when retired model weights in the verified cache may be pruned.
+  Outbox sinks (`cloudtrail_lake` or `webhook`) are delivered from Postgres after
+  being written in the audit transaction. See [model-audit.md](model-audit.md).
 - `[email]` configures outbox-backed email delivery; it is off until `backend` is
   explicitly `ses` or `smtp`, with no automatic fallback. SES v2 uses the AWS SDK
   standard credential chain (ECS task role, EKS workload identity, EC2 instance
@@ -435,6 +438,35 @@ audio_snippet_column = "audio"
   tokens, unsubscribe links, panel send limits, and `sap email preview` are documented in
   [email.md](email.md), along with the minimal SES send policy, bounce/complaint
   verification, Compose Mailpit catcher, admin stats scopes, and `sap email test`.
+- Retention is configurable per data class in runtime settings and TOML without
+  named compliance presets: `retention.seconds` (recordings, transcripts, finished
+  jobs), `retention.conversations_seconds`, `retention.speech_requests_seconds`,
+  `retention.speaker_samples_seconds`, `retention.usage_detail_seconds`,
+  `retention.usage_rollup_seconds`, and `audit.retention_seconds`. Environment
+  fallbacks are `SAP_RETENTION_SECONDS`,
+  `SAP_RETENTION_CONVERSATIONS_SECONDS`,
+  `SAP_RETENTION_SPEECH_REQUESTS_SECONDS`,
+  `SAP_RETENTION_SPEAKER_SAMPLES_SECONDS`,
+  `SAP_USAGE_DETAIL_RETENTION_SECONDS`,
+  `SAP_USAGE_ROLLUP_RETENTION_SECONDS`, and `SAP_AUDIT_RETENTION_SECONDS`.
+  A tenant may override content and usage retention through the admin tenant
+  settings `retention` object (`recordings`, `conversations`,
+  `speech_requests`, `speaker_samples`, `usage_detail`, `usage_rollup`); unset
+  classes inherit the deployment policy. Audit retention is deployment-wide
+  because the model audit hash chain spans tenants. The deployment file can lock
+  `retention` or `audit` paths like any other runtime setting. Deletes managed by
+  sap are authoritative: privacy deletion ignores content retention, while billing,
+  usage, and audit retention still applies. External storage lifecycle deletions
+  already recorded by storage metering keep their earlier actual deletion time and
+  costing corrections, and missing objects are reported unavailable instead of
+  integrity errors. See [privacy.md](privacy.md).
+- A single-tenant deployment can meet HIPAA-style controls using existing
+  settings: run one tenant, set `[compliance]` `default_level = "baa"` and
+  `loosest_level = "baa"` with a strict override reason policy, keep local or
+  contracted no-foreign-residency model backends, configure short content
+  retention plus audit retention, set `SAP_AUDIT_HASH_KEY`, enable database and
+  bucket encryption at rest/in transit, and configure destination lifecycle rules.
+  sap records those expectations but does not itself certify HIPAA compliance.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
   The model services use the same environment variables; `SAP_LOG_FILTER` takes

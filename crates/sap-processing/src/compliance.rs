@@ -211,7 +211,9 @@ impl ComplianceDeclaration {
     pub fn resolve(self, backend: crate::registry::BackendKind) -> ModelCompliance {
         let in_process = matches!(
             backend,
-            crate::registry::BackendKind::Native | crate::registry::BackendKind::Onnx
+            crate::registry::BackendKind::Native
+                | crate::registry::BackendKind::Onnx
+                | crate::registry::BackendKind::TranscribeCpp
         );
         let level = self.level.unwrap_or(if in_process {
             ComplianceLevel::Local
@@ -441,6 +443,8 @@ mod tests {
         assert_eq!(remote, ModelCompliance::unknown_remote());
         let local = ComplianceDeclaration::default().resolve(BackendKind::Onnx);
         assert_eq!(local, ModelCompliance::local());
+        let gpu_child = ComplianceDeclaration::default().resolve(BackendKind::TranscribeCpp);
+        assert_eq!(gpu_child, ModelCompliance::local());
         let declared = ComplianceDeclaration {
             level: Some(ComplianceLevel::Private),
             zero_retention: Some(true),

@@ -237,6 +237,7 @@ export const TranscribePolicySchema = z.object({
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
+  expected_languages: z.array(z.string().max(32)).min(1).max(100).nullable().optional(),
   filter_filler_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
@@ -355,6 +356,12 @@ export const CreateSessionSchema = z.object({
   }).strict()).optional()
 }).strict();
 
+export const CreateSignupRequestSchema = z.object({
+  email: z.string(),
+  invite_token: z.string().nullable().optional(),
+  tenant_name: z.string()
+}).strict();
+
 export const CreateSpeakerSchema = z.object({
   candidate_names: CandidateNamesSchema.nullable().optional(),
   display_name: z.string().nullable().optional(),
@@ -459,6 +466,7 @@ export const PolicySchema = z.object({
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicySchema.optional(),
   draft_hints: z.boolean().optional(),
+  expected_languages: z.array(z.string().max(32)).min(1).max(100).nullable().optional(),
   filter_filler_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
@@ -479,6 +487,12 @@ export const PolicySchema = z.object({
 export const InventedTextRemovalsSchema = z.object({
   prompt_echo: z.number().int().min(0).optional(),
   subtitle_credit: z.number().int().min(0).optional()
+}).loose();
+
+export const LanguageEvidenceSchema = z.object({
+  allowed_mass: z.number().nullable(),
+  fallback_used: z.boolean(),
+  low_score: z.boolean()
 }).loose();
 
 export const ModelPurposeSchema = z.enum(["asr","diarization","embedding","alignment"]);
@@ -566,6 +580,7 @@ export const TranscriptUtteranceSchema = z.object({
 export const TranscriptSchema = z.object({
   invented_text_removed: InventedTextRemovalsSchema.optional(),
   language: z.string().nullable(),
+  language_evidence: LanguageEvidenceSchema.nullable().optional(),
   languages: z.array(z.string()).optional(),
   model_provenance: z.array(ModelProvenanceSchema),
   second_check_model_ms: z.number().int().min(0).nullable().optional(),
@@ -721,9 +736,19 @@ export const EmailVerificationConfirmRequestSchema = z.object({
   token: z.string()
 }).strict();
 
+export const SignupCredentialSchema = z.object({
+  id: z.uuid(),
+  key: z.string(),
+  principal_id: z.uuid(),
+  scopes: z.array(z.string()),
+  tenant_id: z.uuid()
+}).loose();
+
 export const EmailVerificationConfirmedSchema = z.object({
   contact_id: z.uuid().nullable(),
+  credential: SignupCredentialSchema.nullable().optional(),
   purpose: z.string(),
+  signup_status: z.string().nullable().optional(),
   tenant_id: z.uuid().nullable(),
   verified: z.boolean()
 }).loose();
@@ -976,6 +1001,7 @@ export const PolicyInputSchema = z.object({
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
+  expected_languages: z.array(z.string().max(32)).min(1).max(100).nullable().optional(),
   filter_filler_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
@@ -1109,6 +1135,10 @@ export const RecordingTranscriptSchema = z.object({
   status: z.enum(["recording","uploading","processing","ready","partial","failed"])
 }).loose();
 
+export const RecoverSignupRequestSchema = z.object({
+  email: z.string()
+}).strict();
+
 export const RedeliveredWebhookSchema = z.object({
   id: z.uuid()
 }).loose();
@@ -1205,6 +1235,20 @@ export const SetSpendLimitRequestSchema = z.object({
   limit_usd: z.string().nullable(),
   reason: z.string().optional()
 }).strict();
+
+export const SignupAcceptedSchema = z.object({
+  accepted: z.boolean()
+}).loose();
+
+export const SignupOptionsSchema = z.object({
+  invite_required: z.boolean(),
+  mode: z.string()
+}).loose();
+
+export const SignupVerificationOutcomeSchema = z.object({
+  status: z.string(),
+  tenant_id: z.uuid().nullable()
+}).loose();
 
 export const SpeakerSchema = z.object({
   candidate_names: CandidateNamesSchema,

@@ -103,6 +103,7 @@ async fn oidc_tokens_validate_jwks_and_map_to_existing_principals() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

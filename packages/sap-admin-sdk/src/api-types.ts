@@ -65,14 +65,21 @@ export interface components {
     CreatedApp: { id: string; principal_id: string; };
     CreatedKey: { id: string; key: string; };
     CreatedModelEvaluation: { id: string; };
+    CreatedOAuthClient: { client: components["schemas"]["OAuthClientInfo"]; secret?: string | null; };
     CreatedTenant: { id: string; state: components["schemas"]["TenantState"]; };
     CreateModelEvaluation: { candidate_system: string; checksum: string; current_system: string; golden_commit: string; golden_version: string; metrics: Array<components["schemas"]["AdminModelEvaluationMetric"]>; missing_items?: number; model_id: string; model_version: string; passed: boolean; split: string; };
+    CreateOAuthClient: { allowed_algorithms?: Array<string>; allowed_scopes?: Array<string>; app_id: string; aws_role_arn?: string | null; client_type: components["schemas"]["OAuthClientKind"]; jwks?: Array<components["schemas"]["OAuthJwkInput"]>; jwks_url?: string | null; name: string; workload_audience?: string | null; workload_issuer?: string | null; workload_subject_patterns?: Array<string>; };
     CreateTenant: { name: string; state?: "pending" | "active" | "suspended" | "deleting"; };
     CreateTenantKey: { expires_at?: string | null; role?: string; scopes?: Array<string>; };
     DangerousChange: { loosens_compliance: boolean; shortens_audit_retention: boolean; };
     DeletedResource: { deleted: boolean; };
     DestinationInfo: { name: string; };
     DestinationList: { destinations: Array<components["schemas"]["DestinationInfo"]>; next_cursor?: string | null; };
+    OAuthClientInfo: { allowed_algorithms: Array<string>; allowed_scopes: Array<string>; app_id: string; aws_role_arn?: string | null; client_type: components["schemas"]["OAuthClientKind"]; created_at: string; id: string; jwks_url?: string | null; keys: Array<components["schemas"]["OAuthClientKeyInfo"]>; name: string; revoked_at?: string | null; tenant_id: string; workload_audience?: string | null; workload_issuer?: string | null; workload_subject_patterns: Array<string>; };
+    OAuthClientKeyInfo: { alg: string; created_at: string; expires_at?: string | null; id: string; jwk: unknown; kid: string; revoked_at?: string | null; };
+    OAuthClientKind: "secret" | "private_key_jwt" | "workload" | "aws_role";
+    OAuthClientList: { clients: Array<components["schemas"]["OAuthClientInfo"]>; };
+    OAuthJwkInput: { alg: string; jwk: unknown; kid: string; };
     OidcIdentityInfo: { app_id: string | null; created_at: string; disabled_at: string | null; id: string; issuer: string; principal_id: string; role: string; scopes: Array<string>; tenant_id: string | null; };
     OidcIdentityList: { identities: Array<components["schemas"]["OidcIdentityInfo"]>; next_cursor?: string | null; };
     OpenApiDocument: Record<string, unknown>;
@@ -80,7 +87,10 @@ export interface components {
     QuotaPolicyList: { next_cursor?: string | null; policies: Array<components["schemas"]["QuotaPolicyInfo"]>; };
     QuotaUpdated: { id: string; updated: boolean; };
     RevokedKey: { revoked: boolean; };
+    RevokedOAuthClient: { revoked: boolean; };
+    RotatedOAuthClient: { client: components["schemas"]["OAuthClientInfo"]; key?: null | components["schemas"]["OAuthClientKeyInfo"]; secret?: string | null; };
     RotateKey: { overlap_seconds?: number; };
+    RotateOAuthClient: { jwk?: null | components["schemas"]["OAuthJwkInput"]; overlap_seconds?: number; };
     SetQuota: { app_id?: string | null; dimension: string; limit_value: number; tenant_id: string; user_ref?: string | null; };
     SettingChange: { after: unknown; before: unknown; key: string; locked: boolean; };
     SpeakerSourceInfo: { name: string; };
@@ -603,6 +613,66 @@ export interface operations {
         requestBody?: never;
         responses: {
         200: { content: { "application/json": components["schemas"]["AdminModelVersionList"] } };
+        };
+    };
+    listOAuthClients: {
+        parameters: {
+            query?: { tenant_id?: string; app_id?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["OAuthClientList"] } };
+        };
+    };
+    createOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["CreateOAuthClient"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["CreatedOAuthClient"] } };
+        };
+    };
+    getOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { client_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["OAuthClientInfo"] } };
+        };
+    };
+    revokeOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { client_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["RevokedOAuthClient"] } };
+        };
+    };
+    rotateOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { client_id: string; };
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["RotateOAuthClient"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["RotatedOAuthClient"] } };
         };
     };
     listOidcIdentities: {

@@ -20,6 +20,8 @@ pub enum OAuthClientKind {
     PrivateKeyJwt,
     /// Signed OIDC token from a trusted workload issuer.
     Workload,
+    /// Temporary AWS IAM role credentials verified through STS.
+    AwsRole,
 }
 
 impl OAuthClientKind {
@@ -30,6 +32,7 @@ impl OAuthClientKind {
             Self::Secret => "secret",
             Self::PrivateKeyJwt => "private_key_jwt",
             Self::Workload => "workload",
+            Self::AwsRole => "aws_role",
         }
     }
 
@@ -40,6 +43,7 @@ impl OAuthClientKind {
             "secret" => Some(Self::Secret),
             "private_key_jwt" => Some(Self::PrivateKeyJwt),
             "workload" => Some(Self::Workload),
+            "aws_role" => Some(Self::AwsRole),
             _ => None,
         }
     }
@@ -93,6 +97,144 @@ pub fn validate_subject_pattern(pattern: &str) -> Result<(), String> {
         return Err("subject pattern is too broad".into());
     }
     Ok(())
+}
+
+/// Supported AWS partitions for IAM role ARNs and STS endpoints.
+pub const AWS_PARTITIONS: &[&str] = &[
+    "aws",
+    "aws-cn",
+    "aws-us-gov",
+    "aws-iso",
+    "aws-iso-b",
+    "aws-iso-e",
+    "aws-iso-f",
+];
+
+fn valid_iam_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment.len() <= 256
+        && segment
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "+=,.@_-".contains(ch))
+}
+
+/// A validated, exact AWS IAM role ARN.
+///
+/// Paths are accepted in configuration but STS `assumed-role` ARNs omit the path,
+/// so matching uses the partition, account, and role name (role names are unique
+/// inside an account).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwsRoleArn {
+    /// AWS partition such as `aws`, `aws-cn`, or `aws-us-gov`.
+    pub partition: String,
+    /// Twelve-digit AWS account id.
+    pub account: String,
+    /// IAM role name (the final resource segment).
+    pub role_name: String,
+}
+
+impl AwsRoleArn {
+    /// Parses and validates an exact IAM role ARN. Wildcards are never accepted.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        if value.is_empty() || value.len() > 2048 {
+            return Err("AWS role ARN must contain 1 to 2048 characters".into());
+        }
+        if value.chars().any(char::is_control)
+            || value.chars().any(char::is_whitespace)
+            || value.contains('*')
+            || value.contains('?')
+        {
+            return Err("AWS role ARN must be an exact ARN without wildcards".into());
+        }
+        let parts: Vec<&str> = value.split(':').collect();
+        if parts.len() != 6 || parts[0] != "arn" {
+            return Err("AWS role ARN must start with arn:".into());
+        }
+        let partition = parts[1];
+        if !AWS_PARTITIONS.contains(&partition) {
+            return Err(format!("unsupported AWS partition: {partition}"));
+        }
+        if parts[2] != "iam" {
+            return Err("AWS role ARN service must be iam".into());
+        }
+        if !parts[3].is_empty() {
+            return Err("AWS role ARN must not include a region".into());
+        }
+        let account = parts[4];
+        if account.len() != 12 || !account.chars().all(|ch| ch.is_ascii_digit()) {
+            return Err("AWS role ARN account must be 12 digits".into());
+        }
+        let resource = parts[5]
+            .strip_prefix("role/")
+            .ok_or_else(|| "AWS role ARN resource must be role/<name>".to_owned())?;
+        let segments: Vec<&str> = resource.split('/').collect();
+        if segments.iter().any(|segment| !valid_iam_segment(segment)) {
+            return Err("AWS role ARN contains an invalid role path or name".into());
+        }
+        let role_name = segments
+            .last()
+            .copied()
+            .ok_or_else(|| "AWS role ARN is missing a role name".to_owned())?;
+        if role_name.len() > 64 {
+            return Err("AWS role name must be at most 64 characters".into());
+        }
+        Ok(Self {
+            partition: partition.to_owned(),
+            account: account.to_owned(),
+            role_name: role_name.to_owned(),
+        })
+    }
+
+    /// Returns the configured role's STS `assumed-role` ARN prefix.
+    #[must_use]
+    pub fn assumed_role_prefix(&self) -> String {
+        format!(
+            "arn:{}:sts::{}:assumed-role/{}/",
+            self.partition, self.account, self.role_name
+        )
+    }
+
+    /// Verifies that an STS `GetCallerIdentity` ARN belongs to this exact role.
+    ///
+    /// The role session name may vary; partition, account, and role name must match.
+    pub fn matches_assumed_role(&self, assumed: &str) -> Result<(), String> {
+        if assumed.len() > 2048 || assumed.chars().any(char::is_control) {
+            return Err("AWS STS caller ARN is invalid".into());
+        }
+        let parts: Vec<&str> = assumed.split(':').collect();
+        if parts.len() != 6 || parts[0] != "arn" || parts[2] != "sts" || !parts[3].is_empty() {
+            return Err("AWS STS caller is not an assumed-role session".into());
+        }
+        if parts[1] != self.partition || parts[4] != self.account {
+            return Err("AWS STS caller partition or account does not match the role".into());
+        }
+        let resource = parts[5]
+            .strip_prefix("assumed-role/")
+            .ok_or_else(|| "AWS STS caller is not an assumed-role session".to_owned())?;
+        let segments: Vec<&str> = resource.split('/').collect();
+        if segments.len() != 2 {
+            return Err("AWS STS assumed-role ARN is malformed".into());
+        }
+        if segments[0] != self.role_name {
+            return Err("AWS STS caller role does not match the configured role".into());
+        }
+        if segments[1].is_empty()
+            || segments[1].len() > 64
+            || !segments[1]
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "+=,.@_-".contains(ch))
+        {
+            return Err("AWS STS role session name is invalid".into());
+        }
+        Ok(())
+    }
+}
+
+/// Validates an exact AWS IAM role ARN for admin configuration.
+pub fn validate_aws_role_arn(value: &str) -> Result<(), String> {
+    AwsRoleArn::parse(value).map(|_| ())
 }
 
 /// Matches a workload subject against a validated pattern where `*` matches any sequence.
@@ -155,5 +297,59 @@ mod tests {
         assert!(validate_oauth_algorithm("RS256"));
         assert!(!validate_oauth_algorithm("HS256"));
         assert!(!validate_oauth_algorithm("none"));
+    }
+
+    #[test]
+    fn aws_role_arns_are_exact_and_map_assumed_role_sessions() {
+        for valid in [
+            "arn:aws:iam::111122223333:role/sap-app",
+            "arn:aws:iam::111122223333:role/team/prod/sap-app",
+            "arn:aws-cn:iam::111122223333:role/sap-app",
+            "arn:aws-us-gov:iam::111122223333:role/sap-app",
+            "arn:aws-iso-b:iam::111122223333:role/sap-app",
+        ] {
+            let parsed = AwsRoleArn::parse(valid).unwrap_or_else(|e| panic!("{valid}: {e}"));
+            assert_eq!(parsed.role_name, "sap-app");
+        }
+        for invalid in [
+            "",
+            "*",
+            "arn:aws:iam::111122223333:role/*",
+            "arn:aws:iam::111122223333:role/sap-*",
+            "arn:aws-foo:iam::111122223333:role/sap-app",
+            "arn:aws:sts::111122223333:assumed-role/sap-app/session",
+            "arn:aws:iam::11112222333:role/sap-app",
+            "arn:aws:iam:us-east-1:111122223333:role/sap-app",
+            "arn:aws:iam::111122223333:role/../sap-app",
+            "arn:aws:iam::111122223333:role/team//sap-app",
+            "arn:aws:iam::111122223333:user/sap-app",
+            "arn:aws:iam::111122223333:role/sap app",
+        ] {
+            assert!(AwsRoleArn::parse(invalid).is_err(), "accepted {invalid}");
+        }
+        let role = AwsRoleArn::parse("arn:aws:iam::111122223333:role/team/sap-app").unwrap();
+        assert_eq!(
+            role.assumed_role_prefix(),
+            "arn:aws:sts::111122223333:assumed-role/sap-app/"
+        );
+        assert!(
+            role.matches_assumed_role(
+                "arn:aws:sts::111122223333:assumed-role/sap-app/worker-session-1"
+            )
+            .is_ok()
+        );
+        for wrong in [
+            "arn:aws:sts::111122223333:assumed-role/other/session",
+            "arn:aws:sts::999999999999:assumed-role/sap-app/session",
+            "arn:aws-cn:sts::111122223333:assumed-role/sap-app/session",
+            "arn:aws:iam::111122223333:user/sap-app",
+            "arn:aws:sts::111122223333:assumed-role/sap-app/bad/session",
+            "arn:aws:sts::111122223333:assumed-role/sap-app/",
+        ] {
+            assert!(
+                role.matches_assumed_role(wrong).is_err(),
+                "accepted {wrong}"
+            );
+        }
     }
 }

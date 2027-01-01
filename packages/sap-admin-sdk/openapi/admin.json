@@ -1840,6 +1840,87 @@
         ],
         "type": "object"
       },
+      "CreateOAuthClient": {
+        "additionalProperties": false,
+        "description": "Request to register an OAuth client.",
+        "properties": {
+          "allowed_algorithms": {
+            "description": "Asymmetric algorithms allowed for assertions or workload tokens.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_scopes": {
+            "description": "App scopes the client may request.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app_id": {
+            "description": "Owning app.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "aws_role_arn": {
+            "description": "Exact IAM role ARN for an `aws_role` client.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_type": {
+            "$ref": "#/components/schemas/OAuthClientKind",
+            "description": "`secret`, `private_key_jwt`, `workload`, or `aws_role`."
+          },
+          "jwks": {
+            "description": "Registered public signing keys for a `private_key_jwt` client.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthJwkInput"
+            },
+            "type": "array"
+          },
+          "jwks_url": {
+            "description": "JWKS URL for a signing-key client or workload issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "workload_audience": {
+            "description": "Exact workload token audience.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_issuer": {
+            "description": "Exact workload token issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_subject_patterns": {
+            "description": "Workload subject patterns (exact subjects or bounded wildcards).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "app_id",
+          "name",
+          "client_type"
+        ],
+        "type": "object"
+      },
       "CreateTenant": {
         "additionalProperties": false,
         "properties": {
@@ -1928,6 +2009,26 @@
         ],
         "type": "object"
       },
+      "CreatedOAuthClient": {
+        "description": "Response returned when a client is created.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/OAuthClientInfo",
+            "description": "Client metadata."
+          },
+          "secret": {
+            "description": "One-time client secret for secret clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client"
+        ],
+        "type": "object"
+      },
       "CreatedTenant": {
         "properties": {
           "id": {
@@ -2001,6 +2102,210 @@
         },
         "required": [
           "destinations"
+        ],
+        "type": "object"
+      },
+      "OAuthClientInfo": {
+        "description": "Non-secret OAuth client metadata.",
+        "properties": {
+          "allowed_algorithms": {
+            "description": "Allowed assertion/token algorithms.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "allowed_scopes": {
+            "description": "Allowed app scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "app_id": {
+            "description": "Owning app.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "aws_role_arn": {
+            "description": "Exact IAM role ARN for an `aws_role` client.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_type": {
+            "$ref": "#/components/schemas/OAuthClientKind",
+            "description": "Client authentication type."
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Client identifier used as the OAuth `client_id`.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "jwks_url": {
+            "description": "Configured key URL, when managed externally.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keys": {
+            "description": "Active registered signing keys.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientKeyInfo"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Display name.",
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "Revocation timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_id": {
+            "description": "Owning tenant.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "workload_audience": {
+            "description": "Exact workload token audience.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_issuer": {
+            "description": "Exact workload token issuer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload_subject_patterns": {
+            "description": "Workload subject patterns.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "app_id",
+          "name",
+          "client_type",
+          "allowed_scopes",
+          "allowed_algorithms",
+          "workload_subject_patterns",
+          "keys",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "OAuthClientKeyInfo": {
+        "description": "Public metadata for one registered signing key.",
+        "properties": {
+          "alg": {
+            "description": "Signing algorithm.",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Creation timestamp.",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Expiry of a rotated key's overlap window.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Key row identifier.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "jwk": {
+            "description": "Public JWK document."
+          },
+          "kid": {
+            "description": "Key identifier used in JWT headers.",
+            "type": "string"
+          },
+          "revoked_at": {
+            "description": "Revocation timestamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kid",
+          "alg",
+          "jwk",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "OAuthClientKind": {
+        "description": "How an OAuth client authenticates to the token endpoint.",
+        "enum": [
+          "secret",
+          "private_key_jwt",
+          "workload",
+          "aws_role"
+        ],
+        "type": "string"
+      },
+      "OAuthClientList": {
+        "description": "OAuth client list response.",
+        "properties": {
+          "clients": {
+            "description": "Registered clients.",
+            "items": {
+              "$ref": "#/components/schemas/OAuthClientInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "clients"
+        ],
+        "type": "object"
+      },
+      "OAuthJwkInput": {
+        "additionalProperties": false,
+        "description": "One registered public signing key supplied by an admin.",
+        "properties": {
+          "alg": {
+            "description": "Asymmetric algorithm the key signs with.",
+            "type": "string"
+          },
+          "jwk": {
+            "description": "Public JWK document (private parameters are rejected)."
+          },
+          "kid": {
+            "description": "Key identifier used in JWT headers.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kid",
+          "alg",
+          "jwk"
         ],
         "type": "object"
       },
@@ -2178,6 +2483,19 @@
         ],
         "type": "object"
       },
+      "RevokedOAuthClient": {
+        "description": "Response returned when a client is revoked.",
+        "properties": {
+          "revoked": {
+            "description": "Always true for a successful revocation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "type": "object"
+      },
       "RotateKey": {
         "additionalProperties": false,
         "properties": {
@@ -2186,6 +2504,60 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "RotateOAuthClient": {
+        "additionalProperties": false,
+        "description": "Request to rotate a secret or add a replacement signing key.",
+        "properties": {
+          "jwk": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OAuthJwkInput",
+                "description": "Replacement public signing key for a `private_key_jwt` client."
+              }
+            ]
+          },
+          "overlap_seconds": {
+            "description": "How long the previous secret or key remains valid. Zero revokes it immediately.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "RotatedOAuthClient": {
+        "description": "Response returned after rotating a secret or signing key.",
+        "properties": {
+          "client": {
+            "$ref": "#/components/schemas/OAuthClientInfo",
+            "description": "Updated client metadata."
+          },
+          "key": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OAuthClientKeyInfo",
+                "description": "Newly registered key metadata for signing-key clients."
+              }
+            ]
+          },
+          "secret": {
+            "description": "One-time replacement secret for secret clients.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "client"
+        ],
         "type": "object"
       },
       "SetQuota": {
@@ -4849,6 +5221,227 @@
           }
         },
         "summary": "List stored versions for one model",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/oauth-clients": {
+      "get": {
+        "operationId": "listOAuthClients",
+        "parameters": [
+          {
+            "description": "Filter by tenant.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by app.",
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List OAuth clients",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "createOAuthClient",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOAuthClient"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedOAuthClient"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Register an OAuth client",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/oauth-clients/{client_id}": {
+      "delete": {
+        "operationId": "revokeOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedOAuthClient"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Revoke an OAuth client",
+        "tags": [
+          "admin"
+        ]
+      },
+      "get": {
+        "operationId": "getOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthClientInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Get an OAuth client",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/oauth-clients/{client_id}/rotate": {
+      "post": {
+        "operationId": "rotateOAuthClient",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateOAuthClient"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedOAuthClient"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Rotate an OAuth client secret or signing key",
         "tags": [
           "admin"
         ]

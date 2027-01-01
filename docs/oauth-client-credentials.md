@@ -3,6 +3,8 @@
 Status: **implemented for client credentials.** sap-server is the OAuth 2.0
 authorization server for apps and trusted workloads. Only `client_credentials`
 is supported: there is no authorization-code/end-user login and no refresh token.
+Clients can authenticate with a secret, a registered signing key, a generic
+OIDC workload token, or temporary AWS IAM role credentials verified through STS.
 API keys keep working for existing integrations.
 
 ## Endpoints
@@ -171,9 +173,180 @@ const credential = createOAuthWorkloadCredential({
 const client = createSapClient({ baseUrl: "https://sap.example.com", credential });
 ```
 
-AWS SigV4/STS role exchange is a separate follow-up. Dynamic client registration
-(RFC 7591/7592) is also a separate follow-up; today clients are created through
-the admin API.
+### 4. AWS IAM role (`aws_role`)
+
+An AWS workload uses temporary STS credentials from an assumed IAM role. No
+long-term sap client secret or private key is stored: the exact IAM role ARN is
+the workload identity. An admin maps one or more exact role ARNs to an app by
+creating `aws_role` OAuth clients; several roles can belong to the same app and
+each role client has its own allowed scopes.
+
+Role ARNs must be exact IAM role ARNs such as
+`arn:aws:iam::111122223333:role/team/sap-service`. Wildcards, wildcard
+patterns, other services, invalid partitions, and broad account/user ARNs are
+rejected. Supported partitions are `aws`, `aws-cn`, `aws-us-gov`, `aws-iso`,
+`aws-iso-b`, `aws-iso-e`, and `aws-iso-f`. An active role ARN can be mapped to
+only one app; revoking the mapping frees it for a later mapping.
+
+```sh
+curl -sS -X POST "$SAP_URL/v1/admin/oauth-clients" \
+  -H "Authorization: Bearer $SAP_ADMIN_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "app_id": "'"$APP_ID"'",
+    "name": "aws-sap-worker",
+    "client_type": "aws_role",
+    "allowed_scopes": ["jobs:read", "live:use"],
+    "aws_role_arn": "arn:aws:iam::111122223333:role/team/sap-service"
+  }'
+```
+
+`DELETE /v1/admin/oauth-clients/{client_id}` revokes the role mapping and its
+tokens immediately. Role clients have no rotating credential; `rotate` returns
+`400`. Create, revoke, and all other client changes are written to `admin_audit`
+with the role ARN in the change details. Lists and reads never return AWS
+credentials (none are stored); the only AWS fields stored are the exact role ARN
+and a hashed replay marker.
+
+#### Trust and token-exchange flow
+
+1. The service assumes its configured IAM role and receives temporary STS
+   credentials (`AccessKeyId`, `SecretAccessKey`, `SessionToken`).
+2. The service signs a `POST /` STS `GetCallerIdentity` request with SigV4 for the
+   UTF-8 form body `Action=GetCallerIdentity&Version=2011-06-15`. It submits the
+   signed request to `POST /oauth/token` as
+   `grant_type=client_credentials`, `client_id=<role client id>`,
+   `client_assertion_type=urn:sap:oauth:client-assertion-type:aws-sigv4-sts`,
+   and `client_assertion=<JSON>`:
+
+   ```json
+   {
+     "authorization": "AWS4-HMAC-SHA256 Credential=ASIA.../20261231/us-east-1/sts/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, Signature=...",
+     "headers": {
+       "content-type": "application/x-www-form-urlencoded",
+       "x-amz-date": "20261231T120000Z",
+       "x-amz-security-token": "..."
+     }
+   }
+   ```
+
+   `headers` holds every signed header except `host` and `authorization`. The
+   signed headers must include `host`, `x-amz-date`, and `x-amz-security-token`,
+   and the credential scope must be `<date>/<region>/sts/aws4_request`.
+3. sap checks the assertion shape, signed-header consistency, credential scope,
+   and that `x-amz-date` is within ±5 minutes of the server clock. It never
+   accepts a client-supplied STS URL; it forwards the exact signed headers and
+   fixed body to its configured STS endpoint: by default
+   `https://sts.<region>.<partition-suffix>` derived from the role ARN partition
+   and credential-scope region, or `SAP_AWS_STS_ENDPOINT` when set. sap needs no
+   AWS credentials for this call.
+4. AWS STS validates the SigV4 signature, access key, and session-token expiry
+   and returns the caller's `GetCallerIdentity` XML. Expired or invalid temporary
+   credentials are rejected by STS and become `401 invalid_client`. sap parses
+   `Arn` and `Account` and requires the ARN to be an `assumed-role` session in
+   the same partition, account, and role name as the configured ARN. STS omits
+   the role path in `assumed-role` ARNs, so matching uses account, partition,
+   and role name (IAM role names are unique within an account); the role session
+   name may vary between services/sessions.
+5. sap records a hash of the signed request in `oauth_assertion_replays` until
+   the timestamp window ends and rejects reuse of the same signed request. Failed
+   STS verification releases the marker so transient STS failures can be
+   retried; a successful exchange consumes it.
+6. sap issues a normal short-lived `sapa_` access token for the mapped app with
+   the same scope bounds, tenant/app isolation, and admin-route denial as every
+   other OAuth client. Tokens are checked in Postgres on every request, so
+   revoking the role client or suspending the tenant stops existing tokens on
+   the next request (0-second bound).
+
+The default STS endpoints by partition suffix are `amazonaws.com` (`aws`,
+`aws-us-gov`), `amazonaws.com.cn` (`aws-cn`), `c2s.ic.gov` (`aws-iso`),
+`sc2s.sgov.gov` (`aws-iso-b`), `cloud.adc-e.uk` (`aws-iso-e`), and
+`csp.hci.ic.gov` (`aws-iso-f`). `SAP_AWS_STS_ENDPOINT` is an optional `https`
+origin without path, query, fragment, or credentials for private STS endpoints;
+clients must sign the matching host with the SDK's `stsHost` option.
+
+#### IAM setup and minimal permissions
+
+- **sap side:** no AWS account, IAM user, or access key is configured. sap only
+  needs outbound HTTPS egress to the STS endpoint in the role's partition.
+- **Workload side:** the runtime role (or AWS SDK credential chain) assumes the
+  mapped role. For cross-account role assumption, allow the workload principal in
+  the target role's trust policy, for example:
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "arn:aws:iam::111122223333:role/your-service-execution-role"
+        },
+        "Action": "sts:AssumeRole"
+      }
+    ]
+  }
+  ```
+
+  Adjust the principal for your runtime (EKS Pod Identity, ECS task role, EC2
+  instance profile, or an OIDC federation principal) and add conditions such as
+  an external ID if required by your deployment. This slice does not create
+  EKS/ECS/IaC resources.
+- **Role permissions:** grant only the sap API permissions the app needs.
+  `GetCallerIdentity` is the only STS call used for exchange; AWS does not
+  require an IAM permission for it, but an explicit identity policy can be:
+
+  ```json
+  {
+    "Version": "2012-10-17",
+    "Statement": [
+      { "Effect": "Allow", "Action": "sts:GetCallerIdentity", "Resource": "*" }
+    ]
+  }
+  ```
+
+  Never allow broad role patterns or `sts:AssumeRole` on `*`; each sap role
+  client is bound to one exact ARN and must not be shared across apps.
+
+```ts
+import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
+import { createOAuthAwsRoleCredential, createSapClient } from "@sam-audio/server-sdk";
+
+const sts = new STSClient({ region: "us-east-1" });
+const credential = createOAuthAwsRoleCredential({
+  baseUrl: "https://sap.example.com",
+  clientId: process.env.SAP_AWS_CLIENT_ID!,
+  region: "us-east-1",
+  scopes: ["jobs:read", "live:use"],
+  credentials: async () => {
+    const result = await sts.send(new AssumeRoleCommand({
+      RoleArn: "arn:aws:iam::111122223333:role/team/sap-service",
+      RoleSessionName: "sap-worker",
+      DurationSeconds: 900,
+    }));
+    return {
+      accessKeyId: result.Credentials!.AccessKeyId!,
+      secretAccessKey: result.Credentials!.SecretAccessKey!,
+      sessionToken: result.Credentials!.SessionToken!,
+    };
+  },
+});
+const client = createSapClient({ baseUrl: "https://sap.example.com", credential });
+```
+
+If the service already runs inside the mapped role, return
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN` (or fresh
+credentials from your AWS SDK provider) from `credentials`. The SDK caches the
+sap token and renews it before expiry, signing a fresh assertion each time. It
+never puts the AWS secret or session token in an unsigned field.
+
+**Human admin login is separate.** AWS IAM Identity Center (or another
+configured OIDC/SAML provider) is used only for people signing in to the admin
+panel slice. sap never accepts AWS IAM user passwords or permanent access keys
+as human login, and Identity Center is not used for service workload tokens.
+
+Dynamic client registration (RFC 7591/7592) is also a separate follow-up; today
+clients are created through the admin API.
 
 ## Rotation, rate limits, and key URL safety
 

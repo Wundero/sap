@@ -159,6 +159,7 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
             "workload_issuer",
             "workload_audience",
             "workload_subject_patterns",
+            "aws_role_arn",
             "keys",
             "created_at",
             "revoked_at",

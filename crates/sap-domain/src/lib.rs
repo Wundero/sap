@@ -34,8 +34,9 @@ pub use keyterms::{
 };
 pub use network::{NetworkClass, NetworkClassifier, NetworkDirection, ObjectRequestKind};
 pub use oauth::{
-    OAUTH_ACCESS_TOKEN_TTL_SECONDS, OAuthClientKind, SUPPORTED_OAUTH_ALGORITHMS, subject_matches,
-    validate_oauth_algorithm, validate_subject_pattern,
+    AWS_PARTITIONS, AwsRoleArn, OAUTH_ACCESS_TOKEN_TTL_SECONDS, OAuthClientKind,
+    SUPPORTED_OAUTH_ALGORITHMS, subject_matches, validate_aws_role_arn, validate_oauth_algorithm,
+    validate_subject_pattern,
 };
 pub use recording::{
     MAX_TRACK_RELATIONSHIPS, RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus,

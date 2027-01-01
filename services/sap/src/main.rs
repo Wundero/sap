@@ -571,6 +571,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sap_server::oauth::OAuthConfig {
             issuer: config.oauth_issuer.clone(),
             jwks_cache_ttl: std::time::Duration::from_secs(60),
+            aws_sts_endpoint: config.oauth_aws_sts_endpoint.clone(),
         },
     );
     let auth = match config.oidc.clone() {

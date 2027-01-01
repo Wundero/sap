@@ -20,6 +20,8 @@ pub struct Config {
     pub auth_mode: crate::auth::AuthMode,
     pub oidc: Option<crate::auth::OidcConfig>,
     pub oauth_issuer: String,
+    /// Optional override for the STS endpoint used to verify AWS role callers.
+    pub oauth_aws_sts_endpoint: Option<String>,
     pub audio_stores: AudioStoreRegistry,
     pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
@@ -600,6 +602,27 @@ impl Config {
             .ok()
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "https://sap.local".into());
+        let oauth_aws_sts_endpoint = std::env::var("SAP_AWS_STS_ENDPOINT")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(endpoint) = oauth_aws_sts_endpoint.as_deref() {
+            let url = reqwest::Url::parse(endpoint)
+                .map_err(|error| format!("invalid SAP_AWS_STS_ENDPOINT: {error}"))?;
+            if url.scheme() != "https"
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || !matches!(url.path(), "" | "/")
+                || url.host().is_none()
+            {
+                return Err(
+                    "SAP_AWS_STS_ENDPOINT must be an https origin without credentials, query, fragment, or path"
+                        .into(),
+                );
+            }
+        }
         let roles = std::env::var("SAP_ROLES")
             .ok()
             .map(|roles| roles.split(',').map(str::trim).map(str::to_owned).collect())
@@ -823,6 +846,7 @@ impl Config {
             auth_mode,
             oidc,
             oauth_issuer,
+            oauth_aws_sts_endpoint,
             audio_stores: build_stores(file.audio, &network)?,
             speaker_sources,
             api,

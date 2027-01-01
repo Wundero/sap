@@ -36,6 +36,7 @@ sap-telemetry = { path = "../../crates/sap-telemetry" }
 sap-wake = { path = "../../crates/sap-wake" }
 sqlx.workspace = true
 sap-worker = { path = "../../crates/sap-worker" }
+quick-xml = "0.42"
 reqwest.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true

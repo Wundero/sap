@@ -1,6 +1,6 @@
 //! OAuth 2.0 client-credentials authorization server.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,8 +16,8 @@ use futures_util::StreamExt;
 use jsonwebtoken::jwk::{Jwk, JwkSet};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use sap_domain::{
-    OAUTH_ACCESS_TOKEN_TTL_SECONDS, OAuthClientId, OAuthClientKind, TenantState, subject_matches,
-    validate_oauth_algorithm, validate_subject_pattern,
+    AwsRoleArn, OAUTH_ACCESS_TOKEN_TTL_SECONDS, OAuthClientId, OAuthClientKind, TenantState,
+    subject_matches, validate_oauth_algorithm, validate_subject_pattern,
 };
 use sap_store::{OAuthClientAuthRecord, Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,14 @@ const MAX_JWKS_CACHE_TTL: Duration = Duration::from_secs(300);
 /// RFC 7523 client assertion type.
 pub const CLIENT_ASSERTION_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+/// Client assertion type carrying a SigV4-signed AWS STS `GetCallerIdentity` request.
+pub const CLIENT_ASSERTION_TYPE_AWS_STS: &str = "urn:sap:oauth:client-assertion-type:aws-sigv4-sts";
+/// Fixed STS `GetCallerIdentity` request body signed by AWS role clients.
+pub const AWS_STS_GET_CALLER_IDENTITY_BODY: &str = "Action=GetCallerIdentity&Version=2011-06-15";
+/// Maximum accepted skew between `X-Amz-Date` and the server clock.
+const AWS_STS_TIMESTAMP_SKEW_SECONDS: i64 = 300;
+/// Maximum STS response body accepted during verification.
+const MAX_STS_RESPONSE_BYTES: u64 = 64 * 1024;
 
 /// Authorization server issuer and key caching settings.
 #[derive(Debug, Clone)]
@@ -46,6 +54,8 @@ pub struct OAuthConfig {
     pub issuer: String,
     /// Maximum age of a cached JWKS document.
     pub jwks_cache_ttl: Duration,
+    /// Optional STS endpoint override for private deployments and tests.
+    pub aws_sts_endpoint: Option<String>,
 }
 
 impl Default for OAuthConfig {
@@ -53,6 +63,7 @@ impl Default for OAuthConfig {
         Self {
             issuer: "https://sap.local".into(),
             jwks_cache_ttl: Duration::from_secs(60),
+            aws_sts_endpoint: None,
         }
     }
 }
@@ -72,10 +83,11 @@ pub struct OAuthTokenRequest {
     /// Client secret for `client_secret_post`.
     #[serde(default)]
     pub client_secret: Option<String>,
-    /// `urn:ietf:params:oauth:client-assertion-type:jwt-bearer`.
+    /// `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or
+    /// `urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.
     #[serde(default)]
     pub client_assertion_type: Option<String>,
-    /// Signed client assertion or trusted workload OIDC token.
+    /// Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON.
     #[serde(default)]
     pub client_assertion: Option<String>,
 }
@@ -420,6 +432,7 @@ pub struct OAuthService {
     jwks_cache: Arc<tokio::sync::RwLock<HashMap<String, CachedJwks>>>,
     jwks_refresh: Arc<tokio::sync::Mutex<HashMap<String, Instant>>>,
     jwks_lock: Arc<tokio::sync::Mutex<()>>,
+    sts_client: reqwest::Client,
 }
 
 impl OAuthService {
@@ -436,6 +449,12 @@ impl OAuthService {
             jwks_cache: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             jwks_refresh: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             jwks_lock: Arc::new(tokio::sync::Mutex::new(())),
+            sts_client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .connect_timeout(Duration::from_secs(3))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
         }
     }
 
@@ -527,6 +546,35 @@ impl OAuthService {
             ));
         }
         match record.client.client_type {
+            OAuthClientKind::AwsRole => {
+                if basic_auth || form_secret.is_some() || form.contains_key("client_secret") {
+                    return Err(TokenFailure::invalid_request(
+                        "aws_role clients must not send a client secret",
+                    ));
+                }
+                let assertion_type = form
+                    .get("client_assertion_type")
+                    .map(String::as_str)
+                    .ok_or_else(|| {
+                        TokenFailure::invalid_client("client_assertion_type is required", false)
+                    })?;
+                if assertion_type != CLIENT_ASSERTION_TYPE_AWS_STS {
+                    return Err(TokenFailure::invalid_client(
+                        "unsupported client_assertion_type",
+                        false,
+                    ));
+                }
+                let assertion = form
+                    .get("client_assertion")
+                    .map(String::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        TokenFailure::invalid_client("client_assertion is required", false)
+                    })?;
+                self.verify_aws_role_assertion(&record, assertion)
+                    .await
+                    .map_err(|message| TokenFailure::invalid_client(message, false))?;
+            }
             OAuthClientKind::Secret => {
                 if form.contains_key("client_assertion")
                     || form.contains_key("client_assertion_type")
@@ -708,6 +756,9 @@ impl OAuthService {
                 ],
                 Duration::from_secs(24 * 60 * 60),
             ),
+            OAuthClientKind::AwsRole => {
+                return Err("aws_role clients use the AWS STS assertion type".into());
+            }
             OAuthClientKind::Secret => return Err("secret client cannot use assertions".into()),
         };
         let key = self.signing_key(record, kid, alg_name).await?;
@@ -771,6 +822,139 @@ impl OAuthService {
             return Err("client assertion was already used".into());
         }
         Ok(())
+    }
+
+    async fn verify_aws_role_assertion(
+        &self,
+        record: &OAuthClientAuthRecord,
+        assertion: &str,
+    ) -> Result<(), String> {
+        let role_arn = record
+            .client
+            .aws_role_arn
+            .as_deref()
+            .ok_or_else(|| "aws_role client has no configured role ARN".to_owned())?;
+        let role = AwsRoleArn::parse(role_arn)?;
+        let assertion: AwsStsAssertion = serde_json::from_str(assertion)
+            .map_err(|_| "invalid AWS STS client assertion".to_owned())?;
+        let parsed = parse_aws_sts_assertion(&assertion)?;
+        let now = unix_now();
+        if now.saturating_sub(parsed.timestamp) > AWS_STS_TIMESTAMP_SKEW_SECONDS
+            || parsed.timestamp.saturating_sub(now) > AWS_STS_TIMESTAMP_SKEW_SECONDS
+        {
+            return Err("AWS request timestamp is outside the allowed window".into());
+        }
+        let (endpoint, _) = self.aws_sts_endpoint(&role, &parsed.credential.region)?;
+        let security_token = assertion
+            .headers
+            .get("x-amz-security-token")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let replay_digest =
+            hash_credential(&format!("{}\n{security_token}", assertion.authorization));
+        let jti = format!(
+            "aws-sts:{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(replay_digest)
+        );
+        let replay_expiry = parsed
+            .timestamp
+            .saturating_add(AWS_STS_TIMESTAMP_SKEW_SECONDS)
+            .saturating_add(60);
+        let fresh = self
+            .store
+            .record_oauth_replay(record.client.id, &jti, replay_expiry)
+            .await
+            .map_err(|_| "AWS STS replay check failed".to_owned())?;
+        if !fresh {
+            return Err("AWS STS assertion was already used".into());
+        }
+        let verified = async {
+            let mut request = self
+                .sts_client
+                .post(endpoint)
+                .header("authorization", &assertion.authorization);
+            for (name, value) in &assertion.headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            let response = request
+                .body(AWS_STS_GET_CALLER_IDENTITY_BODY)
+                .send()
+                .await
+                .map_err(|_| "AWS STS verification request failed".to_owned())?;
+            if !response.status().is_success() {
+                return Err("AWS STS did not validate the role credentials".to_owned());
+            }
+            if response
+                .content_length()
+                .is_some_and(|length| length > MAX_STS_RESPONSE_BYTES)
+            {
+                return Err("AWS STS response is too large".to_owned());
+            }
+            let body = response
+                .bytes()
+                .await
+                .map_err(|_| "AWS STS response could not be read".to_owned())?;
+            if body.len() as u64 > MAX_STS_RESPONSE_BYTES {
+                return Err("AWS STS response is too large".to_owned());
+            }
+            let identity = parse_sts_identity(&body)?;
+            if identity.account != role.account {
+                return Err("AWS STS caller account does not match the role".to_owned());
+            }
+            role.matches_assumed_role(&identity.arn)?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = verified {
+            let _ = self.store.remove_oauth_replay(record.client.id, &jti).await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn aws_sts_endpoint(
+        &self,
+        role: &AwsRoleArn,
+        region: &str,
+    ) -> Result<(String, String), String> {
+        if let Some(endpoint) = self.config.aws_sts_endpoint.as_deref() {
+            let url = reqwest::Url::parse(endpoint)
+                .map_err(|_| "configured AWS STS endpoint is invalid".to_owned())?;
+            if !matches!(url.scheme(), "https" | "http") {
+                return Err("configured AWS STS endpoint must use HTTP".into());
+            }
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err("configured AWS STS endpoint must not contain credentials".into());
+            }
+            if url.query().is_some() || url.fragment().is_some() {
+                return Err(
+                    "configured AWS STS endpoint must not contain query or fragment".into(),
+                );
+            }
+            if !matches!(url.path(), "" | "/") {
+                return Err("configured AWS STS endpoint must be an origin".into());
+            }
+            let host = url
+                .host_str()
+                .ok_or_else(|| "configured AWS STS endpoint has no host".to_owned())?;
+            let host_header = match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_owned(),
+            };
+            let target = format!("{}://{host_header}/", url.scheme());
+            return Ok((target, host_header));
+        }
+        let suffix = match role.partition.as_str() {
+            "aws" | "aws-us-gov" => "amazonaws.com",
+            "aws-cn" => "amazonaws.com.cn",
+            "aws-iso" => "c2s.ic.gov",
+            "aws-iso-b" => "sc2s.sgov.gov",
+            "aws-iso-e" => "cloud.adc-e.uk",
+            "aws-iso-f" => "csp.hci.ic.gov",
+            _ => return Err("unsupported AWS partition for STS".into()),
+        };
+        let host = format!("sts.{region}.{suffix}");
+        Ok((format!("https://{host}/"), host))
     }
 
     async fn signing_key(
@@ -927,6 +1111,202 @@ struct AssertionClaims {
     nbf: Option<i64>,
     iat: Option<i64>,
     jti: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AwsStsAssertion {
+    authorization: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+}
+
+struct AwsCredentialScope {
+    region: String,
+}
+
+struct ParsedAwsStsAssertion {
+    credential: AwsCredentialScope,
+    timestamp: i64,
+}
+
+const AWS_STS_ALLOWED_SIGNED_HEADERS: &[&str] = &[
+    "content-type",
+    "x-amz-content-sha256",
+    "x-amz-date",
+    "x-amz-security-token",
+    "x-amz-user-agent",
+];
+
+fn parse_aws_sts_assertion(assertion: &AwsStsAssertion) -> Result<ParsedAwsStsAssertion, String> {
+    if assertion.authorization.len() > 4096 || assertion.authorization.chars().any(char::is_control)
+    {
+        return Err("invalid AWS authorization header".into());
+    }
+    let rest = assertion
+        .authorization
+        .strip_prefix("AWS4-HMAC-SHA256 ")
+        .ok_or_else(|| "AWS authorization must use AWS4-HMAC-SHA256".to_owned())?;
+    let mut credential = None;
+    let mut signed_headers = None;
+    let mut signature = None;
+    for part in rest.split(',') {
+        let part = part.trim();
+        if let Some(value) = part.strip_prefix("Credential=") {
+            if credential.replace(value.to_owned()).is_some() {
+                return Err("duplicate AWS credential scope".into());
+            }
+        } else if let Some(value) = part.strip_prefix("SignedHeaders=") {
+            if signed_headers.replace(value.to_owned()).is_some() {
+                return Err("duplicate AWS signed headers".into());
+            }
+        } else if let Some(value) = part.strip_prefix("Signature=") {
+            if signature.replace(value.to_owned()).is_some() {
+                return Err("duplicate AWS signature".into());
+            }
+        } else {
+            return Err("unknown AWS authorization component".into());
+        }
+    }
+    let credential = credential.ok_or_else(|| "AWS credential scope is missing".to_owned())?;
+    let signed_headers =
+        signed_headers.ok_or_else(|| "AWS signed headers are missing".to_owned())?;
+    let signature = signature.ok_or_else(|| "AWS signature is missing".to_owned())?;
+    if signature.len() != 64 || !signature.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("AWS signature is invalid".into());
+    }
+    let scope_parts: Vec<&str> = credential.split('/').collect();
+    if scope_parts.len() != 5 {
+        return Err("AWS credential scope is malformed".into());
+    }
+    let access_key = scope_parts[0];
+    if !(16..=128).contains(&access_key.len())
+        || !access_key.chars().all(|ch| ch.is_ascii_alphanumeric())
+    {
+        return Err("AWS access key id is invalid".into());
+    }
+    let date = scope_parts[1];
+    if date.len() != 8 || !date.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err("AWS credential date is invalid".into());
+    }
+    let region = scope_parts[2];
+    if !(2..=32).contains(&region.len())
+        || !region
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+        || region.starts_with('-')
+        || region.ends_with('-')
+    {
+        return Err("AWS credential region is invalid".into());
+    }
+    if scope_parts[3] != "sts" || scope_parts[4] != "aws4_request" {
+        return Err("AWS credential scope must target sts/aws4_request".into());
+    }
+    let signed: Vec<&str> = signed_headers.split(';').collect();
+    if signed.is_empty() {
+        return Err("AWS signed headers are empty".into());
+    }
+    let mut seen = BTreeSet::new();
+    for header in &signed {
+        if header.is_empty()
+            || header.len() > 64
+            || !header
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+            || !seen.insert(*header)
+        {
+            return Err("AWS signed headers are invalid".into());
+        }
+    }
+    for required in ["host", "x-amz-date", "x-amz-security-token"] {
+        if !seen.contains(required) {
+            return Err("AWS request must sign host, x-amz-date, and x-amz-security-token".into());
+        }
+    }
+    let mut expected_headers = BTreeSet::new();
+    for (name, value) in &assertion.headers {
+        if name == "host" || name == "authorization" {
+            return Err("AWS assertion must not supply host or authorization headers".into());
+        }
+        if !AWS_STS_ALLOWED_SIGNED_HEADERS.contains(&name.as_str()) {
+            return Err("AWS assertion contains an unsupported header".into());
+        }
+        if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_control) {
+            return Err("AWS assertion header value is invalid".into());
+        }
+        expected_headers.insert(name.as_str());
+    }
+    let signed_without_host: BTreeSet<&str> = seen
+        .iter()
+        .copied()
+        .filter(|header| *header != "host")
+        .collect();
+    if signed_without_host != expected_headers {
+        return Err("AWS assertion headers do not match the signed headers".into());
+    }
+    let amz_date = assertion
+        .headers
+        .get("x-amz-date")
+        .ok_or_else(|| "AWS x-amz-date header is missing".to_owned())?;
+    if amz_date.len() != 16 || &amz_date[..8] != date {
+        return Err("AWS x-amz-date does not match the credential date".into());
+    }
+    let parsed_date = chrono::NaiveDateTime::parse_from_str(amz_date, "%Y%m%dT%H%M%SZ")
+        .map_err(|_| "AWS x-amz-date is malformed".to_owned())?;
+    Ok(ParsedAwsStsAssertion {
+        credential: AwsCredentialScope {
+            region: region.to_owned(),
+        },
+        timestamp: parsed_date.and_utc().timestamp(),
+    })
+}
+
+struct StsCallerIdentity {
+    arn: String,
+    account: String,
+}
+
+fn parse_sts_identity(body: &[u8]) -> Result<StsCallerIdentity, String> {
+    let text =
+        std::str::from_utf8(body).map_err(|_| "AWS STS response is not valid XML".to_owned())?;
+    let mut reader = quick_xml::Reader::from_str(text);
+    reader.config_mut().trim_text(true);
+    let mut stack: Vec<String> = Vec::new();
+    let mut arn = String::new();
+    let mut account = String::new();
+    let mut saw_result = false;
+    loop {
+        match reader
+            .read_event()
+            .map_err(|_| "AWS STS response is not valid XML".to_owned())?
+        {
+            quick_xml::events::Event::Start(element) => {
+                let name = element.local_name().as_ref().to_owned();
+                if name == "GetCallerIdentityResult" {
+                    saw_result = true;
+                }
+                stack.push(name);
+            }
+            quick_xml::events::Event::Text(text) => {
+                if stack.len() >= 2 && stack[stack.len() - 2] == "GetCallerIdentityResult" {
+                    match stack.last().map(String::as_str) {
+                        Some("Arn") => arn.push_str(&text.xml10_content()),
+                        Some("Account") => account.push_str(&text.xml10_content()),
+                        _ => {}
+                    }
+                }
+            }
+            quick_xml::events::Event::End(_) => {
+                stack.pop();
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !saw_result || arn.is_empty() || account.is_empty() {
+        return Err("AWS STS response did not include caller identity".into());
+    }
+    Ok(StsCallerIdentity { arn, account })
 }
 
 fn parse_basic_auth(headers: &HeaderMap) -> Result<Option<(String, String)>, TokenFailure> {

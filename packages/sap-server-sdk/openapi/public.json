@@ -1829,14 +1829,14 @@
         "description": "Token endpoint request fields documented in OpenAPI; the handler parses\n`application/x-www-form-urlencoded` directly to support all client authentication methods.",
         "properties": {
           "client_assertion": {
-            "description": "Signed client assertion or trusted workload OIDC token.",
+            "description": "Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON.",
             "type": [
               "string",
               "null"
             ]
           },
           "client_assertion_type": {
-            "description": "`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`.",
+            "description": "`urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or\n`urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.",
             "type": [
               "string",
               "null"
@@ -4072,14 +4072,14 @@
                 "description": "Token endpoint request fields documented in OpenAPI; the handler parses\n`application/x-www-form-urlencoded` directly to support all client authentication methods.",
                 "properties": {
                   "client_assertion": {
-                    "description": "Signed client assertion or trusted workload OIDC token.",
+                    "description": "Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON.",
                     "type": [
                       "string",
                       "null"
                     ]
                   },
                   "client_assertion_type": {
-                    "description": "`urn:ietf:params:oauth:client-assertion-type:jwt-bearer`.",
+                    "description": "`urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or\n`urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.",
                     "type": [
                       "string",
                       "null"

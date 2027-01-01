@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { SapApiError } from "@sam-audio/server-sdk";
 import { getDb, type TenantDatabase } from "./db";
 import { readTenantEnv } from "./env";
@@ -189,6 +189,7 @@ export async function claimPendingTeam(
     .where(
       and(
         eq(pendingTeam.id, input.pendingTeamId),
+        isNull(pendingTeam.email),
         gt(pendingTeam.expiresAt, new Date()),
       ),
     )

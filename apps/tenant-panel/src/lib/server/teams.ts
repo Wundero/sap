@@ -417,8 +417,11 @@ export async function findPendingInvite(
 
 export async function acceptTeamInvite(
   db: TenantDatabase,
-  input: { token: string; userId: string; email: string },
+  input: { token: string; userId: string; email: string; emailVerified?: boolean },
 ): Promise<{ teamId: string; role: TeamRole }> {
+  if (input.emailVerified === false) {
+    throw new TeamAccessError("Email address is not verified");
+  }
   const invite = await findPendingInvite(db, input.token);
   if (!invite) throw new TeamAccessError("Invite is invalid or expired");
   if (normalizeEmail(invite.email) !== normalizeEmail(input.email)) {

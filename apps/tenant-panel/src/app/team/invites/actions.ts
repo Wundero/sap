@@ -16,6 +16,7 @@ export async function acceptInviteAction(formData: FormData): Promise<void> {
       token,
       userId: user.id,
       email: user.email,
+      emailVerified: user.emailVerified,
     });
     teamId = result.teamId;
   } catch (error) {

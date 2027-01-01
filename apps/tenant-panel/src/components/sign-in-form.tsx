@@ -31,6 +31,9 @@ export function SignInForm({
     setStatus("sending");
     setMessage(null);
     try {
+      if (inviteToken) {
+        document.cookie = `tenant_invite_token=${encodeURIComponent(inviteToken)}; path=/; max-age=3600; samesite=lax`;
+      }
       const response = await fetch("/api/auth/sign-in/magic-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

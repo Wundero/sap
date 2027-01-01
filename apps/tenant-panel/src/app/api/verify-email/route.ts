@@ -36,11 +36,20 @@ export async function POST(request: Request) {
 
   if (token.startsWith("ml_")) {
     const auth = await getAuth();
+    const inviteCookie = request.headers
+      .get("cookie")
+      ?.split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("tenant_invite_token="))
+      ?.slice("tenant_invite_token=".length);
+    const callbackPath = inviteCookie
+      ? `/team/invites?token=${encodeURIComponent(decodeURIComponent(inviteCookie))}`
+      : "/";
     const verifyUrl = new URL(
       `${env.baseUrl}/api/auth/magic-link/verify`,
     );
     verifyUrl.searchParams.set("token", token);
-    verifyUrl.searchParams.set("callbackURL", "/");
+    verifyUrl.searchParams.set("callbackURL", callbackPath);
     verifyUrl.searchParams.set("errorCallbackURL", "/sign-in");
     const headers = new Headers(request.headers);
     headers.delete("content-type");

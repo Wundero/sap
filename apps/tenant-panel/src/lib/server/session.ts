@@ -8,6 +8,7 @@ import { claimPendingTeamsForUser } from "./teams";
 export interface SessionUser {
   id: string;
   email: string;
+  emailVerified: boolean;
   name: string;
   session: { id: string; createdAt: Date; expiresAt: Date };
 }
@@ -21,10 +22,14 @@ export async function resolveSession(
     query: { disableCookieCache: true },
   });
   if (!result) return null;
-  await claimPendingTeamsForUser(getDb(), result.user.id, result.user.email);
+  const emailVerified = Boolean(result.user.emailVerified);
+  if (emailVerified) {
+    await claimPendingTeamsForUser(getDb(), result.user.id, result.user.email);
+  }
   return {
     id: result.user.id,
     email: result.user.email,
+    emailVerified,
     name: result.user.name,
     session: {
       id: result.session.id,

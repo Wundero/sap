@@ -71,6 +71,9 @@ fn route_score(request_id: &str, kind: WorkKind, node: &NodeId) -> [u8; 32] {
 /// Two suitable nodes are sampled deterministically from `request_id` so independent
 /// gateways spread load without coordinating. The winner is ordered first, followed by
 /// the other sampled node and then remaining suitable nodes for retry after refusals.
+/// Session ownership does not use this free-slot choice; [`crate::SessionRouter`] picks
+/// owners by rendezvous hash over placement replicas and uses this ordering only for
+/// retries after a refusal.
 ///
 /// # Errors
 ///

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::capacity::WorkKind;
 use crate::error::ClusterError;
@@ -54,12 +55,15 @@ impl SessionRouter {
 
     /// Routes a session to a healthy eligible node while keeping a healthy pin stable.
     ///
-    /// New sessions use two-choice free-slot routing for live work. A healthy existing
-    /// primary stays selected because live sessions stay pinned until their node drains
-    /// or fails. If the pinned node refuses new admission with [`ClusterError::NodeFull`],
-    /// another suitable node is tried. In-flight session state is not transferred over
-    /// the mesh: callers rebuild connection-local state from Postgres and acknowledged
-    /// input, while durable work remains queued in Postgres.
+    /// New sessions pick their owner by rendezvous hashing `session_id` over the
+    /// healthy placement replicas, so independent gateways agree even when advertised
+    /// free slots differ. Free-slot ordering from routing is used only for retry order
+    /// after a refused owner. A healthy existing primary stays selected because live
+    /// sessions stay pinned until their node drains or fails. If the pinned node refuses
+    /// new admission with [`ClusterError::NodeFull`], another suitable node is tried.
+    /// In-flight session state is not transferred over the mesh: callers rebuild
+    /// connection-local state from Postgres and acknowledged input, while durable work
+    /// remains queued in Postgres.
     ///
     /// # Errors
     ///
@@ -98,15 +102,16 @@ impl SessionRouter {
             WorkKind::Live,
             required_models,
         )?;
+        let ordered = session_order(session_id, &fresh.ordered);
         let previous = self.routes.get(session_id).cloned();
         let previous_primary = previous.as_ref().and_then(Placement::primary).cloned();
 
         if let Some(primary) = previous_primary.clone()
-            && fresh.ordered.contains(&primary)
+            && ordered.contains(&primary)
         {
             match try_accept(&primary) {
                 Ok(()) => {
-                    let placement = placement_starting(&primary, &fresh.ordered);
+                    let placement = placement_starting(&primary, &ordered);
                     self.routes.insert(session_id.to_owned(), placement.clone());
                     return Ok(SessionRoute {
                         session_id: session_id.to_owned(),
@@ -116,10 +121,10 @@ impl SessionRouter {
                     });
                 }
                 Err(ClusterError::NodeFull(_)) => {
-                    for candidate in fresh.ordered.iter().filter(|node| **node != primary) {
+                    for candidate in ordered.iter().filter(|node| **node != primary) {
                         match try_accept(candidate) {
                             Ok(()) => {
-                                let placement = placement_starting(candidate, &fresh.ordered);
+                                let placement = placement_starting(candidate, &ordered);
                                 self.routes.insert(session_id.to_owned(), placement.clone());
                                 return Ok(SessionRoute {
                                     session_id: session_id.to_owned(),
@@ -138,10 +143,10 @@ impl SessionRouter {
             }
         }
 
-        for candidate in &fresh.ordered {
+        for candidate in &ordered {
             match try_accept(candidate) {
                 Ok(()) => {
-                    let placement = placement_starting(candidate, &fresh.ordered);
+                    let placement = placement_starting(candidate, &ordered);
                     self.routes.insert(session_id.to_owned(), placement.clone());
                     let recovered = previous_primary
                         .as_ref()
@@ -166,6 +171,26 @@ fn placement_starting(primary: &NodeId, ordered: &[NodeId]) -> Placement {
     nodes.push(primary.clone());
     nodes.extend(ordered.iter().filter(|node| *node != primary).cloned());
     Placement::new(nodes)
+}
+
+fn session_order(session_id: &str, retry_order: &[NodeId]) -> Vec<NodeId> {
+    let Some(owner) = retry_order.iter().min_by(|left, right| {
+        session_score(session_id, right)
+            .cmp(&session_score(session_id, left))
+            .then_with(|| left.cmp(right))
+    }) else {
+        return Vec::new();
+    };
+    placement_starting(owner, retry_order).nodes
+}
+
+fn session_score(session_id: &str, node: &NodeId) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sap-session-affinity-v1\0");
+    hasher.update(session_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(node.as_str().as_bytes());
+    hasher.finalize().into()
 }
 
 #[cfg(test)]
@@ -466,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn live_session_picks_more_free_slots_then_stays_pinned_until_drain() {
+    fn live_session_owner_ignores_free_slots_and_stays_pinned_until_drain() {
         let (mut state, second) = two_node_state();
         let model = ModelKey::new("asr", "1");
         let mut plan = PlacementPlan::default();
@@ -483,9 +508,15 @@ mod tests {
                 std::slice::from_ref(&model),
             )
             .unwrap();
-        assert_eq!(first.primary(), Some(&node_id(1)));
+        let owner = first.primary().unwrap().clone();
+        let other = if owner == node_id(1) {
+            node_id(2)
+        } else {
+            node_id(1)
+        };
 
-        // Load/free-slot changes on both nodes must not move a pinned session.
+        // Load/free-slot changes on both nodes must not move a pinned session or a
+        // fresh gateway's deterministic owner.
         set_live_slots(&mut state, &second, 3, 0, 100, &model);
         state.update_local(|local| {
             local.load = NodeLoad {
@@ -493,6 +524,17 @@ mod tests {
                 queued_requests: 1,
             };
         });
+        let mut other_gateway = SessionRouter::new();
+        let fresh = other_gateway
+            .route(
+                &state,
+                Some(&plan),
+                110,
+                "live-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(fresh.primary(), Some(&owner));
         let pinned = router
             .route(
                 &state,
@@ -502,11 +544,20 @@ mod tests {
                 std::slice::from_ref(&model),
             )
             .unwrap();
-        assert_eq!(pinned.primary(), Some(&node_id(1)));
+        assert_eq!(pinned.primary(), Some(&owner));
         assert!(!pinned.recovered);
 
         // Once the pinned node drains, the session fails over.
-        state.update_local(|local| local.draining = true);
+        if owner == node_id(1) {
+            state.update_local(|local| local.draining = true);
+        } else {
+            let mut draining = ad(node_id(2));
+            draining.draining = true;
+            let envelope =
+                ClusterEnvelope::seal(&second, 1, 4, ClusterMessage::Advertisement(draining), None)
+                    .unwrap();
+            state.receive(envelope, 130).unwrap();
+        }
         let moved = router
             .route(
                 &state,
@@ -516,9 +567,45 @@ mod tests {
                 std::slice::from_ref(&model),
             )
             .unwrap();
-        assert_eq!(moved.primary(), Some(&node_id(2)));
+        assert_eq!(moved.primary(), Some(&other));
         assert!(moved.recovered);
-        assert_eq!(moved.previous.as_ref(), Some(&node_id(1)));
+        assert_eq!(moved.previous.as_ref(), Some(&owner));
+    }
+
+    #[test]
+    fn session_owner_is_deterministic_across_gateway_snapshots() {
+        let model = ModelKey::new("asr", "1");
+        let mut plan = PlacementPlan::default();
+        plan.placements
+            .insert(model.clone(), Placement::new(vec![node_id(1), node_id(2)]));
+
+        let (mut gateway_a, second_a) = two_node_state();
+        set_live_slots(&mut gateway_a, &second_a, 2, 5, 1, &model);
+        let (mut gateway_b, second_b) = two_node_state();
+        set_live_slots(&mut gateway_b, &second_b, 2, 1, 5, &model);
+
+        let mut router_a = SessionRouter::new();
+        let mut router_b = SessionRouter::new();
+        let route_a = router_a
+            .route(
+                &gateway_a,
+                Some(&plan),
+                100,
+                "same-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        let route_b = router_b
+            .route(
+                &gateway_b,
+                Some(&plan),
+                100,
+                "same-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(route_a.primary(), route_b.primary());
+        assert!(route_a.primary() == Some(&node_id(1)) || route_a.primary() == Some(&node_id(2)));
     }
 
     #[test]
@@ -529,6 +616,23 @@ mod tests {
         plan.placements
             .insert(model.clone(), Placement::new(vec![node_id(1), node_id(2)]));
         set_live_slots(&mut state, &second, 2, 5, 1, &model);
+        let owner = SessionRouter::new()
+            .route(
+                &state,
+                Some(&plan),
+                100,
+                "retry-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap()
+            .primary()
+            .unwrap()
+            .clone();
+        let fallback = if owner == node_id(1) {
+            node_id(2)
+        } else {
+            node_id(1)
+        };
         let mut router = SessionRouter::new();
         let mut attempts = Vec::new();
         let route = router
@@ -540,7 +644,7 @@ mod tests {
                 std::slice::from_ref(&model),
                 |candidate| {
                     attempts.push(candidate.clone());
-                    if *candidate == node_id(1) {
+                    if *candidate == owner {
                         Err(ClusterError::NodeFull(candidate.clone()))
                     } else {
                         Ok(())
@@ -548,8 +652,8 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(route.primary(), Some(&node_id(2)));
-        assert_eq!(attempts, vec![node_id(1), node_id(2)]);
+        assert_eq!(route.primary(), Some(&fallback));
+        assert_eq!(attempts, vec![owner, fallback.clone()]);
 
         // Subsequent routing stays pinned to the accepted node.
         let sticky = router
@@ -561,7 +665,7 @@ mod tests {
                 std::slice::from_ref(&model),
             )
             .unwrap();
-        assert_eq!(sticky.primary(), Some(&node_id(2)));
+        assert_eq!(sticky.primary(), Some(&fallback));
 
         let error = router
             .route_trying(

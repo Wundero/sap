@@ -239,7 +239,7 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn replicated_model_loads_on_both_nodes_and_routes_by_advertised_slots() {
+async fn replicated_model_loads_on_both_nodes_and_routes_sessions_deterministically() {
     let model = ModelKey::new("asr", "1");
     let desired = BTreeMap::from([(
         model.clone(),
@@ -320,14 +320,25 @@ async fn replicated_model_loads_on_both_nodes_and_routes_by_advertised_slots() {
         .await,
         "free slot advertisement did not reach peer"
     );
-    let route = node_one
+    let route_one = node_one
         .route_session(
             "replica-session",
             std::slice::from_ref(&model),
             sap_cluster::unix_ms(),
         )
         .unwrap();
-    assert_eq!(route.primary(), Some(&node_two.node_id()));
+    let route_two = node_two
+        .route_session(
+            "replica-session",
+            std::slice::from_ref(&model),
+            sap_cluster::unix_ms(),
+        )
+        .unwrap();
+    assert_eq!(route_one.primary(), route_two.primary());
+    assert!(
+        route_one.primary() == Some(&node_one.node_id())
+            || route_one.primary() == Some(&node_two.node_id())
+    );
 
     node_one.shutdown().await.unwrap();
     node_two.shutdown().await.unwrap();

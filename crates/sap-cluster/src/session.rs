@@ -162,8 +162,10 @@ fn rendezvous_score(session_id: &str, node: &NodeId) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::placement::compute_placement;
     use crate::state::{
-        AdmissionPolicy, ClusterEnvelope, ClusterMessage, Hardware, NodeAdvertisement, NodeLoad,
+        AdmissionPolicy, ClusterEnvelope, ClusterMessage, Hardware, ModelRequirements,
+        NodeAdvertisement, NodeLoad,
     };
     use iroh::SecretKey;
 
@@ -306,6 +308,37 @@ mod tests {
             .route(&state, Some(&plan), 200, "session-model", &[missing])
             .unwrap_err();
         assert!(matches!(error, ClusterError::NoHealthyNode(_)));
+    }
+
+    #[test]
+    fn two_model_session_routes_to_colocated_primary() {
+        let (state, _) = two_node_state();
+        let asr = ModelKey::new("asr", "1");
+        let tts = ModelKey::new("tts", "1");
+        let requests = BTreeMap::from([
+            (
+                asr.clone(),
+                ModelRequirements {
+                    memory_mb: 256,
+                    gpu_memory_mb: 0,
+                },
+            ),
+            (
+                tts.clone(),
+                ModelRequirements {
+                    memory_mb: 256,
+                    gpu_memory_mb: 0,
+                },
+            ),
+        ]);
+        let plan = compute_placement(&state, 100, &requests);
+        let owner = plan.primary(&asr).unwrap().clone();
+        assert_eq!(plan.primary(&tts), Some(&owner));
+        let mut router = SessionRouter::new();
+        let route = router
+            .route(&state, Some(&plan), 100, "two-model-session", &[asr, tts])
+            .unwrap();
+        assert_eq!(route.primary(), Some(&owner));
     }
 
     #[test]

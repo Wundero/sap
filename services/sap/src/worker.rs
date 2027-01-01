@@ -39,6 +39,13 @@ struct TranscriptionHandler {
 
 #[async_trait]
 impl WorkHandler for TranscriptionHandler {
+    async fn ready(&self) -> bool {
+        match &self.pipeline {
+            Some(runtime) => runtime.is_ready().await,
+            None => true,
+        }
+    }
+
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
         let owner = claim.resource_owner;
         let snapshot = self
@@ -1060,6 +1067,147 @@ mod tests {
         );
         clear_local_quota(&store).await;
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn non_owner_worker_does_not_claim_transcribe_job_until_pipeline_loaded() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-worker-ready-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let job = queue_local_audio_job(&store, &local, "non-owner").await;
+
+        let manifest_dir = root.join("manifests");
+        std::fs::create_dir_all(&manifest_dir).unwrap();
+        let manifest_path = manifest_dir.join("asr.toml");
+        std::fs::write(
+            &manifest_path,
+            r#"
+schema = 1
+id = "asr"
+version = "1.0.0"
+backend = "sidecar"
+protocol = "onnx_asr"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "MIT"
+commercial_use = "allowed"
+
+[weights]
+uri = "s3://models/asr/v1.bin"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"#,
+        )
+        .unwrap();
+        let spec: sap_processing::PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://127.0.0.1:9\" }]").unwrap();
+        let registry = sap_processing::ModelRegistry::load_paths(
+            std::slice::from_ref(&manifest_path),
+            sap_processing::CompliancePolicy::default(),
+        )
+        .unwrap();
+        let pipeline = sap_processing::ValidatedPipeline::from_spec(
+            &spec,
+            &registry,
+            &sap_processing::BackendRegistry::with_sidecar(),
+        )
+        .unwrap();
+        let runtime = Arc::new(
+            crate::model_pipeline::ModelPipelineRuntime::load_managed(
+                crate::config::ModelPipelineConfig {
+                    manifests: vec![manifest_path],
+                    cache_dir: root.join("cache"),
+                    compliance: sap_processing::CompliancePolicy::default(),
+                    spec,
+                    pipeline,
+                    s3: sap_processing::S3WeightConfig {
+                        endpoint: "http://localhost:9000".into(),
+                        bucket: "models".into(),
+                        region: "us-east-1".into(),
+                        access_key_id: "key".into(),
+                        secret_access_key: "secret".into(),
+                        session_token: None,
+                    },
+                    window_ms: 30_000,
+                },
+                None,
+                sap_processing::DeploymentCompliance::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let options = WorkerOptions {
+            worker_id: "non-owner".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        let non_owner = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: Arc::new(StaticTranscriber),
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: Some(runtime),
+            audit_sinks: Vec::new(),
+        };
+        assert!(!non_owner.ready().await);
+        assert!(
+            !run_once(&store, &non_owner, &options).await.unwrap(),
+            "a node without the loaded pipeline must not claim transcribe work"
+        );
+        let status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE job_id = $1")
+            .bind(job.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let attempts: i32 = sqlx::query_scalar("SELECT attempts FROM work_items WHERE job_id = $1")
+            .bind(job.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(status, "pending");
+        assert_eq!(attempts, 0, "a skipped claim must not consume an attempt");
+
+        let owner = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(StaticTranscriber),
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        assert!(owner.ready().await);
+        assert!(run_once(&store, &owner, &options).await.unwrap());
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

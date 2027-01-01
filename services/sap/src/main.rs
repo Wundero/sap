@@ -910,14 +910,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let grace = config.shutdown_timeout;
     let deadline = shutdown.begin(grace);
     tracing::info!(?grace, "shutdown signal received; draining");
-    if let Some(handle) = cluster_handle.clone() {
-        drain_tasks.spawn(async move {
-            if let Err(error) = handle.shutdown().await {
-                tracing::warn!(%error, "cluster shutdown failed");
-            }
-        });
-    }
     let hard_deadline = deadline + std::time::Duration::from_secs(5);
+    drain_and_leave(cluster_handle.as_ref(), &mut drain_tasks, hard_deadline).await;
+    Ok(())
+}
+
+/// Advertises draining, waits for local work to finish or time out, then leaves the mesh.
+async fn drain_and_leave(
+    cluster: Option<&sap_cluster::ClusterHandle>,
+    drain_tasks: &mut tokio::task::JoinSet<()>,
+    hard_deadline: tokio::time::Instant,
+) {
+    if let Some(handle) = cluster
+        && let Err(error) = handle
+            .update_local(sap_cluster::LocalUpdate {
+                draining: Some(true),
+                ..sap_cluster::LocalUpdate::default()
+            })
+            .await
+    {
+        tracing::warn!(%error, "cluster drain advertisement failed");
+    }
     while !drain_tasks.is_empty() {
         tokio::select! {
             result = drain_tasks.join_next() => {
@@ -937,7 +950,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    Ok(())
+    if let Some(handle) = cluster {
+        leave_mesh(handle.shutdown(), hard_deadline).await;
+    }
+}
+
+async fn leave_mesh<F>(shutdown: F, hard_deadline: tokio::time::Instant)
+where
+    F: std::future::Future<Output = Result<(), sap_cluster::ClusterError>>,
+{
+    match tokio::time::timeout_at(hard_deadline, shutdown).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "cluster shutdown failed"),
+        Err(_) => tracing::warn!("cluster shutdown timed out; leaving mesh forcibly"),
+    }
 }
 
 #[cfg(test)]
@@ -995,5 +1021,123 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    fn cluster_options(
+        seeds: Vec<String>,
+        admission: sap_cluster::AdmissionPolicy,
+    ) -> sap_cluster::ClusterOptions {
+        let discovery: Arc<dyn sap_cluster::PeerDiscovery> =
+            Arc::new(sap_cluster::StaticDiscovery::default());
+        let mut options =
+            sap_cluster::ClusterOptions::new("sap-shutdown-order-test", admission, discovery);
+        options.seeds = seeds;
+        options.heartbeat_interval = std::time::Duration::from_millis(50);
+        options.discovery_interval = std::time::Duration::from_millis(100);
+        options.peer_timeout = std::time::Duration::from_millis(600);
+        options.relay_mode = sap_cluster::ClusterRelayMode::Disabled;
+        options.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+        options
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_keeps_cluster_presence_until_drain_tasks_finish() {
+        let admission =
+            sap_cluster::AdmissionPolicy::new(Vec::new(), Some("secret".into())).unwrap();
+        let node_one = sap_cluster::start_cluster(cluster_options(Vec::new(), admission.clone()))
+            .await
+            .unwrap();
+        let seed = node_one.direct_seed().expect("bound local address");
+        let node_two = sap_cluster::start_cluster(cluster_options(vec![seed], admission))
+            .await
+            .unwrap();
+        let one_id = node_one.node_id();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while node_one.state().healthy_nodes(sap_cluster::unix_ms()).len() != 2
+            || node_two.state().healthy_nodes(sap_cluster::unix_ms()).len() != 2
+        {
+            assert!(tokio::time::Instant::now() < deadline, "nodes did not join");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut tasks = tokio::task::JoinSet::new();
+        let task_release = release.clone();
+        tasks.spawn(async move {
+            task_release.notified().await;
+        });
+        let drainer = node_one.clone();
+        let shutdown = tokio::spawn(async move {
+            drain_and_leave(
+                Some(&drainer),
+                &mut tasks,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            )
+            .await;
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let now = sap_cluster::unix_ms();
+            if node_two
+                .state()
+                .advertisement(&one_id, now)
+                .is_some_and(|advertisement| advertisement.draining)
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "draining advertisement was not observed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            node_two
+                .state()
+                .advertisement(&one_id, sap_cluster::unix_ms())
+                .is_some(),
+            "node left the mesh while drain tasks were still running"
+        );
+        release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), shutdown)
+            .await
+            .expect("shutdown did not finish")
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while node_two
+            .state()
+            .advertisement(&one_id, sap_cluster::unix_ms())
+            .is_some()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "node did not leave after drain tasks finished"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        node_two.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_cluster_shutdown_respects_deadline() {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            leave_mesh(
+                std::future::pending::<Result<(), sap_cluster::ClusterError>>(),
+                deadline,
+            ),
+        )
+        .await
+        .expect("stalled cluster shutdown did not hit the deadline");
+        let past = tokio::time::Instant::now() - std::time::Duration::from_millis(1);
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            leave_mesh(
+                std::future::pending::<Result<(), sap_cluster::ClusterError>>(),
+                past,
+            ),
+        )
+        .await
+        .expect("expired cluster shutdown deadline was not applied");
     }
 }

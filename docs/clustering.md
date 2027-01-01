@@ -63,26 +63,34 @@ Each node advertises:
   GPU-targeted `SAP_CANDLE_DEVICE` also makes native models advertise a GPU requirement.
 
 Every node computes the same placement locally from the advertised view: no central
-scheduler and no placement service. The algorithm filters healthy, non-draining nodes by
-each model's hardware requirements and remaining aggregate host/GPU memory capacity, then
-assigns each model to the eligible node with the fewest already-assigned models, then
-lowest advertised load, then lowest node id. Fallback nodes are ordered deterministically
-by rendezvous hash. Because every node recomputes from gossiped state without depending on
-its previous local loaded set, concurrent decisions converge rather than racing.
+scheduler and no placement service. Until remote model execution exists, a session or
+recording needs every model of its pipeline on one node, so all models of the healthy
+pipeline are placed together as one unit using the healthy nodes' advertised pipeline
+set; requests from draining peers remain unplaced. Only healthy, non-draining nodes whose
+aggregate host and GPU capacity can hold the whole pipeline are eligible, nodes
+advertising no pipeline are ignored for pipeline identity and hosting, and nodes
+advertising different pipeline model sets during a mixed-version upgrade are refused
+placement rather than being asked to load foreign models forever. A node already holding
+models from the pipeline is preferred, then the lowest node id; advertised load does not
+affect placement. Fallback nodes are ordered deterministically by rendezvous hash. Models
+with no capable node remain unplaced rather than being assigned to an incapable node.
 
-When a node joins, leaves, expires, drains, or changes load, nodes recompute the plan.
-`ModelHost` receives load/unload actions for models assigned to/unassigned from the local
-node. Reconciliation runs in a separate single-flight task with per-operation timeouts and
-cancellation, so slow weight downloads or model loads never block gossip heartbeats or
-shutdown. Models with no capable node remain unplaced rather than being assigned to an
-incapable node.
+When a node joins, leaves, expires, or drains, nodes recompute the plan. Load changes do
+not move or unload models. `ModelHost` receives load/unload actions for models assigned
+to/unassigned from the local node. Reconciliation runs in a separate single-flight task
+with per-operation timeouts and cancellation, so slow weight downloads or model loads never
+block gossip heartbeats or shutdown.
 
 The server wires `RuntimeModelHost` to its model pipeline runtime: loaded models are fetched
 and built on demand, unloading drops the pipeline snapshot until its models are assigned
-again, and session attachment routes through `ClusterHandle::route_session` so a node only
-serves a session whose required models it is primary for. Cross-node remote model execution
-is still not proxied; sessions route to a node that hosts all required models and can fail
-over to another healthy eligible host when the first drains or disappears.
+again, and live entry points (session streams, all live recording streams, and
+conversation streams) route through `ClusterHandle::route_session` so a node only serves
+work whose required models it is primary for. Workers gate job claiming on the managed
+pipeline being fully loaded so a node without the pipeline does not claim and fail
+recording jobs. Cross-node remote model execution and gateway forwarding are still not
+implemented: a client that connects to a non-owning node is refused until those later
+steps exist, and sessions fail over only when the owner drains or disappears and the client
+reconnects to a healthy eligible host.
 
 ## Session affinity and recovery
 
@@ -96,6 +104,15 @@ Session state is not migrated over the mesh. Connection-local buffering and deco
 are discarded on disconnect/failover and rebuilt from Postgres and acknowledged input,
 matching the existing reconnect contract. Durable jobs, sessions, transcripts, and audio
 remain unaffected.
+
+## Draining and shutdown
+
+On `SIGTERM`, the server marks itself draining in the mesh before waiting for local API
+and worker tasks to finish or reach the shutdown deadline. It leaves the mesh only after
+those tasks finish or the hard deadline aborts them, and leaving the mesh itself is also
+bounded by that hard deadline. A draining node keeps its models loaded until it leaves,
+even if a load finishes after draining starts, and healthy peers exclude it from new
+placements and session routing.
 
 ## Mesh loss and durability
 
@@ -129,14 +146,19 @@ Implemented tests cover:
 
 - signed admission, unknown/forged peer rejection, allowlist and shared-secret admission,
   expiry, leave, and incarnation rejoin;
-- hardware filtering, deterministic placement, load balancing, join rebalance/unload, and
-  leave reassignment;
+- hardware filtering, deterministic colocated pipeline placement, aggregate capacity
+  checks, stable placement across load and join changes, and leave/drain reassignment;
 - session stickiness, failover on leave/drain, no-healthy-node error, recovery, and
   multi-model routing that refuses hardware fallback nodes which do not host the model;
 - a local multi-threaded iroh networking test with two nodes on `127.0.0.1` plus a
-  wrong-secret third node: join, automatic model load/unload balancing via `ModelHost`,
-  rejection of the unknown peer, takeover after graceful shutdown, and continued
-  heartbeats/timeout/shutdown while a model load is pending;
+  wrong-secret third node: join, colocated model load/unload via `ModelHost`, draining
+  that keeps models loaded while a peer takes over, rejection of the unknown peer,
+  takeover after graceful shutdown, and continued heartbeats/timeout/shutdown while a
+  model load is pending;
+- server shutdown ordering that keeps cluster presence until drain tasks finish and bounds
+  stalled mesh shutdown by the hard deadline;
+- worker claiming gated on managed pipeline readiness, mixed-version pipeline placement
+  refusal, and stream ownership refusal for session, recording, and conversation streams;
 - DNS TXT entry parsing skips malformed entries without discarding valid peers,
   incarnation replay rejection, dynamic runtime model load/unload, and config validation.
 

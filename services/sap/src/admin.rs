@@ -2,8 +2,8 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use sap_domain::{ApiKeyId, AppId, PrincipalId, TenantId};
-use sap_store::Store;
+use sap_domain::{ApiKeyId, AppId, PrincipalId, TenantId, TenantState};
+use sap_store::{Store, TenantRecord};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -11,8 +11,9 @@ use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller, generate_api_key, hash_credential, valid_scope};
 use crate::wire::{
     AllowDestination, AllowSpeakerSource, AllowedDestination, AllowedSpeakerSource,
-    BindOidcIdentity, BoundOidcIdentity, CreateApp, CreateAppKey, CreateTenant, CreatedApp,
-    CreatedKey, CreatedTenant, QuotaUpdated, RevokedKey, SetQuota,
+    BindOidcIdentity, BoundOidcIdentity, CreateApp, CreateAppKey, CreateTenant, CreateTenantKey,
+    CreatedApp, CreatedKey, CreatedTenant, QuotaUpdated, RevokedKey, RotateKey, SetQuota,
+    TenantApiKeyInfo, TenantApiKeyList, TenantInfo, TenantList, UpdateTenant,
 };
 
 /// Creates a sysadmin principal and returns its one-time key.
@@ -32,6 +33,49 @@ pub async fn bootstrap_sysadmin(store: &Store) -> Result<String, sap_store::Stor
     Ok(secret)
 }
 
+/// Creates the first tenant for a single-tenant deployment through the normal creation path.
+pub async fn bootstrap_first_tenant(
+    store: &Store,
+    name: &str,
+) -> Result<TenantRecord, sap_store::StoreError> {
+    store
+        .create_tenant_with_state(TenantId::new(), name, TenantState::Active)
+        .await
+}
+
+fn tenant_info(record: TenantRecord) -> TenantInfo {
+    TenantInfo {
+        id: record.id.0,
+        name: record.name,
+        state: record.state,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/admin/tenants",
+    operation_id = "listTenants",
+    tag = "admin",
+    summary = "List tenants",
+    responses((status = 200, description = "Successful response", body = TenantList))
+)]
+pub(crate) async fn list_tenants(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+) -> Result<Json<TenantList>, ApiError> {
+    caller.require(Action::Admin)?;
+    let tenants = state
+        .store
+        .list_tenants()
+        .await?
+        .into_iter()
+        .map(tenant_info)
+        .collect();
+    Ok(Json(TenantList { tenants }))
+}
+
 #[utoipa::path(
     post,
     path = "/v1/admin/tenants",
@@ -48,7 +92,11 @@ pub(crate) async fn create_tenant(
 ) -> Result<Json<CreatedTenant>, ApiError> {
     caller.require(Action::Admin)?;
     let id = TenantId::new();
-    state.store.create_tenant(id, &request.name).await?;
+    let tenant_state = request.state.unwrap_or(TenantState::Active);
+    let record = state
+        .store
+        .create_tenant_with_state(id, &request.name, tenant_state)
+        .await?;
     state
         .store
         .audit(
@@ -56,10 +104,350 @@ pub(crate) async fn create_tenant(
             "tenant.create",
             "tenant",
             &id.to_string(),
-            json!({"name": request.name}),
+            json!({"name": request.name, "state": tenant_state}),
         )
         .await?;
-    Ok(Json(CreatedTenant { id: id.0 }))
+    Ok(Json(CreatedTenant {
+        id: id.0,
+        state: record.state,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/admin/tenants/{tenant_id}",
+    operation_id = "getTenant",
+    tag = "admin",
+    summary = "Get a tenant",
+    params(("tenant_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = TenantInfo))
+)]
+pub(crate) async fn get_tenant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(tenant_id): Path<Uuid>,
+) -> Result<Json<TenantInfo>, ApiError> {
+    caller.require(Action::Admin)?;
+    let tenant = state
+        .store
+        .get_tenant(TenantId(tenant_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("tenant not found".into()))?;
+    Ok(Json(tenant_info(tenant)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/v1/admin/tenants/{tenant_id}",
+    operation_id = "updateTenant",
+    tag = "admin",
+    summary = "Change a tenant state",
+    params(("tenant_id" = Uuid, Path)),
+    request_body = UpdateTenant,
+    responses((status = 200, description = "Successful response", body = TenantInfo))
+)]
+pub(crate) async fn update_tenant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(tenant_id): Path<Uuid>,
+    Json(request): Json<UpdateTenant>,
+) -> Result<Json<TenantInfo>, ApiError> {
+    caller.require(Action::Admin)?;
+    let id = TenantId(tenant_id);
+    let tenant = state.store.set_tenant_state(id, request.state).await?;
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "tenant.state",
+            "tenant",
+            &id.to_string(),
+            json!({"state": request.state}),
+        )
+        .await?;
+    Ok(Json(tenant_info(tenant)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/admin/tenants/{tenant_id}/suspend",
+    operation_id = "suspendTenant",
+    tag = "admin",
+    summary = "Suspend a tenant",
+    params(("tenant_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = TenantInfo))
+)]
+pub(crate) async fn suspend_tenant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(tenant_id): Path<Uuid>,
+) -> Result<Json<TenantInfo>, ApiError> {
+    caller.require(Action::Admin)?;
+    let id = TenantId(tenant_id);
+    let tenant = state
+        .store
+        .set_tenant_state(id, TenantState::Suspended)
+        .await?;
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "tenant.state",
+            "tenant",
+            &id.to_string(),
+            json!({"state": "suspended"}),
+        )
+        .await?;
+    Ok(Json(tenant_info(tenant)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/admin/tenants/{tenant_id}/activate",
+    operation_id = "activateTenant",
+    tag = "admin",
+    summary = "Activate a tenant",
+    params(("tenant_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = TenantInfo))
+)]
+pub(crate) async fn activate_tenant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(tenant_id): Path<Uuid>,
+) -> Result<Json<TenantInfo>, ApiError> {
+    caller.require(Action::Admin)?;
+    let id = TenantId(tenant_id);
+    let tenant = state
+        .store
+        .set_tenant_state(id, TenantState::Active)
+        .await?;
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "tenant.state",
+            "tenant",
+            &id.to_string(),
+            json!({"state": "active"}),
+        )
+        .await?;
+    Ok(Json(tenant_info(tenant)))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/v1/admin/tenants/{tenant_id}",
+    operation_id = "deleteTenant",
+    tag = "admin",
+    summary = "Delete a tenant and its content",
+    params(("tenant_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = TenantInfo))
+)]
+pub(crate) async fn delete_tenant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(tenant_id): Path<Uuid>,
+) -> Result<Json<TenantInfo>, ApiError> {
+    caller.require(Action::Admin)?;
+    let id = TenantId(tenant_id);
+    let mut last_objects = 0;
+    let mut tenant = None;
+    for _ in 0..3 {
+        let plan = state
+            .store
+            .begin_tenant_deletion(id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("tenant not found".into()))?;
+        let keys = plan.keys();
+        last_objects = keys.len();
+        for (destination, key) in &keys {
+            let store = state.audio_stores.get(destination).ok_or_else(|| {
+                ApiError::Unavailable(format!(
+                    "audio destination '{destination}' is not configured; retry deletion after configuring it"
+                ))
+            })?;
+            match store.delete(key).await {
+                Ok(()) | Err(sap_audio_store::AudioStoreError::NotFound(_)) => {}
+                Err(error) => {
+                    return Err(ApiError::Unavailable(format!(
+                        "failed to delete tenant audio object '{key}': {error}"
+                    )));
+                }
+            }
+        }
+        match state.store.finish_tenant_deletion(id, &keys).await {
+            Ok(record) => {
+                tenant = Some(record);
+                break;
+            }
+            Err(sap_store::StoreError::Conflict(_)) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let tenant = tenant.ok_or_else(|| {
+        ApiError::Conflict("tenant content changed during deletion; retry".into())
+    })?;
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "tenant.delete",
+            "tenant",
+            &id.to_string(),
+            json!({"audio_objects": last_objects}),
+        )
+        .await?;
+    Ok(Json(tenant_info(tenant)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/admin/tenants/{tenant_id}/keys",
+    operation_id = "createTenantKey",
+    tag = "admin",
+    summary = "Create a tenant-level API key",
+    params(("tenant_id" = Uuid, Path)),
+    request_body = CreateTenantKey,
+    responses((status = 200, description = "Successful response", body = CreatedKey))
+)]
+pub(crate) async fn create_tenant_key(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(tenant_id): Path<Uuid>,
+    Json(request): Json<CreateTenantKey>,
+) -> Result<Json<CreatedKey>, ApiError> {
+    caller.require(Action::Admin)?;
+    if request
+        .role
+        .as_deref()
+        .is_some_and(|role| role != "tenant_admin")
+    {
+        return Err(ApiError::BadRequest(
+            "tenant key role must be tenant_admin".into(),
+        ));
+    }
+    if request.scopes.iter().any(|scope| !valid_scope(scope)) {
+        return Err(ApiError::BadRequest("unknown scope".into()));
+    }
+    let tenant_id = TenantId(tenant_id);
+    let key_id = ApiKeyId::new();
+    let secret = generate_api_key("sapk_");
+    let principal_id = state
+        .store
+        .create_tenant_admin_key(
+            tenant_id,
+            key_id,
+            &hash_credential(&secret),
+            &request.scopes,
+            request.expires_at.as_deref(),
+        )
+        .await?;
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "tenant.key.create",
+            "api_key",
+            &key_id.to_string(),
+            json!({"tenant_id": tenant_id, "principal_id": principal_id,
+                   "role": "tenant_admin", "scopes": request.scopes,
+                   "expires_at": request.expires_at}),
+        )
+        .await?;
+    Ok(Json(CreatedKey {
+        id: key_id.0,
+        key: secret,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/admin/tenants/{tenant_id}/keys",
+    operation_id = "listTenantKeys",
+    tag = "admin",
+    summary = "List tenant-level API keys",
+    params(("tenant_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = TenantApiKeyList))
+)]
+pub(crate) async fn list_tenant_keys(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(tenant_id): Path<Uuid>,
+) -> Result<Json<TenantApiKeyList>, ApiError> {
+    caller.require(Action::Admin)?;
+    let tenant_id = TenantId(tenant_id);
+    if state.store.get_tenant(tenant_id).await?.is_none() {
+        return Err(ApiError::NotFound("tenant not found".into()));
+    }
+    let keys = state
+        .store
+        .list_tenant_api_keys(tenant_id)
+        .await?
+        .into_iter()
+        .map(|key| TenantApiKeyInfo {
+            id: key.id.0,
+            principal_id: key.principal_id.0,
+            role: key.role,
+            scopes: key.scopes,
+            expires_at: key.expires_at,
+            revoked_at: key.revoked_at,
+            created_at: key.created_at,
+            last_used_at: key.last_used_at,
+        })
+        .collect();
+    Ok(Json(TenantApiKeyList { keys }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/admin/keys/{key_id}/rotate",
+    operation_id = "rotateKey",
+    tag = "admin",
+    summary = "Rotate an API key with an overlap",
+    params(("key_id" = Uuid, Path)),
+    request_body = RotateKey,
+    responses((status = 200, description = "Successful response", body = CreatedKey))
+)]
+pub(crate) async fn rotate_key(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(key_id): Path<Uuid>,
+    Json(request): Json<RotateKey>,
+) -> Result<Json<CreatedKey>, ApiError> {
+    caller.require(Action::Admin)?;
+    if !(0..=31_536_000).contains(&request.overlap_seconds) {
+        return Err(ApiError::BadRequest(
+            "overlap_seconds must be between 0 and 31536000".into(),
+        ));
+    }
+    let new_key_id = ApiKeyId::new();
+    let secret = generate_api_key("sapk_");
+    let rotated = state
+        .store
+        .rotate_api_key(
+            ApiKeyId(key_id),
+            new_key_id,
+            &hash_credential(&secret),
+            request.overlap_seconds,
+        )
+        .await?;
+    if !rotated {
+        return Err(ApiError::NotFound("key not found".into()));
+    }
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "key.rotate",
+            "api_key",
+            &key_id.to_string(),
+            json!({"new_key_id": new_key_id, "overlap_seconds": request.overlap_seconds}),
+        )
+        .await?;
+    Ok(Json(CreatedKey {
+        id: new_key_id.0,
+        key: secret,
+    }))
 }
 
 #[utoipa::path(

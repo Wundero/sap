@@ -1,6 +1,6 @@
 //! Tenant, principal, and credential persistence.
 
-use sap_domain::{ApiKeyId, AppId, PrincipalId, TenantId};
+use sap_domain::{ApiKeyId, AppId, PrincipalId, TenantId, TenantState};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -19,6 +19,8 @@ pub struct ApiKeyPrincipal {
     pub app_id: Option<AppId>,
     /// Principal kind.
     pub kind: String,
+    /// Current lifecycle state of the principal's tenant.
+    pub tenant_state: Option<TenantState>,
     /// Coarse role attached to this credential.
     pub role: String,
     /// Fine-grained operations allowed by this credential.
@@ -36,6 +38,8 @@ pub struct OidcPrincipal {
     pub app_id: Option<AppId>,
     /// Principal kind.
     pub kind: String,
+    /// Current lifecycle state of the principal's tenant.
+    pub tenant_state: Option<TenantState>,
     /// Coarse role attached to this mapping.
     pub role: String,
     /// Fine-grained operations allowed by this mapping.
@@ -73,16 +77,6 @@ impl Store {
         .bind(app_id.0)
         .execute(&self.pool)
         .await?;
-        Ok(())
-    }
-
-    /// Creates a tenant.
-    pub async fn create_tenant(&self, id: TenantId, name: &str) -> Result<(), StoreError> {
-        sqlx::query("INSERT INTO tenants (id, name) VALUES ($1, $2)")
-            .bind(id.0)
-            .bind(name)
-            .execute(&self.pool)
-            .await?;
         Ok(())
     }
 
@@ -160,8 +154,10 @@ impl Store {
         secret_hash: &[u8],
     ) -> Result<Option<ApiKeyPrincipal>, StoreError> {
         let row = sqlx::query(
-            "SELECT k.id, k.principal_id, k.role, k.scopes, p.tenant_id, p.app_id, p.kind \
+            "SELECT k.id, k.principal_id, k.role, k.scopes, p.tenant_id, p.app_id, p.kind, \
+                    t.state AS tenant_state \
              FROM api_keys k JOIN principals p ON p.id = k.principal_id \
+             LEFT JOIN tenants t ON t.id = p.tenant_id \
              WHERE k.secret_hash = $1 AND k.revoked_at IS NULL \
                AND (k.expires_at IS NULL OR k.expires_at > now())",
         )
@@ -182,6 +178,7 @@ impl Store {
             tenant_id: row.try_get::<Option<Uuid>, _>("tenant_id")?.map(TenantId),
             app_id: row.try_get::<Option<Uuid>, _>("app_id")?.map(AppId),
             kind: row.try_get("kind")?,
+            tenant_state: parse_tenant_state(row.try_get::<Option<String>, _>("tenant_state")?)?,
             role: row.try_get("role")?,
             scopes: row.try_get("scopes")?,
         }))
@@ -229,15 +226,25 @@ impl Store {
         Ok(())
     }
 
-    /// Revokes an API key.
+    /// Revokes an API key and any live tickets minted directly by its principal.
     pub async fn revoke_api_key(&self, id: ApiKeyId) -> Result<bool, StoreError> {
-        let result = sqlx::query(
-            "UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL",
+        let mut tx = self.pool.begin().await?;
+        let principal_id: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL \
+             RETURNING principal_id",
         )
         .bind(id.0)
-        .execute(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
-        Ok(result.rows_affected() == 1)
+        let Some(principal_id) = principal_id else {
+            return Ok(false);
+        };
+        sqlx::query("DELETE FROM live_tickets WHERE principal_id = $1 AND grant_id IS NULL")
+            .bind(principal_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Returns the app principal for an app.
@@ -299,8 +306,10 @@ impl Store {
         subject: &str,
     ) -> Result<Option<OidcPrincipal>, StoreError> {
         let row = sqlx::query(
-            "SELECT p.id, p.tenant_id, p.app_id, p.kind, o.role, o.scopes \
+            "SELECT p.id, p.tenant_id, p.app_id, p.kind, o.role, o.scopes, \
+                    t.state AS tenant_state \
              FROM oidc_identities o JOIN principals p ON p.id = o.principal_id \
+             LEFT JOIN tenants t ON t.id = p.tenant_id \
              WHERE o.issuer = $1 AND o.subject = $2 AND o.disabled_at IS NULL",
         )
         .bind(issuer)
@@ -315,6 +324,7 @@ impl Store {
             tenant_id: row.try_get::<Option<Uuid>, _>("tenant_id")?.map(TenantId),
             app_id: row.try_get::<Option<Uuid>, _>("app_id")?.map(AppId),
             kind: row.try_get("kind")?,
+            tenant_state: parse_tenant_state(row.try_get::<Option<String>, _>("tenant_state")?)?,
             role: row.try_get("role")?,
             scopes: row.try_get("scopes")?,
         }))
@@ -396,4 +406,13 @@ impl Store {
         .await?;
         Ok(())
     }
+}
+
+fn parse_tenant_state(value: Option<String>) -> Result<Option<TenantState>, StoreError> {
+    value
+        .map(|state| {
+            TenantState::parse(&state)
+                .ok_or_else(|| StoreError::InvalidData(format!("invalid tenant state '{state}'")))
+        })
+        .transpose()
 }

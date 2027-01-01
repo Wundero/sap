@@ -12,7 +12,7 @@ use axum::http::header::WWW_AUTHENTICATE;
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use sap_domain::{AppId, PrincipalId, ResourceOwner, TenantId};
+use sap_domain::{AppId, PrincipalId, ResourceOwner, TenantId, TenantState};
 use sap_store::Store;
 use sha2::{Digest, Sha256};
 
@@ -96,6 +96,8 @@ impl Action {
 pub enum Role {
     /// Full platform administrator.
     Sysadmin,
+    /// Tenant-level administrator for one tenant, without app ownership.
+    TenantAdmin,
     /// App operations constrained by scopes.
     Member,
     /// Read-only app access.
@@ -106,6 +108,7 @@ impl Role {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "sysadmin" => Some(Self::Sysadmin),
+            "tenant_admin" => Some(Self::TenantAdmin),
             "member" => Some(Self::Member),
             "viewer" => Some(Self::Viewer),
             _ => None,
@@ -116,6 +119,7 @@ impl Role {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Sysadmin => "sysadmin",
+            Self::TenantAdmin => "tenant_admin",
             Self::Member => "member",
             Self::Viewer => "viewer",
         }
@@ -213,6 +217,7 @@ impl Caller {
             return Err(AuthError::Forbidden);
         }
         match self.role {
+            Role::TenantAdmin => Err(AuthError::Forbidden),
             Role::Viewer if action.viewer_allowed() => Ok(()),
             Role::Viewer => Err(AuthError::Forbidden),
             Role::Member => match action.scope() {
@@ -234,6 +239,9 @@ pub enum AuthError {
     /// Valid credential without permission.
     #[error("forbidden")]
     Forbidden,
+    /// Credential belongs to a tenant that is not active.
+    #[error("tenant is not active")]
+    TenantInactive,
 }
 
 /// How the API authenticates requests.
@@ -405,6 +413,10 @@ impl AuthService {
                 .map_err(|_| AuthError::Unauthorized)?
                 .ok_or(AuthError::Unauthorized)?;
             let role = Role::parse(&principal.role).ok_or(AuthError::Unauthorized)?;
+            if principal.tenant_id.is_some() && principal.tenant_state != Some(TenantState::Active)
+            {
+                return Err(AuthError::TenantInactive);
+            }
             return Ok(Caller {
                 principal_id: principal.principal_id,
                 tenant_id: principal.tenant_id,
@@ -432,6 +444,9 @@ impl AuthService {
             .map_err(|_| AuthError::Unauthorized)?
             .ok_or(AuthError::Unauthorized)?;
         let role = Role::parse(&principal.role).ok_or(AuthError::Unauthorized)?;
+        if principal.tenant_id.is_some() && principal.tenant_state != Some(TenantState::Active) {
+            return Err(AuthError::TenantInactive);
+        }
         Ok(Caller {
             principal_id: principal.principal_id,
             tenant_id: principal.tenant_id,
@@ -466,6 +481,9 @@ impl AuthService {
             .await
             .map_err(|_| AuthError::Unauthorized)?
             .ok_or(AuthError::Unauthorized)?;
+        if ticket.tenant_state != Some(TenantState::Active) {
+            return Err(AuthError::TenantInactive);
+        }
         let role = Role::parse(&ticket.role).ok_or(AuthError::Unauthorized)?;
         let grant = match (ticket.grant_id, ticket.expires_in) {
             (Some(id), Some(expires_in)) => Some(GrantBinding {
@@ -515,6 +533,7 @@ impl IntoResponse for AuthError {
         let (status, error) = match self {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+            Self::TenantInactive => (StatusCode::FORBIDDEN, "tenant_inactive"),
         };
         let mut response = (status, Json(serde_json::json!({"error": error}))).into_response();
         if self == Self::Unauthorized {
@@ -564,6 +583,9 @@ where
 }
 
 fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthError> {
+    if grant.tenant_state != Some(TenantState::Active) {
+        return Err(AuthError::TenantInactive);
+    }
     let role = Role::parse(&grant.role).ok_or(AuthError::Unauthorized)?;
     let expires_in = Duration::from_secs(u64::try_from(grant.expires_in).unwrap_or(0));
     Ok(Caller {
@@ -584,7 +606,7 @@ fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthErr
 
 /// Returns all documented app scopes.
 #[must_use]
-pub fn all_scopes() -> HashSet<String> {
+pub fn app_scopes() -> HashSet<String> {
     [
         "audio:write",
         "jobs:read",
@@ -600,6 +622,28 @@ pub fn all_scopes() -> HashSet<String> {
     .into_iter()
     .map(str::to_owned)
     .collect()
+}
+
+/// Returns the tenant-level credential scopes.
+#[must_use]
+pub fn tenant_scopes() -> HashSet<String> {
+    [
+        "apps:manage",
+        "clients:manage",
+        "usage:read",
+        "limits:manage",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Returns all documented credential scopes.
+#[must_use]
+pub fn all_scopes() -> HashSet<String> {
+    let mut scopes = app_scopes();
+    scopes.extend(tenant_scopes());
+    scopes
 }
 
 /// Validates a scope name.

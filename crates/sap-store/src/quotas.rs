@@ -215,6 +215,14 @@ pub async fn reserve_quota_in_tx(
             "reservation ttl must be positive".into(),
         ));
     }
+    let active: Option<bool> =
+        sqlx::query_scalar("SELECT state = 'active' FROM tenants WHERE id = $1 FOR SHARE")
+            .bind(owner.tenant_id.0)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if active != Some(true) {
+        return Err(StoreError::Forbidden("tenant is not active".into()));
+    }
     sqlx::query(
         "INSERT INTO quota_reservations \
          (id, tenant_id, app_id, user_ref, state, expires_at) \

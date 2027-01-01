@@ -358,6 +358,14 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
                 }
             },
             _ = tick.tick() => {
+                match state.store.tenant_is_active(owner.tenant_id).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        crate::session::close_for_inactive_tenant(socket).await;
+                        break;
+                    }
+                    Err(_) => continue,
+                }
                 match state.store.get_recording(owner, record.id).await {
                     Ok(Some(_)) => {}
                     Ok(None) => {
@@ -660,6 +668,14 @@ async fn serve_events(
                 }
             }
             _ = tick.tick() => {
+                match state.store.tenant_is_active(owner.tenant_id).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        crate::session::close_for_inactive_tenant(&mut socket).await;
+                        break;
+                    }
+                    Err(_) => continue,
+                }
                 match state.store.get_recording(owner, record.id).await {
                     Ok(Some(_)) => {}
                     Ok(None) => {

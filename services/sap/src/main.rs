@@ -411,6 +411,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{secret}");
         return Ok(());
     }
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("bootstrap-tenant" | "bootstrap-setup" | "setup-tenant")
+    ) {
+        init_tracing(None, None);
+        if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
+            return Err("set SAP_BOOTSTRAP_CONFIRM=1 to create the first tenant".into());
+        }
+        let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+        let store = Store::connect(&database_url).await?;
+        let name = std::env::args()
+            .nth(2)
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| std::env::var("SAP_TENANT_NAME").ok())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "default".into());
+        let tenant = sap_server::admin::bootstrap_first_tenant(&store, &name).await?;
+        println!("{}", tenant.id);
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("audit") {
         init_tracing(Some("warn"), None);
         let args: Vec<String> = std::env::args().skip(2).collect();
@@ -429,6 +449,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Store::connect_without_migrations(&config.database_url).await?
     };
+    if !config.tenant_default_limits.is_empty() {
+        let defaults = config
+            .tenant_default_limits
+            .iter()
+            .map(|(dimension, limit)| (dimension.clone(), *limit))
+            .collect::<Vec<_>>();
+        store.configure_tenant_default_limits(&defaults).await?;
+    }
     if !config.audit.sinks.is_empty() {
         let outbox_store = store.clone();
         let sinks = config.audit.sinks.clone();
@@ -738,7 +766,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             acoustic_wake: acoustic_wake.clone(),
             models: None,
             compliance: runtime_compliance.clone(),
-            speech_second_check: config.speech_second_check.clone(),
+            speech_second_check: config.speech_second_check,
             filter_invented_text: config.filter_invented_text,
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),

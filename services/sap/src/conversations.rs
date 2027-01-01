@@ -1019,8 +1019,19 @@ pub(crate) async fn handle_conversation_socket<S: crate::forward::LiveSocket>(
     let mut last_transcript_text = String::new();
     let mut last_live: HashMap<(u16, u16), Instant> = HashMap::new();
     let mut pending: Option<Message> = None;
+    let mut last_tenant_check = Instant::now();
 
     loop {
+        if last_tenant_check.elapsed() >= Duration::from_millis(300) {
+            last_tenant_check = Instant::now();
+            if matches!(
+                state.store.tenant_is_active(owner.tenant_id).await,
+                Ok(false)
+            ) {
+                crate::session::close_for_inactive_tenant(socket).await;
+                break;
+            }
+        }
         if state.shutdown.is_draining() {
             crate::session::send_reconnect(socket).await;
             break;

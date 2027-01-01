@@ -57,6 +57,7 @@ pub struct Config {
     pub compliance: DeploymentCompliance,
     pub audit: AuditConfig,
     pub cluster: Option<ClusterConfig>,
+    pub tenant_default_limits: BTreeMap<String, i64>,
 }
 
 /// Cluster membership and placement settings for this node.
@@ -258,6 +259,14 @@ struct FileConfig {
     pipeline: Option<PipelineSpec>,
     #[serde(default)]
     cluster: ClusterFileConfig,
+    #[serde(default)]
+    tenants: TenantsFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct TenantsFileConfig {
+    #[serde(default)]
+    default_limits: BTreeMap<String, i64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -707,6 +716,7 @@ impl Config {
             model_pipeline.filter_invented_text = filter_invented_text;
         }
         let cluster = build_cluster_config(file.cluster)?;
+        let tenant_default_limits = build_tenant_default_limits(file.tenants.default_limits)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -782,8 +792,43 @@ impl Config {
             compliance,
             audit,
             cluster,
+            tenant_default_limits,
         })
     }
+}
+
+fn build_tenant_default_limits(
+    configured: BTreeMap<String, i64>,
+) -> Result<BTreeMap<String, i64>, String> {
+    let mut limits = configured;
+    if let Ok(value) = std::env::var("SAP_TENANT_DEFAULT_LIMITS")
+        && !value.trim().is_empty()
+    {
+        for entry in value.split(',') {
+            let entry = entry.trim();
+            let (dimension, limit) = entry
+                .split_once('=')
+                .ok_or_else(|| format!("invalid SAP_TENANT_DEFAULT_LIMITS entry {entry:?}"))?;
+            let dimension = dimension.trim();
+            let limit: i64 = limit.trim().parse().map_err(|_| {
+                format!("invalid limit in SAP_TENANT_DEFAULT_LIMITS entry {entry:?}")
+            })?;
+            limits.insert(dimension.to_owned(), limit);
+        }
+    }
+    for (dimension, limit) in &limits {
+        if !crate::quotas::valid_dimension(dimension) {
+            return Err(format!(
+                "unknown tenant default limit dimension '{dimension}'"
+            ));
+        }
+        if *limit < -1 {
+            return Err(format!(
+                "tenant default limit for '{dimension}' must be -1 or greater"
+            ));
+        }
+    }
+    Ok(limits)
 }
 
 fn build_audit(config: AuditFileConfig) -> Result<AuditConfig, String> {
@@ -1506,6 +1551,40 @@ mod tests {
         })
         .unwrap_err();
         assert!(bad_name.contains("max"));
+    }
+
+    #[test]
+    fn parses_tenant_default_limits_and_requires_explicit_unlimited() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [tenants.default_limits]
+            concurrent_jobs = 8
+            requests_per_minute = -1
+            "#,
+        )
+        .unwrap();
+        let limits = build_tenant_default_limits(config.tenants.default_limits).unwrap();
+        assert_eq!(limits.get("concurrent_jobs"), Some(&8));
+        assert_eq!(limits.get("requests_per_minute"), Some(&-1));
+
+        let unknown: FileConfig = toml::from_str(
+            r#"
+            [tenants.default_limits]
+            unknown_dimension = 1
+            "#,
+        )
+        .unwrap();
+        let error = build_tenant_default_limits(unknown.tenants.default_limits).unwrap_err();
+        assert!(error.contains("unknown tenant default limit dimension"));
+
+        let negative: FileConfig = toml::from_str(
+            r#"
+            [tenants.default_limits]
+            concurrent_jobs = -2
+            "#,
+        )
+        .unwrap();
+        assert!(build_tenant_default_limits(negative.tenants.default_limits).is_err());
     }
 
     #[test]

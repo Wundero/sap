@@ -12,8 +12,9 @@ A **principal** is an authenticated caller:
 1. **API key** — long-lived random 256-bit credential created by a sysadmin, stored only as
    a SHA-256 hash with a `sapk_` prefix. Random API keys do not need a slow password hash;
    the hash is lookup-only and the raw value is shown once. Keys carry a tenant, app,
-   role (`sysadmin`, `member`, `viewer`, or `worker`), scopes, optional expiry, and
-   revocation timestamp.
+   role (`sysadmin`, `tenant_admin`, `member`, `viewer`, or `worker`), scopes, optional
+   expiry, and revocation timestamp. Tenant keys belong to a `tenant_admin` principal with
+   a tenant and no app.
 2. **OIDC token** — signed bearer token validated against the configured issuer, audience,
    JWKS URL, and JWKS cache TTL. Subjects must already map to a stored app principal;
    token claims never create tenants or app membership.
@@ -35,15 +36,50 @@ Roles:
 
 - `sysadmin` — manage tenants, apps, credentials, destination visibility, quota policies,
   and other platform configuration.
+- `tenant_admin` — tenant-level credential with a tenant and no app. It is intended to
+  manage that tenant's apps, clients, usage and limits, cannot read recordings or
+  transcripts, and cannot use app or admin routes.
 - `member` — use speech APIs within the tenant, constrained by scopes.
 - `viewer` — read jobs/transcripts/conversations/recordings/transcripts and model metadata,
   but not create work, stream uploads, or manage grants.
 
-Scopes are `audio:write`, `jobs:read`, `live:use`, `snippets:write`, `tts:use`,
+App scopes are `audio:write`, `jobs:read`, `live:use`, `snippets:write`, `tts:use`,
 `conversation:use`, `webhooks:manage`, `metrics:read`, `grants:manage`, and
-`compliance:override`. Role checks and scope checks are separate; both must pass.
+`compliance:override`. Tenant-level scopes are `apps:manage`, `clients:manage`,
+`usage:read`, and `limits:manage`. Role checks and scope checks are separate; both must pass.
 Revoking a grant requires `grants:manage`; loosening a session above the deployment default
 compliance level requires `compliance:override`.
+
+## Tenants and lifecycle
+
+Tenants move through `pending`, `active`, `suspended`, and `deleting` states. Valid
+transitions are `pending → active|deleting`, `active → suspended|deleting`,
+`suspended → active|deleting`, and no-op repeats of the current state. A tenant must be
+`active` for its tenant, app, OIDC, grant, or live-ticket credentials to authenticate.
+Suspension blocks new work, prevents workers from claiming that tenant's work, invalidates
+its live tickets, and closes active WebSockets cleanly without deleting stored data.
+Deleting removes tenant apps, credentials, recordings, transcripts, audio objects and
+chunks, speakers and samples, conversations, TTS requests, webhooks and idempotency rows.
+It preserves the tenant row in `deleting` state along with audit, usage, quota-reservation,
+and billing records. Storage bytes are removed before the database rows; a failure leaves
+the tenant in `deleting` and the delete request can be retried safely.
+
+The sysadmin API manages lifecycle and tenant credentials with
+`GET /v1/admin/tenants`, `POST /v1/admin/tenants`, `GET|PATCH|DELETE
+/v1/admin/tenants/{tenant_id}` (plus `POST .../suspend` and `POST .../activate`),
+`GET|POST /v1/admin/tenants/{tenant_id}/keys`, and `POST /v1/admin/keys/{key_id}/rotate`
+(plus the existing revoke route). Rotation issues a
+new key while keeping the old key valid for the requested overlap (`0` revokes it
+immediately).
+
+Every new tenant receives the deployment default limits from `tenant_default_limits`.
+Finite defaults are installed by migration; an operator can override them from
+`[tenants.default_limits]` or `SAP_TENANT_DEFAULT_LIMITS` (comma-separated
+`dimension=value`). Unlimited (`-1`) must be chosen explicitly. Defaults snapshot onto the
+new tenant's tenant-scoped `quota_policies`; changing defaults never changes existing
+tenants. For a single-tenant deployment, `sap bootstrap-tenant [name]` creates the first
+tenant through the same creation path (the existing `bootstrap-sysadmin` command remains
+for the deployment sysadmin credential).
 
 Speaker `external_id` is caller-owned and unique within an app.
 

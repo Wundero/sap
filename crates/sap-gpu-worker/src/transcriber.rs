@@ -7,11 +7,11 @@ use async_trait::async_trait;
 use sap_domain::{ModelPurpose, Transcript};
 use sap_processing::{
     AudioInput, ModelInfo, TranscribeError, TranscribePolicy, Transcriber, decode_pcm16k,
-    ensure_model_provenance, expand_keyterms,
+    ensure_model_provenance, expand_keyterms, keyterm_sounds_like,
 };
 use serde_json::{Value, json};
 
-use crate::protocol::ClipPolicy;
+use crate::protocol::{Clip, ClipPolicy};
 use crate::supervisor::{GpuSupervisor, ModelLease};
 
 /// Converts signed 16-bit PCM into little-endian f32 bytes for the child protocol.
@@ -27,13 +27,19 @@ pub fn pcm16_to_f32_le(pcm: &[i16]) -> Vec<u8> {
 /// Maps request policy biasing fields to the child protocol.
 #[must_use]
 pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
-    let mut keyterms = expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default();
-    keyterms.extend(policy.hints.iter().cloned());
+    let keyterms = expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default();
+    let sounds_like =
+        keyterm_sounds_like(policy.keyterms.as_deref(), policy.find_replace.as_deref());
+    let expected_languages = policy
+        .effective_expected_languages()
+        .map_or_else(Vec::new, sap_processing::canonical_language_list);
     ClipPolicy {
         language: policy.language.clone(),
+        expected_languages,
         prompt: policy.prompt.clone(),
         keyterms,
-        hints: Vec::new(),
+        sounds_like,
+        hints: policy.hints.clone(),
     }
 }
 
@@ -99,6 +105,17 @@ impl GpuTranscriber {
             _lease: lease,
         }
     }
+
+    fn snapshot_mismatch(&self) -> Option<String> {
+        let health = self.supervisor.health_snapshot();
+        let model = health.models.get(&self.model_id)?;
+        (model.version != self.info.version || model.precision != self.precision).then(|| {
+            format!(
+                "GPU model '{}' snapshot version '{}' precision '{}' was replaced by version '{}' precision '{}'; use the current pipeline snapshot",
+                self.model_id, self.info.version, self.precision, model.version, model.precision
+            )
+        })
+    }
 }
 
 #[async_trait]
@@ -108,14 +125,8 @@ impl Transcriber for GpuTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let health = self.supervisor.health_snapshot();
-        if let Some(model) = health.models.get(&self.model_id)
-            && (model.version != self.info.version || model.precision != self.precision)
-        {
-            return Err(TranscribeError::new(format!(
-                "GPU model '{}' snapshot version '{}' precision '{}' was replaced by version '{}' precision '{}'; use the current pipeline snapshot",
-                self.model_id, self.info.version, self.precision, model.version, model.precision
-            )));
+        if let Some(message) = self.snapshot_mismatch() {
+            return Err(TranscribeError::new(message));
         }
         let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
         let sample_count = u32::try_from(pcm.len()).unwrap_or(u32::MAX);
@@ -149,6 +160,76 @@ impl Transcriber for GpuTranscriber {
         let mut transcript = result.map_err(|error| TranscribeError::new(error.to_string()))?;
         ensure_model_provenance(&mut transcript, &self.models(), ModelPurpose::Asr);
         Ok(transcript)
+    }
+
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<Transcript, TranscribeError>> {
+        if clips.is_empty() {
+            return Vec::new();
+        }
+        if let Some(message) = self.snapshot_mismatch() {
+            return clips
+                .iter()
+                .map(|_| Err(TranscribeError::new(message.clone())))
+                .collect();
+        }
+        let mut slots: Vec<Option<Result<Transcript, TranscribeError>>> =
+            (0..clips.len()).map(|_| None).collect();
+        let mut valid_indices = Vec::new();
+        let mut valid_clips = Vec::new();
+        let clip_policy = clip_policy_for(policy);
+        for (index, audio) in clips.iter().enumerate() {
+            match decode_pcm16k(audio.bytes, audio.media_type).await {
+                Ok(pcm) => {
+                    valid_indices.push(index);
+                    valid_clips.push(Clip {
+                        audio: pcm16_to_f32_le(&pcm),
+                        policy: clip_policy.clone(),
+                    });
+                }
+                Err(error) => {
+                    slots[index] = Some(Err(error));
+                }
+            }
+        }
+        if !valid_clips.is_empty() {
+            match self
+                .supervisor
+                .transcribe_batch(&self.model_id, valid_clips)
+                .await
+            {
+                Ok(results) => {
+                    for (slot, result) in valid_indices.into_iter().zip(results) {
+                        slots[slot] = Some(match result {
+                            Ok(mut transcript) => {
+                                ensure_model_provenance(
+                                    &mut transcript,
+                                    &self.models(),
+                                    ModelPurpose::Asr,
+                                );
+                                Ok(transcript)
+                            }
+                            Err(message) => Err(TranscribeError::new(message)),
+                        });
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    for index in valid_indices {
+                        slots[index] = Some(Err(TranscribeError::new(message.clone())));
+                    }
+                }
+            }
+        }
+        slots
+            .into_iter()
+            .map(|slot| {
+                slot.unwrap_or_else(|| Err(TranscribeError::new("missing GPU batch result")))
+            })
+            .collect()
     }
 
     fn model_identity(&self) -> Value {
@@ -190,14 +271,28 @@ mod tests {
     }
 
     #[test]
-    fn clip_policy_flattens_keyterms_and_hints() {
+    fn clip_policy_keeps_hints_separate_and_gates_sounds_like() {
         let policy = TranscribePolicy {
             language: Some("de".into()),
             prompt: Some("visit".into()),
             keyterms: Some(vec![
-                KeytermEntry::Plain("CBT".into()),
+                KeytermEntry::Plain("abattoir".into()),
                 KeytermEntry::Group {
                     keys: vec!["see".into(), "see bee tee".into()],
+                },
+            ]),
+            find_replace: Some(vec![
+                sap_domain::FindReplaceEntry {
+                    key: "abattoir".into(),
+                    value: "abattoir".into(),
+                    replace: true,
+                    keys: Some(vec!["a bat war".into()]),
+                },
+                sap_domain::FindReplaceEntry {
+                    key: "see".into(),
+                    value: "see".into(),
+                    replace: false,
+                    keys: Some(vec!["sea".into()]),
                 },
             ]),
             hints: vec!["draft".into()],
@@ -206,8 +301,44 @@ mod tests {
         let clip = clip_policy_for(&policy);
         assert_eq!(clip.language.as_deref(), Some("de"));
         assert_eq!(clip.prompt.as_deref(), Some("visit"));
-        assert_eq!(clip.keyterms, vec!["CBT", "see bee tee", "see", "draft"]);
-        assert_eq!(clip.hints.len(), 0);
+        assert_eq!(clip.keyterms, vec!["abattoir", "see bee tee", "see"]);
+        assert_eq!(clip.hints, vec!["draft"]);
+        assert_eq!(
+            clip.sounds_like,
+            vec![sap_processing::KeytermSoundsLike {
+                term: "abattoir".into(),
+                spelling: "a bat war".into(),
+            }]
+        );
+        assert_eq!(clip.expected_languages.len(), 0);
+    }
+
+    #[test]
+    fn clip_policy_carries_expected_languages_only_without_language_hint() {
+        let with_list = TranscribePolicy {
+            expected_languages: Some(vec![
+                "iw".into(),
+                "EN-us".into(),
+                "es_MX".into(),
+                "he".into(),
+                "fr".into(),
+                "FR".into(),
+            ]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(
+            clip_policy_for(&with_list).expected_languages,
+            vec!["he", "en", "es", "fr"]
+        );
+
+        let with_language = TranscribePolicy {
+            language: Some("fr".into()),
+            expected_languages: Some(vec!["en".into(), "es".into()]),
+            ..TranscribePolicy::default()
+        };
+        let clip = clip_policy_for(&with_language);
+        assert_eq!(clip.language.as_deref(), Some("fr"));
+        assert_eq!(clip.expected_languages.len(), 0);
     }
 
     #[test]

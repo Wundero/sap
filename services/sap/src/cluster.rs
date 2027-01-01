@@ -286,6 +286,53 @@ pub fn spawn_load_reporter(handle: ClusterHandle, active: Arc<AtomicU32>) {
     });
 }
 
+/// Periodically marks the local node draining while the GPU worker circuit is open.
+pub fn spawn_gpu_health_reporter(handle: ClusterHandle, runtime: Arc<ModelPipelineRuntime>) {
+    drop(spawn_gpu_health_reporter_with(
+        handle,
+        runtime,
+        Duration::from_secs(1),
+    ));
+}
+
+pub(crate) fn spawn_gpu_health_reporter_with(
+    handle: ClusterHandle,
+    source: Arc<dyn crate::health::GpuHealthSource>,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_unhealthy: Option<bool> = None;
+        let mut tick = tokio::time::interval(interval.max(Duration::from_millis(1)));
+        loop {
+            tick.tick().await;
+            let health = source.gpu_health_snapshot();
+            let unhealthy = health.has_models() && !health.healthy;
+            if last_unhealthy == Some(unhealthy) {
+                continue;
+            }
+            last_unhealthy = Some(unhealthy);
+            if let Err(error) = handle
+                .update_local(LocalUpdate {
+                    draining: Some(unhealthy),
+                    ..LocalUpdate::default()
+                })
+                .await
+            {
+                tracing::warn!(%error, "failed to advertise GPU worker health");
+                break;
+            }
+            if unhealthy {
+                tracing::error!(
+                    crashes = health.crashes_total,
+                    "GPU worker unhealthy; node marked draining for cluster placement"
+                );
+            } else if health.has_models() {
+                tracing::info!("GPU worker healthy; node available for cluster placement");
+            }
+        }
+    })
+}
+
 /// Wraps a transcriber to count in-flight model requests for cluster load advertisements.
 pub struct LoadTrackingTranscriber {
     inner: Arc<dyn Transcriber>,
@@ -317,6 +364,29 @@ impl Drop for ActiveRequest {
     }
 }
 
+struct TrackedStreamingSession {
+    inner: Box<dyn sap_processing::StreamingSession>,
+    _guard: ActiveRequest,
+}
+
+#[async_trait]
+impl sap_processing::StreamingSession for TrackedStreamingSession {
+    async fn push_pcm(
+        &mut self,
+        pcm: &[i16],
+    ) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+        self.inner.push_pcm(pcm).await
+    }
+
+    async fn finish(&mut self) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+        self.inner.finish().await
+    }
+
+    fn last_first_text_ms(&self) -> Option<u64> {
+        self.inner.last_first_text_ms()
+    }
+}
+
 #[async_trait]
 impl Transcriber for LoadTrackingTranscriber {
     async fn transcribe(
@@ -328,6 +398,14 @@ impl Transcriber for LoadTrackingTranscriber {
         self.inner.transcribe(audio, policy).await
     }
 
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
+        let _guard = self.enter();
+        self.inner.transcribe_batch(clips, policy).await
+    }
     async fn transcribe_tracked(
         &self,
         audio: AudioInput<'_>,
@@ -369,6 +447,23 @@ impl Transcriber for LoadTrackingTranscriber {
         self.inner.supports_source()
     }
 
+    fn supports_reader(&self) -> bool {
+        self.inner.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let _guard = self.enter();
+        self.inner
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         self.inner.models()
     }
@@ -394,8 +489,12 @@ impl Transcriber for LoadTrackingTranscriber {
         &self,
         language: Option<&str>,
     ) -> Result<Box<dyn sap_processing::StreamingSession>, TranscribeError> {
-        let _guard = self.enter();
-        self.inner.open_stream(language).await
+        let guard = self.enter();
+        let inner = self.inner.open_stream(language).await?;
+        Ok(Box::new(TrackedStreamingSession {
+            inner,
+            _guard: guard,
+        }))
     }
 }
 
@@ -428,6 +527,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -437,6 +537,230 @@ mod tests {
                 languages: Vec::new(),
             })
         }
+    }
+
+    struct BatchForwardingProbe {
+        tracked_calls: Arc<AtomicU32>,
+        output_calls: Arc<AtomicU32>,
+        batch_calls: Arc<AtomicU32>,
+    }
+
+    #[async_trait]
+    impl Transcriber for BatchForwardingProbe {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            Err(TranscribeError::new("single path should not be used"))
+        }
+
+        async fn transcribe_batch(
+            &self,
+            clips: &[AudioInput<'_>],
+            _policy: &TranscribePolicy,
+        ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
+            self.batch_calls.fetch_add(1, Ordering::SeqCst);
+            clips
+                .iter()
+                .map(|_| {
+                    Ok(sap_domain::Transcript {
+                        language_evidence: None,
+                        status: sap_domain::TranscriptStatus::Final,
+                        language: Some("en".into()),
+                        languages: Vec::new(),
+                        utterances: Vec::new(),
+                        model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
+                        warnings: Vec::new(),
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
+                        invented_text_removed: Default::default(),
+                    })
+                })
+                .collect()
+        }
+
+        async fn transcribe_tracked(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            stages: Option<&dyn sap_processing::StageStore>,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            assert!(stages.is_some(), "tracked stage store must be forwarded");
+            self.tracked_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(sap_domain::Transcript {
+                language_evidence: None,
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                languages: Vec::new(),
+                utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
+                invented_text_removed: Default::default(),
+            })
+        }
+
+        async fn transcribe_output(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            stages: Option<&dyn sap_processing::StageStore>,
+        ) -> Result<sap_processing::TranscriptionOutput, TranscribeError> {
+            assert!(stages.is_some(), "output stage store must be forwarded");
+            self.output_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(sap_processing::TranscriptionOutput {
+                transcript: sap_domain::Transcript {
+                    language_evidence: None,
+                    status: sap_domain::TranscriptStatus::Final,
+                    language: Some("en".into()),
+                    languages: Vec::new(),
+                    utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
+                    invented_text_removed: Default::default(),
+                },
+                speaker_embeddings: Vec::new(),
+                embedding_model_id: Some("embedding-model".into()),
+            })
+        }
+
+        fn models(&self) -> Vec<sap_processing::ModelInfo> {
+            vec![sap_processing::ModelInfo::new("asr-model", "1")]
+        }
+    }
+
+    struct DummyStages;
+
+    #[async_trait]
+    impl sap_processing::StageStore for DummyStages {
+        async fn load_stage(
+            &self,
+            _stage: &str,
+            _stage_index: i64,
+            _models: &serde_json::Value,
+        ) -> Result<Option<serde_json::Value>, TranscribeError> {
+            Ok(None)
+        }
+
+        async fn save_stage(
+            &self,
+            _stage: &str,
+            _stage_index: i64,
+            _models: &serde_json::Value,
+            _result: &serde_json::Value,
+        ) -> Result<(), TranscribeError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn load_tracking_forwards_tracked_output_batch_embeddings_and_models() {
+        let tracked_calls = Arc::new(AtomicU32::new(0));
+        let output_calls = Arc::new(AtomicU32::new(0));
+        let batch_calls = Arc::new(AtomicU32::new(0));
+        let active = Arc::new(AtomicU32::new(0));
+        let inner: Arc<dyn Transcriber> = Arc::new(BatchForwardingProbe {
+            tracked_calls: tracked_calls.clone(),
+            output_calls: output_calls.clone(),
+            batch_calls: batch_calls.clone(),
+        });
+        let tracking = LoadTrackingTranscriber::new(inner, active.clone());
+        let audio = AudioInput {
+            bytes: b"audio",
+            media_type: "audio/wav",
+        };
+        let stages = DummyStages;
+        tracking
+            .transcribe_tracked(audio, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        let output = tracking
+            .transcribe_output(audio, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(
+            output.embedding_model_id.as_deref(),
+            Some("embedding-model")
+        );
+        let batch = tracking
+            .transcribe_batch(&[audio], &TranscribePolicy::default())
+            .await;
+        assert_eq!(batch.len(), 1);
+        assert!(batch[0].is_ok());
+        assert_eq!(
+            tracking.models()[0].model,
+            "asr-model",
+            "wrapper must expose inner model metadata"
+        );
+        assert_eq!(tracked_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(output_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    struct GuardProbeSession;
+
+    #[async_trait]
+    impl sap_processing::StreamingSession for GuardProbeSession {
+        async fn push_pcm(
+            &mut self,
+            _pcm: &[i16],
+        ) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+            Ok(Vec::new())
+        }
+
+        async fn finish(&mut self) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct GuardProbeTranscriber;
+
+    #[async_trait]
+    impl Transcriber for GuardProbeTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            Err(TranscribeError::new("unused"))
+        }
+
+        fn supports_streaming(&self) -> bool {
+            true
+        }
+
+        async fn open_stream(
+            &self,
+            _language: Option<&str>,
+        ) -> Result<Box<dyn sap_processing::StreamingSession>, TranscribeError> {
+            Ok(Box::new(GuardProbeSession))
+        }
+    }
+
+    #[tokio::test]
+    async fn load_tracking_counts_active_open_streams_until_dropped() {
+        let active = Arc::new(AtomicU32::new(0));
+        let inner: Arc<dyn Transcriber> = Arc::new(GuardProbeTranscriber);
+        let tracking = LoadTrackingTranscriber::new(inner, active.clone());
+        let session = tracking.open_stream(None).await.unwrap();
+        assert_eq!(
+            active.load(Ordering::Relaxed),
+            1,
+            "open live stream should hold an active request"
+        );
+        drop(session);
+        assert_eq!(active.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -606,6 +930,7 @@ size_bytes = 1048576
 
         fn transcript(&self) -> sap_domain::Transcript {
             sap_domain::Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -772,5 +1097,96 @@ size_bytes = 1048576
             assert!(recorded.contains(&method), "missing forward for {method}");
         }
         assert_eq!(active.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn gpu_health_reporter_marks_node_draining_and_recovers() {
+        use std::collections::BTreeMap;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct ToggleHealth {
+            unhealthy: AtomicBool,
+        }
+
+        impl crate::health::GpuHealthSource for ToggleHealth {
+            fn gpu_health_snapshot(&self) -> sap_gpu_worker::GpuHealthSnapshot {
+                let loaded = !self.unhealthy.load(Ordering::SeqCst);
+                sap_gpu_worker::GpuHealthSnapshot {
+                    healthy: loaded,
+                    crashes_total: u64::from(!loaded),
+                    restarts_total: 0,
+                    last_restart_seconds: None,
+                    consecutive_crashes: u32::from(!loaded),
+                    requests_total: 0,
+                    failures_total: 0,
+                    batch_requests_total: 0,
+                    clips_total: 0,
+                    max_batch_clips: 0,
+                    last_error: None,
+                    models: BTreeMap::from([(
+                        "asr".to_owned(),
+                        sap_gpu_worker::ModelHealth {
+                            id: "asr".into(),
+                            version: "1.0.0".into(),
+                            precision: "q4_k_m".into(),
+                            backend: "fake".into(),
+                            gpu_memory_mb: Some(1024),
+                            loaded,
+                            last_error: None,
+                        },
+                    )]),
+                }
+            }
+        }
+
+        let config = ClusterConfig {
+            topic: "gpu-health-test".into(),
+            seeds: Vec::new(),
+            discovery_dns: Vec::new(),
+            allowed_peers: Vec::new(),
+            secret: Some("test-secret".into()),
+            key: None,
+            relay_disabled: true,
+            bind: Some("127.0.0.1:0".parse().unwrap()),
+            heartbeat_ms: 100,
+            discovery_interval_ms: 60_000,
+            peer_timeout_ms: 5_000,
+            zone: None,
+            model_copies: BTreeMap::new(),
+        };
+        let handle = start(&config, None).await.unwrap();
+        let source = Arc::new(ToggleHealth {
+            unhealthy: AtomicBool::new(true),
+        });
+        let reporter = spawn_gpu_health_reporter_with(
+            handle.clone(),
+            source.clone(),
+            Duration::from_millis(20),
+        );
+        let mut draining = false;
+        for _ in 0..100 {
+            if handle.state().local_advertisement().draining {
+                draining = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            draining,
+            "open GPU circuit should mark cluster node draining"
+        );
+
+        source.unhealthy.store(false, Ordering::SeqCst);
+        let mut recovered = false;
+        for _ in 0..100 {
+            if !handle.state().local_advertisement().draining {
+                recovered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(recovered, "healthy GPU circuit should clear draining");
+        reporter.abort();
+        handle.shutdown().await.unwrap();
     }
 }

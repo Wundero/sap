@@ -28,6 +28,11 @@ impl std::fmt::Display for RecordingId {
     }
 }
 
+/// Queue for ordinary uploaded recording work.
+pub const QUEUE_RECORDINGS: &str = "recordings";
+/// Queue for the higher-priority final pass after a live session.
+pub const QUEUE_LIVE_FINAL: &str = "live-final";
+
 /// Where a recording's audio came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +50,15 @@ impl RecordingSource {
         match self {
             Self::Live => "live",
             Self::Upload => "upload",
+        }
+    }
+
+    /// Returns the default queue and priority for final-pass work.
+    #[must_use]
+    pub const fn queue_priority(self) -> (&'static str, i16) {
+        match self {
+            Self::Live => (QUEUE_LIVE_FINAL, 2),
+            Self::Upload => (QUEUE_RECORDINGS, 0),
         }
     }
 }

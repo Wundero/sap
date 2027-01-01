@@ -70,6 +70,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         models: None,
         compliance: Default::default(),
         cluster: None,
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

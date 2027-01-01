@@ -23,6 +23,7 @@ impl Transcriber for PanicOnce {
             panic!("simulated tinyasr panic");
         }
         Ok(Transcript {
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: Vec::new(),
@@ -272,7 +273,8 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         FaultIsolatedTranscriber::new(Box::new(StreamingFake), 1, Duration::from_secs(1));
     let bound = BoundAsr::new(manifest.binding(), Box::new(isolated));
     assert!(bound.supports_streaming());
-    assert_eq!(bound.model_identity()["kind"], "streaming-fake");
+    assert_eq!(bound.model_identity()["kind"], "bound_asr");
+    assert_eq!(bound.model_identity()["model"], "tinyasr");
     let mut stream = bound.open_stream(Some("en")).await.unwrap();
     assert_eq!(stream.finish().await.unwrap().len(), 1);
 }

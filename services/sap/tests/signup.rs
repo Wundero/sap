@@ -269,6 +269,7 @@ async fn setup(mode: SignupMode, tweak: impl FnOnce(&mut Value)) -> TestServer {
         compliance: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        scheduling: Default::default(),
         email: Some(runtime(email_messages(&admin_address))),
     };
     let mut base = base_document_from_state(&state).await;

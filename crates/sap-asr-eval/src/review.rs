@@ -657,6 +657,7 @@ mod tests {
                     }],
                     file: None,
                 },
+                keyterms: None,
             }],
             coverage: None,
             subsets: BTreeMap::new(),
@@ -722,7 +723,10 @@ mod tests {
                 )]),
             )]),
             e2e_failed_items: Default::default(),
+            e2e_failed_conditions: BTreeMap::new(),
             diarization: BTreeMap::new(),
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         }
     }
 

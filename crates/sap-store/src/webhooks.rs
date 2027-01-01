@@ -72,6 +72,10 @@ pub struct ClaimedDelivery {
     pub secrets: Vec<String>,
     /// Attempt number including this one.
     pub attempts: i32,
+    /// Owning tenant.
+    pub tenant_id: Uuid,
+    /// Owning app.
+    pub app_id: Uuid,
 }
 
 /// A pending HTTP endpoint verification.
@@ -87,6 +91,10 @@ pub struct ClaimedVerification {
     pub dns_token: Option<String>,
     /// Non-expired signing secrets, active first.
     pub secrets: Vec<String>,
+    /// Owning tenant.
+    pub tenant_id: Uuid,
+    /// Owning app.
+    pub app_id: Uuid,
 }
 
 /// Resolves the encryption key from an environment value, mounted file, or command.
@@ -375,12 +383,19 @@ impl Store {
         let Some((url, secrets)) = self.webhook_endpoint_target(endpoint_id).await? else {
             return Ok(None);
         };
+        let owner_row =
+            sqlx::query("SELECT tenant_id, app_id FROM webhook_endpoints WHERE id = $1")
+                .bind(endpoint_id)
+                .fetch_one(&self.pool)
+                .await?;
         Ok(Some(ClaimedVerification {
             endpoint_id,
             url,
             challenge,
             dns_token,
             secrets,
+            tenant_id: owner_row.try_get("tenant_id")?,
+            app_id: owner_row.try_get("app_id")?,
         }))
     }
 
@@ -497,7 +512,7 @@ impl Store {
         let endpoint_id: Uuid = row.try_get("endpoint_id")?;
         let attempts: i32 = row.try_get("attempts")?;
         let event = sqlx::query(
-            "SELECT event_type, data, \
+            "SELECT event_type, data, tenant_id, app_id, \
                  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at \
              FROM webhook_events WHERE id = $1",
         )
@@ -516,6 +531,8 @@ impl Store {
             url,
             secrets,
             attempts,
+            tenant_id: event.try_get("tenant_id")?,
+            app_id: event.try_get("app_id")?,
         }))
     }
 

@@ -3,12 +3,17 @@
 use std::time::Duration;
 
 use sap_domain::{
-    AppId, OverheadCause, ResourceOwner, TenantId, UsageBilling, UsageEntryKind, UsageQuality,
+    AppId, NetworkClass, NetworkDirection, ObjectRequestKind, OverheadCause, ResourceOwner,
+    TenantId, UsageBilling, UsageEntryKind, UsageQuality,
 };
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::{Store, StoreError};
+
+/// Reserved tenant id for deployment-wide shared overhead records that are never
+/// tenant-billable and never appear under a real tenant.
+pub const SHARED_OVERHEAD_TENANT_ID: TenantId = TenantId(Uuid::nil());
 
 const RESOURCE_KINDS: &[&str] = &[
     "recording",
@@ -79,6 +84,14 @@ pub struct NewUsageRecord {
     pub trace_id: Option<String>,
     /// Low-cardinality error class when applicable.
     pub error_type: Option<String>,
+    /// Storage destination name or shared resource kind for costing.
+    pub destination: Option<String>,
+    /// Network destination class for network and storage-transfer bytes.
+    pub network_class: Option<NetworkClass>,
+    /// Object-storage request type for storage request records.
+    pub request_type: Option<ObjectRequestKind>,
+    /// Network direction relative to the server.
+    pub direction: Option<NetworkDirection>,
 }
 
 impl NewUsageRecord {
@@ -120,6 +133,54 @@ impl NewUsageRecord {
             model_version: None,
             trace_id: None,
             error_type: None,
+            destination: None,
+            network_class: None,
+            request_type: None,
+            direction: None,
+        }
+    }
+
+    /// Creates a deployment-wide shared overhead record (never tenant usage).
+    #[must_use]
+    pub fn shared_overhead(
+        operation: impl Into<String>,
+        dimension: impl Into<String>,
+        amount: f64,
+        quality: UsageQuality,
+    ) -> Self {
+        Self {
+            idempotency_key: String::new(),
+            entry_kind: UsageEntryKind::Usage,
+            corrects_id: None,
+            correction_reason: None,
+            occurred_at: None,
+            tenant_id: SHARED_OVERHEAD_TENANT_ID,
+            app_id: None,
+            user_ref: None,
+            app_user_id: None,
+            oauth_client_id: None,
+            resource_kind: Some("system".into()),
+            resource_id: None,
+            recording_id: None,
+            session_id: None,
+            conversation_id: None,
+            job_id: None,
+            stage: None,
+            attempt: 0,
+            operation: operation.into(),
+            dimension: dimension.into(),
+            amount,
+            quality,
+            billing: UsageBilling::Overhead(OverheadCause::SharedService),
+            machine: None,
+            model: None,
+            model_version: None,
+            trace_id: None,
+            error_type: None,
+            destination: None,
+            network_class: None,
+            request_type: None,
+            direction: None,
         }
     }
 
@@ -244,6 +305,41 @@ impl NewUsageRecord {
     #[must_use]
     pub fn error_type(mut self, error_type: impl Into<String>) -> Self {
         self.error_type = Some(error_type.into());
+        self
+    }
+
+    /// Sets the storage destination or network destination detail.
+    #[must_use]
+    pub fn destination(mut self, destination: impl Into<String>) -> Self {
+        self.destination = Some(destination.into());
+        self
+    }
+
+    /// Sets the network destination class.
+    #[must_use]
+    pub fn network_class(mut self, class: NetworkClass) -> Self {
+        self.network_class = Some(class);
+        self
+    }
+
+    /// Sets the object-storage request type.
+    #[must_use]
+    pub fn request_type(mut self, request_type: ObjectRequestKind) -> Self {
+        self.request_type = Some(request_type);
+        self
+    }
+
+    /// Sets the network direction.
+    #[must_use]
+    pub fn direction(mut self, direction: NetworkDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+
+    /// Sets the stage label without an attempt number.
+    #[must_use]
+    pub fn stage_name(mut self, stage: impl Into<String>) -> Self {
+        self.stage = Some(stage.into());
         self
     }
 }
@@ -406,19 +502,22 @@ async fn rebuild_for_granularity(
     let result = sqlx::query(
         "INSERT INTO usage_rollups \
          (granularity, bucket_start, tenant_id, app_id, app_user_id, recording_id, \
-          operation, dimension, quality, billable, overhead_cause, amount, record_count) \
+          operation, dimension, quality, billable, overhead_cause, destination, \
+          network_class, request_type, direction, amount, record_count) \
          SELECT $1, \
                 CASE WHEN $1 = 'hour' \
                      THEN date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
                      ELSE date_trunc('day', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
                 END, \
                 tenant_id, app_id, app_user_id, recording_id, operation, dimension, \
-                quality, billable, overhead_cause, SUM(amount), COUNT(*) \
+                quality, billable, overhead_cause, destination, network_class, request_type, \
+                direction, SUM(amount), COUNT(*) \
          FROM usage_records \
          WHERE ($2::timestamptz IS NULL OR occurred_at >= $2::timestamptz) \
            AND ($3::timestamptz IS NULL OR occurred_at < $3::timestamptz) \
          GROUP BY tenant_id, app_id, app_user_id, recording_id, operation, dimension, \
-                  quality, billable, overhead_cause, \
+                  quality, billable, overhead_cause, destination, network_class, \
+                  request_type, direction, \
                   CASE WHEN $1 = 'hour' \
                        THEN date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
                        ELSE date_trunc('day', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
@@ -459,12 +558,26 @@ pub(crate) async fn append_usage_tx(
             "usage attempt must not be negative".into(),
         ));
     }
-    let owner = ResourceOwner {
+    let shared_overhead = record.tenant_id == SHARED_OVERHEAD_TENANT_ID;
+    if shared_overhead && record.billing.billable() {
+        return Err(StoreError::Validation(
+            "shared overhead tenant requires non-billable overhead usage".into(),
+        ));
+    }
+    if !shared_overhead && record.app_id.is_none() {
+        return Err(StoreError::Validation(
+            "usage record requires an app".into(),
+        ));
+    }
+    if shared_overhead && record.user_ref.is_some() {
+        return Err(StoreError::Validation(
+            "shared overhead usage cannot have a user reference".into(),
+        ));
+    }
+    let owner = record.app_id.map(|app_id| ResourceOwner {
         tenant_id: record.tenant_id,
-        app_id: record
-            .app_id
-            .ok_or_else(|| StoreError::Validation("usage record requires an app".into()))?,
-    };
+        app_id,
+    });
 
     let mut session_id = record.session_id;
     let mut recording_id = record.recording_id;
@@ -472,63 +585,65 @@ pub(crate) async fn append_usage_tx(
     let mut user_ref = record.user_ref.clone();
     let mut app_user_id = record.app_user_id;
 
-    if let Some(job_id) = record.job_id
-        && (session_id.is_none() || user_ref.is_none() || app_user_id.is_none())
-    {
-        let row = sqlx::query(
-            "SELECT session_id, user_ref FROM jobs \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
-        )
-        .bind(job_id)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let Some(row) = row {
-            if session_id.is_none() {
-                session_id = row.try_get("session_id")?;
-            }
-            if user_ref.is_none() && app_user_id.is_none() {
-                user_ref = row.try_get("user_ref")?;
-            }
-        }
-    }
-    if let Some(sid) = session_id
-        && (recording_id.is_none()
-            || conversation_id.is_none()
-            || (user_ref.is_none() && app_user_id.is_none()))
-    {
-        let row = sqlx::query(
-            "SELECT s.user_ref, r.id AS recording_id, c.id AS conversation_id \
-             FROM sessions s \
-             LEFT JOIN recordings r ON r.session_id = s.id \
-                  AND r.tenant_id = s.tenant_id AND r.app_id = s.app_id \
-             LEFT JOIN conversations c ON c.session_id = s.id \
-                  AND c.tenant_id = s.tenant_id AND c.app_id = s.app_id \
-             WHERE s.id = $1 AND s.tenant_id = $2 AND s.app_id = $3",
-        )
-        .bind(sid)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if let Some(row) = row {
-            if recording_id.is_none() {
-                recording_id = row.try_get("recording_id")?;
-            }
-            if conversation_id.is_none() {
-                conversation_id = row.try_get("conversation_id")?;
-            }
-            if user_ref.is_none() && app_user_id.is_none() {
-                user_ref = row.try_get("user_ref")?;
+    if let Some(owner) = owner {
+        if let Some(job_id) = record.job_id
+            && (session_id.is_none() || user_ref.is_none() || app_user_id.is_none())
+        {
+            let row = sqlx::query(
+                "SELECT session_id, user_ref FROM jobs \
+                 WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+            )
+            .bind(job_id)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(row) = row {
+                if session_id.is_none() {
+                    session_id = row.try_get("session_id")?;
+                }
+                if user_ref.is_none() && app_user_id.is_none() {
+                    user_ref = row.try_get("user_ref")?;
+                }
             }
         }
-    }
+        if let Some(sid) = session_id
+            && (recording_id.is_none()
+                || conversation_id.is_none()
+                || (user_ref.is_none() && app_user_id.is_none()))
+        {
+            let row = sqlx::query(
+                "SELECT s.user_ref, r.id AS recording_id, c.id AS conversation_id \
+                 FROM sessions s \
+                 LEFT JOIN recordings r ON r.session_id = s.id \
+                      AND r.tenant_id = s.tenant_id AND r.app_id = s.app_id \
+                 LEFT JOIN conversations c ON c.session_id = s.id \
+                      AND c.tenant_id = s.tenant_id AND c.app_id = s.app_id \
+                 WHERE s.id = $1 AND s.tenant_id = $2 AND s.app_id = $3",
+            )
+            .bind(sid)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(row) = row {
+                if recording_id.is_none() {
+                    recording_id = row.try_get("recording_id")?;
+                }
+                if conversation_id.is_none() {
+                    conversation_id = row.try_get("conversation_id")?;
+                }
+                if user_ref.is_none() && app_user_id.is_none() {
+                    user_ref = row.try_get("user_ref")?;
+                }
+            }
+        }
 
-    if app_user_id.is_none()
-        && let Some(user_ref) = user_ref.as_deref()
-    {
-        app_user_id = Some(resolve_app_user_in_tx(tx, owner, user_ref).await?);
+        if app_user_id.is_none()
+            && let Some(user_ref) = user_ref.as_deref()
+        {
+            app_user_id = Some(resolve_app_user_in_tx(tx, owner, user_ref).await?);
+        }
     }
 
     let (resource_kind, resource_id) = resolve_resource(
@@ -551,10 +666,11 @@ pub(crate) async fn append_usage_tx(
           tenant_id, app_id, app_user_id, oauth_client_id, resource_kind, resource_id, \
           recording_id, session_id, conversation_id, job_id, stage, attempt, operation, \
           dimension, amount, quality, billable, overhead_cause, machine, model, \
-          model_version, trace_id, error_type) \
+          model_version, trace_id, error_type, destination, network_class, request_type, \
+          direction) \
          VALUES ($1, $2, $3, $4, COALESCE($5::timestamptz, now()), $6, $7, $8, $9, $10, \
                  $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, \
-                 $25, $26, $27, $28) \
+                 $25, $26, $27, $28, $29, $30, $31, $32) \
          ON CONFLICT (tenant_id, idempotency_key, dimension) DO NOTHING \
          RETURNING id",
     )
@@ -563,8 +679,8 @@ pub(crate) async fn append_usage_tx(
     .bind(record.corrects_id)
     .bind(&record.correction_reason)
     .bind(&record.occurred_at)
-    .bind(owner.tenant_id.0)
-    .bind(owner.app_id.0)
+    .bind(record.tenant_id.0)
+    .bind(record.app_id.map(|app| app.0))
     .bind(app_user_id)
     .bind(record.oauth_client_id)
     .bind(&resource_kind)
@@ -586,6 +702,10 @@ pub(crate) async fn append_usage_tx(
     .bind(&record.model_version)
     .bind(&record.trace_id)
     .bind(&record.error_type)
+    .bind(&record.destination)
+    .bind(record.network_class.map(NetworkClass::as_str))
+    .bind(record.request_type.map(ObjectRequestKind::as_str))
+    .bind(record.direction.map(NetworkDirection::as_str))
     .fetch_optional(&mut **tx)
     .await?;
     let Some(row) = inserted else {
@@ -664,17 +784,20 @@ async fn update_rollup(
     sqlx::query(
         "INSERT INTO usage_rollups \
          (granularity, bucket_start, tenant_id, app_id, app_user_id, recording_id, \
-          operation, dimension, quality, billable, overhead_cause, amount, record_count) \
+          operation, dimension, quality, billable, overhead_cause, destination, \
+          network_class, request_type, direction, amount, record_count) \
          SELECT $2, \
                 CASE WHEN $2 = 'hour' \
                      THEN date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
                      ELSE date_trunc('day', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
                 END, \
                 tenant_id, app_id, app_user_id, recording_id, operation, dimension, \
-                quality, billable, overhead_cause, amount, 1 \
+                quality, billable, overhead_cause, destination, network_class, request_type, \
+                direction, amount, 1 \
          FROM usage_records WHERE id = $1 \
          ON CONFLICT (granularity, bucket_start, tenant_id, app_id, app_user_id, \
-                      recording_id, operation, dimension, quality, billable, overhead_cause) \
+                      recording_id, operation, dimension, quality, billable, overhead_cause, \
+                      destination, network_class, request_type, direction) \
          DO UPDATE SET amount = usage_rollups.amount + EXCLUDED.amount, \
                        record_count = usage_rollups.record_count + EXCLUDED.record_count, \
                        updated_at = now()",

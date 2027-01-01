@@ -6,12 +6,13 @@
 //! and table names never enter policy JSON, API responses or logs.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::http::header;
 use sap_domain::ResourceOwner;
+use sap_domain::{NetworkClassifier, NetworkDirection};
 use sap_processing::{
     AudioInput, BackendKind, ComplianceData, ComplianceDeclaration, ComplianceRequirements,
     Embedder, MAX_SPEAKER_IDS, ModelCompliance, NamedSpeakerSource, SpeakerCandidate,
@@ -131,17 +132,79 @@ pub trait SpeakerSource: Send + Sync {
     ) -> Result<SpeakerResolution, SpeakerSourceError>;
 }
 
+#[derive(Clone, Default)]
+struct SpeakerNetworkMeter {
+    inner: Arc<RwLock<Option<(Store, NetworkClassifier)>>>,
+}
+
+impl SpeakerNetworkMeter {
+    fn attach(&self, store: Store, classifier: NetworkClassifier) {
+        *self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((store, classifier));
+    }
+
+    async fn record(
+        &self,
+        owner: ResourceOwner,
+        source: &str,
+        direction: NetworkDirection,
+        url: &str,
+        bytes: u64,
+    ) {
+        if bytes == 0 {
+            return;
+        }
+        let pair = self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some((store, classifier)) = pair else {
+            return;
+        };
+        let class = classifier.classify_url(url);
+        crate::metering::record_network(
+            &store,
+            owner,
+            "speaker_source",
+            direction,
+            class,
+            bytes,
+            Some(source),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            format!("network:speaker_source:{}", Uuid::now_v7()),
+        )
+        .await;
+    }
+}
+
 /// Registry of configured named speaker sources.
 #[derive(Clone, Default)]
 pub struct SpeakerSourceRegistry {
     sources: HashMap<String, Arc<dyn SpeakerSource>>,
+    network: SpeakerNetworkMeter,
 }
 
 impl SpeakerSourceRegistry {
     /// Creates a registry from named sources.
     #[must_use]
     pub fn new(sources: HashMap<String, Arc<dyn SpeakerSource>>) -> Self {
-        Self { sources }
+        Self {
+            sources,
+            network: SpeakerNetworkMeter::default(),
+        }
+    }
+
+    /// Attaches the durable network metering sink for configured sources.
+    pub fn attach_network_meter(&self, store: Store, classifier: NetworkClassifier) {
+        self.network.attach(store, classifier);
     }
 
     /// Looks up a configured source by name.
@@ -432,6 +495,7 @@ pub struct ExternalApiSource {
     override_cache_ttl_seconds: Option<u64>,
     client: reqwest::Client,
     compliance: ModelCompliance,
+    network: SpeakerNetworkMeter,
 }
 
 impl ExternalApiSource {
@@ -511,7 +575,13 @@ impl ExternalApiSource {
             override_cache_ttl_seconds,
             client,
             compliance: compliance.resolve(BackendKind::Sidecar),
+            network: SpeakerNetworkMeter::default(),
         })
+    }
+
+    fn with_network_meter(mut self, network: SpeakerNetworkMeter) -> Self {
+        self.network = network;
+        self
     }
 
     fn url_for(&self, user_id: &str) -> Result<reqwest::Url, SpeakerSourceError> {
@@ -550,10 +620,11 @@ impl ExternalApiSource {
 
     async fn fetch_snippet(
         &self,
+        owner: ResourceOwner,
         user_id: &str,
     ) -> Result<Option<FetchedSnippet>, SpeakerSourceError> {
         let url = self.url_for(user_id)?;
-        let mut request = self.client.get(url);
+        let mut request = self.client.get(url.clone());
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
@@ -630,6 +701,15 @@ impl ExternalApiSource {
             }
             bytes.extend_from_slice(&chunk);
         }
+        self.network
+            .record(
+                owner,
+                &self.name,
+                NetworkDirection::In,
+                url.as_str(),
+                bytes.len() as u64,
+            )
+            .await;
         Ok(Some(FetchedSnippet {
             bytes,
             media_type: base_media_type,
@@ -670,7 +750,7 @@ impl SpeakerSource for ExternalApiSource {
             let (bytes, media_type, cache_ttl_seconds) = if let Some((bytes, media_type)) = cached {
                 (bytes, media_type, None)
             } else {
-                let Some(fetched) = self.fetch_snippet(user_id).await? else {
+                let Some(fetched) = self.fetch_snippet(owner, user_id).await? else {
                     skipped_speaker_ids.push(user_id.clone());
                     continue;
                 };
@@ -732,6 +812,7 @@ pub struct ExternalPostgresSource {
     user_id_column: String,
     audio_snippet_column: String,
     compliance: ModelCompliance,
+    network: SpeakerNetworkMeter,
 }
 
 impl ExternalPostgresSource {
@@ -761,7 +842,13 @@ impl ExternalPostgresSource {
             user_id_column: user_id_column.to_owned(),
             audio_snippet_column: audio_snippet_column.to_owned(),
             compliance: compliance.resolve(BackendKind::Sidecar),
+            network: SpeakerNetworkMeter::default(),
         })
+    }
+
+    fn with_network_meter(mut self, network: SpeakerNetworkMeter) -> Self {
+        self.network = network;
+        self
     }
 
     async fn fetch_rows(
@@ -904,13 +991,23 @@ impl SpeakerSource for ExternalPostgresSource {
 
     async fn resolve(
         &self,
-        _owner: ResourceOwner,
+        owner: ResourceOwner,
         ids: &[String],
         embedder: &dyn Embedder,
         _requirements: ComplianceRequirements,
     ) -> Result<SpeakerResolution, SpeakerSourceError> {
         validate_external_ids(ids)?;
         let rows = self.fetch_rows(ids).await?;
+        let row_bytes: u64 = rows.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+        self.network
+            .record(
+                owner,
+                &self.name,
+                NetworkDirection::In,
+                &self.url,
+                row_bytes,
+            )
+            .await;
         let mut grouped: HashMap<String, Vec<Vec<u8>>> = HashMap::new();
         for (user_id, bytes) in rows {
             grouped.entry(user_id).or_default().push(bytes);
@@ -1029,6 +1126,7 @@ pub(crate) fn build_registry(
         ));
     }
     let mut sources: HashMap<String, Arc<dyn SpeakerSource>> = HashMap::new();
+    let network = SpeakerNetworkMeter::default();
     for (name, source) in config.sources {
         validate_source_name(&name)?;
         let built: Arc<dyn SpeakerSource> = match source {
@@ -1044,15 +1142,18 @@ pub(crate) fn build_registry(
                         "speaker source '{name}': cache_ttl_seconds must be at most {MAX_CACHE_TTL_SECONDS}"
                     ));
                 }
-                Arc::new(ExternalApiSource::new(
-                    &name,
-                    &base_url,
-                    &allowed_hosts,
-                    token,
-                    default_ttl,
-                    cache_ttl_seconds,
-                    compliance,
-                )?)
+                Arc::new(
+                    ExternalApiSource::new(
+                        &name,
+                        &base_url,
+                        &allowed_hosts,
+                        token,
+                        default_ttl,
+                        cache_ttl_seconds,
+                        compliance,
+                    )?
+                    .with_network_meter(network.clone()),
+                )
             }
             SpeakerSourceConfig::Postgres {
                 url,
@@ -1060,18 +1161,21 @@ pub(crate) fn build_registry(
                 user_id_column,
                 audio_snippet_column,
                 compliance,
-            } => Arc::new(ExternalPostgresSource::new(
-                &name,
-                &url,
-                &table_name,
-                &user_id_column,
-                &audio_snippet_column,
-                compliance,
-            )?),
+            } => Arc::new(
+                ExternalPostgresSource::new(
+                    &name,
+                    &url,
+                    &table_name,
+                    &user_id_column,
+                    &audio_snippet_column,
+                    compliance,
+                )?
+                .with_network_meter(network.clone()),
+            ),
         };
         sources.insert(name, built);
     }
-    Ok(SpeakerSourceRegistry::new(sources))
+    Ok(SpeakerSourceRegistry { sources, network })
 }
 
 /// Validates and normalizes the speaker selection in a request policy.

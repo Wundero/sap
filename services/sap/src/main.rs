@@ -480,6 +480,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Store::connect_without_migrations(&config.database_url).await?
     };
+    let audio_stores = config.audio_stores.clone().with_meter(Arc::new(
+        sap_server::metering::StoreAudioMeter::from_registry(
+            store.clone(),
+            &config.audio_stores,
+            config.network.clone(),
+            Some(config.worker_id.clone()),
+        ),
+    ));
+    config
+        .speaker_sources
+        .attach_network_meter(store.clone(), config.network.clone());
     if !config.tenant_default_limits.is_empty() {
         let defaults = config
             .tenant_default_limits
@@ -561,10 +572,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     auth.ensure_local_owner().await?;
     if config.auth_mode == sap_server::auth::AuthMode::Disabled {
         store
-            .allow_destination(
-                sap_server::auth::LOCAL_APP_ID,
-                config.audio_stores.default_name(),
-            )
+            .allow_destination(sap_server::auth::LOCAL_APP_ID, audio_stores.default_name())
             .await?;
     }
 
@@ -606,7 +614,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     if let Some(embedder) = embedder.clone() {
         let reembed_store = store.clone();
-        let audio_stores = config.audio_stores.clone();
+        let audio_stores = audio_stores.clone();
         tokio::spawn(async move {
             loop {
                 match sap_server::reembedding::reembed_stale_samples(
@@ -832,7 +840,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         forward_state.install(api::AppState {
             store: store.clone(),
             auth: auth.clone(),
-            audio_stores: config.audio_stores.clone(),
+            audio_stores: audio_stores.clone(),
             speaker_sources: config.speaker_sources.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
@@ -856,7 +864,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             filter_invented_text: config.filter_invented_text,
             store: store.clone(),
             auth: auth.clone(),
-            audio_stores: config.audio_stores.clone(),
+            audio_stores: audio_stores.clone(),
             speaker_sources: config.speaker_sources.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
@@ -1003,9 +1011,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),
         );
         let webhook_store = store.clone();
+        let webhook_classifier = config.network.clone();
         let webhook_shutdown = shutdown.clone();
         drain_tasks.spawn(async move {
-            webhook::run_worker(webhook_store, webhook_shutdown).await;
+            webhook::run_worker(webhook_store, webhook_classifier, webhook_shutdown).await;
         });
         let worker_compliance_profile = if model_runtime.is_some() {
             None
@@ -1022,7 +1031,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let max_worker_slots = config.worker_concurrency.max(64);
         for index in 0..max_worker_slots {
             let store = store.clone();
-            let audio_stores = config.audio_stores.clone();
+            let audio_stores = audio_stores.clone();
             let transcriber = transcriber.clone();
             let embedder = embedder.clone();
             let speaker_sources = config.speaker_sources.clone();
@@ -1099,7 +1108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(correction_transcriber) = correction_transcriber {
             for index in 0..max_worker_slots {
                 let store = store.clone();
-                let audio_stores = config.audio_stores.clone();
+                let audio_stores = audio_stores.clone();
                 let transcriber = correction_transcriber.clone();
                 let worker_id = format!("{}-rolling-{index}", config.worker_id);
                 let correction_settings = settings_runtime.clone();
@@ -1123,11 +1132,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let store = store.clone();
-        let audio_stores = config.audio_stores.clone();
+        let audio_stores = audio_stores.clone();
         let retention = std::time::Duration::from_secs(config.retention_seconds);
         let retention_settings = settings_runtime.clone();
         tokio::spawn(async move {
             retention::run(store, audio_stores, retention, retention_settings).await;
+        });
+    }
+    {
+        let store = store.clone();
+        let audio_stores = audio_stores.clone();
+        let model_cache_dir = config
+            .model_pipeline
+            .as_ref()
+            .map(|pipeline| pipeline.cache_dir.clone());
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            sap_server::metering::run_storage_metering(
+                store,
+                audio_stores,
+                model_cache_dir,
+                shutdown,
+            )
+            .await;
         });
     }
     if config.usage.detail_retention_seconds > 0 || config.usage.rollup_retention_seconds > 0 {

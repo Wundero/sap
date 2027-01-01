@@ -288,6 +288,55 @@ impl TranscriptionHandler {
                     .await
                     .map_err(|error| HandlerError::new(error.to_string()))?;
                 let mut transcript = output.transcript;
+                let response_bytes = serde_json::to_vec(&transcript)
+                    .map(|value| value.len() as u64)
+                    .unwrap_or(0);
+                let model_url = model_identity_url(&self.transcriber.model_identity());
+                let class = model_url
+                    .as_deref()
+                    .map_or(sap_domain::NetworkClass::Internet, |url| {
+                        self.audio_stores.classifier().classify_url(url)
+                    });
+                let base_key = format!(
+                    "network:model_call:transcribe:{}:{}:{}",
+                    claim.job_id.0, claim.work_id.0, claim.attempts
+                );
+                crate::metering::record_network_quality(
+                    &self.store,
+                    owner,
+                    "model_call",
+                    sap_domain::NetworkDirection::Out,
+                    class,
+                    input_bytes.len() as u64,
+                    model_url.as_deref(),
+                    user_ref.as_deref(),
+                    Some(claim.job_id.0),
+                    session_id.map(|id| id.0),
+                    None,
+                    None,
+                    Some(&claim.owner),
+                    format!("{base_key}:out"),
+                    sap_domain::UsageQuality::Estimated,
+                )
+                .await;
+                crate::metering::record_network_quality(
+                    &self.store,
+                    owner,
+                    "model_call",
+                    sap_domain::NetworkDirection::In,
+                    class,
+                    response_bytes,
+                    model_url.as_deref(),
+                    user_ref.as_deref(),
+                    Some(claim.job_id.0),
+                    session_id.map(|id| id.0),
+                    None,
+                    None,
+                    Some(&claim.owner),
+                    format!("{base_key}:in"),
+                    sap_domain::UsageQuality::Estimated,
+                )
+                .await;
                 if let Some(embedder) = &self.embedder {
                     let threshold = policy
                         .speaker_match_threshold
@@ -1016,12 +1065,37 @@ impl WorkHandler for AssembleSessionHandler {
             "sessions/{}/streams/{}/{}/final",
             input.session_id, input.stream_id, input.channel_index
         );
-        let stored = audio_store
-            .put(&key, &mut reader)
-            .await
-            .map_err(|error| HandlerError::new(error.to_string()))?;
-        let size_bytes = i64::try_from(stored.size)
-            .map_err(|_| HandlerError::new("assembled audio is too large"))?;
+        crate::metering::begin_object_upload(
+            &self.store,
+            owner,
+            None,
+            &session.destination,
+            &key,
+            sap_store::StorageObjectKind::Audio,
+            Some(input.session_id),
+            None,
+        )
+        .await;
+        let stored = match audio_store.put(&key, &mut reader).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                let _ = self
+                    .store
+                    .abort_storage_object(&session.destination, &key)
+                    .await;
+                return Err(HandlerError::new(error.to_string()));
+            }
+        };
+        let size_bytes = match i64::try_from(stored.size) {
+            Ok(size) => size,
+            Err(_) => {
+                let _ = self
+                    .store
+                    .abort_storage_object(&session.destination, &key)
+                    .await;
+                return Err(HandlerError::new("assembled audio is too large"));
+            }
+        };
         let audio = AudioObject {
             id: AudioObjectId::new(),
             destination: session.destination,
@@ -1104,6 +1178,15 @@ pub async fn run_session_assembly_controlled(
         retry_delay: Duration::from_secs(5),
     };
     run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
+}
+
+fn model_identity_url(identity: &serde_json::Value) -> Option<String> {
+    for key in ["base_url", "url", "endpoint"] {
+        if let Some(value) = identity.get(key).and_then(serde_json::Value::as_str) {
+            return Some(value.to_owned());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

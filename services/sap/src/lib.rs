@@ -20,6 +20,7 @@ pub mod forward;
 pub mod grants;
 pub mod idempotency;
 pub mod lid;
+pub mod metering;
 pub mod model_lifecycle;
 pub mod model_pipeline;
 pub mod models;

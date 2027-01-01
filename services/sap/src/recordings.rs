@@ -815,6 +815,27 @@ pub(crate) async fn get_audio(
     } else {
         end.saturating_sub(start) + 1
     };
+    crate::metering::record_network(
+        &state.store,
+        owner,
+        "download",
+        sap_domain::NetworkDirection::Out,
+        state.audio_stores.classifier().client_class,
+        length,
+        None,
+        None,
+        None,
+        Some(record.session_id.0),
+        Some(record.id.0),
+        None,
+        None,
+        format!(
+            "network:download:recording:{}:{}",
+            record.id.0,
+            uuid::Uuid::now_v7()
+        ),
+    )
+    .await;
     let body_stream: std::pin::Pin<
         Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send>,
     > = Box::pin(async_stream::try_stream! {

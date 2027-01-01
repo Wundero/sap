@@ -10,6 +10,7 @@ default = []
 s3 = ["dep:bytes", "dep:futures-core", "dep:object_store"]
 
 [dependencies]
+sap-domain = { path = "../sap-domain" }
 tracing.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true

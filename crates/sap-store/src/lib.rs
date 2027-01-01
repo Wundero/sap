@@ -14,6 +14,7 @@ mod performance;
 mod quotas;
 mod recordings;
 mod settings;
+mod storage;
 mod tenants;
 mod webhooks;
 
@@ -33,7 +34,9 @@ pub use grants::{
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
 pub(crate) use ledger::append_usage_tx;
-pub use ledger::{NewUsageRecord, UsageRollupRebuild, resolve_app_user_in_tx};
+pub use ledger::{
+    NewUsageRecord, SHARED_OVERHEAD_TENANT_ID, UsageRollupRebuild, resolve_app_user_in_tx,
+};
 pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use machines::{MachineHeartbeatRecord, MachineHourReconciliation};
 pub use ops::{
@@ -46,6 +49,11 @@ pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
 pub use settings::{
     ModelEvaluationGateRecord, NewSettingsVersion, SettingsAlertRecord, SettingsNodeRecord,
     SettingsVersionRecord, TenantSettingOverrideRecord,
+};
+pub use storage::{
+    MultipartUploadRecord, NetworkTransfer, StorageDeletionOutcome, StorageDeletionSource,
+    StorageObjectKind, StorageObjectRecord, StorageRequestUsage, StorageSettlement,
+    TemporaryDiskUsage,
 };
 pub use tenants::{ApiKeyMetadata, TenantDeletionPlan, TenantRecord};
 pub use webhooks::{

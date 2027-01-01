@@ -769,6 +769,17 @@ async fn upload_audio(
         .to_owned();
     let id = AudioObjectId::new();
     let key = id.to_string();
+    crate::metering::begin_object_upload(
+        &state.store,
+        owner,
+        user_ref.as_deref(),
+        &destination,
+        &key,
+        sap_store::StorageObjectKind::Audio,
+        None,
+        None,
+    )
+    .await;
     let stream = body
         .into_data_stream()
         .map_err(|error| io::Error::other(error.to_string()));
@@ -800,6 +811,7 @@ async fn upload_audio(
         Ok(session_id) => session_id,
         Err(error) => {
             let _ = audio_store.delete(&key).await;
+            let _ = state.store.abort_storage_object(&destination, &key).await;
             return Err(error.into());
         }
     };
@@ -814,11 +826,13 @@ async fn upload_audio(
     {
         let _ = state.store.delete_session(owner, session_id).await;
         let _ = audio_store.delete(&key).await;
+        let _ = state.store.abort_storage_object(&destination, &key).await;
         return Err(error.into());
     }
     if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await {
         let _ = state.store.delete_session(owner, session_id).await;
         let _ = audio_store.delete(&key).await;
+        let _ = state.store.abort_storage_object(&destination, &key).await;
         return Err(error);
     }
     let recording_id = match state
@@ -837,6 +851,7 @@ async fn upload_audio(
         Err(error) => {
             let _ = state.store.delete_session(owner, session_id).await;
             let _ = audio_store.delete(&key).await;
+            let _ = state.store.abort_storage_object(&destination, &key).await;
             return Err(error.into());
         }
     };
@@ -847,6 +862,7 @@ async fn upload_audio(
     {
         let _ = state.store.delete_recording(owner, recording_id).await;
         let _ = audio_store.delete(&key).await;
+        let _ = state.store.abort_storage_object(&destination, &key).await;
         return Err(error.into());
     }
     state
@@ -867,6 +883,23 @@ async fn upload_audio(
         )
         .await?;
     reservation.settle(size_bytes).await?;
+    crate::metering::record_network(
+        &state.store,
+        owner,
+        "upload",
+        sap_domain::NetworkDirection::In,
+        state.audio_stores.classifier().client_class,
+        u64::try_from(size_bytes).unwrap_or(0),
+        None,
+        user_ref.as_deref(),
+        None,
+        Some(session_id.0),
+        Some(recording_id.0),
+        None,
+        None,
+        format!("network:upload:recording:{recording_id}:in"),
+    )
+    .await;
     Ok(Json(json!({
         "id": id,
         "size_bytes": size_bytes,

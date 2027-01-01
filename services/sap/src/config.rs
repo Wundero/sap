@@ -3,8 +3,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use sap_audio_store::{AudioDestinationInfo, AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{ModelPolicy, ReplicaCount};
+use sap_domain::{NetworkClass, NetworkClassifier};
 use sap_processing::{
     ComplianceLevel, CompliancePolicy, ConfidenceConfig, DeploymentCompliance, LoudnessConfig,
     ModelRegistry, PipelineSpec, S3WeightConfig, ValidatedPipeline,
@@ -63,6 +64,7 @@ pub struct Config {
     /// Setting keys or prefixes locked to this deployment file.
     pub settings_locked: Vec<String>,
     pub usage: UsageConfig,
+    pub network: NetworkClassifier,
 }
 
 /// Usage-ledger detail and rollup retention settings.
@@ -278,6 +280,16 @@ struct FileConfig {
     #[serde(default)]
     settings: SettingsFileConfig,
     usage: UsageFileConfig,
+    #[serde(default)]
+    network: NetworkFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct NetworkFileConfig {
+    region: Option<String>,
+    #[serde(default)]
+    same_region_hosts: Vec<String>,
+    client_class: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -359,6 +371,8 @@ struct AudioConfig {
 enum DestinationConfig {
     Local {
         root: PathBuf,
+        #[serde(default)]
+        lifecycle_days: Option<u64>,
     },
     S3 {
         endpoint: String,
@@ -367,6 +381,8 @@ enum DestinationConfig {
         access_key_id: Option<String>,
         secret_access_key: Option<String>,
         session_token: Option<String>,
+        #[serde(default)]
+        lifecycle_days: Option<u64>,
     },
 }
 
@@ -763,6 +779,7 @@ impl Config {
             return Err(format!("settings.locked names unknown setting '{entry}'"));
         }
         let usage = build_usage_config(file.usage)?;
+        let network = build_network_config(file.network)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -795,7 +812,7 @@ impl Config {
             admin_bind,
             auth_mode,
             oidc,
-            audio_stores: build_stores(file.audio)?,
+            audio_stores: build_stores(file.audio, &network)?,
             speaker_sources,
             api,
             worker,
@@ -842,6 +859,7 @@ impl Config {
             tenant_default_limits,
             settings_locked,
             usage,
+            network,
         })
     }
 }
@@ -1380,18 +1398,67 @@ fn load_toml(path: &Path) -> Result<FileConfig, String> {
     toml::from_str(&contents).map_err(|error| format!("parse config: {error}"))
 }
 
-fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
+fn build_network_config(config: NetworkFileConfig) -> Result<NetworkClassifier, String> {
+    let region = std::env::var("SAP_NETWORK_REGION")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or(config.region);
+    let mut same_region_hosts = config.same_region_hosts;
+    if let Ok(value) = std::env::var("SAP_NETWORK_SAME_REGION_HOSTS")
+        && !value.trim().is_empty()
+    {
+        same_region_hosts.extend(
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    let mut classifier = NetworkClassifier::new(region, same_region_hosts);
+    if let Some(class) = config.client_class {
+        classifier.set_client_class_from_str(&class)?;
+    }
+    if let Ok(class) = std::env::var("SAP_CLIENT_NETWORK_CLASS")
+        && !class.trim().is_empty()
+    {
+        classifier.set_client_class_from_str(&class)?;
+    }
+    Ok(classifier)
+}
+
+fn build_stores(
+    audio: AudioConfig,
+    classifier: &NetworkClassifier,
+) -> Result<AudioStoreRegistry, String> {
     let mut stores: HashMap<String, Arc<dyn AudioStore>> = HashMap::new();
+    let mut metadata: HashMap<String, AudioDestinationInfo> = HashMap::new();
     let mut destinations = audio.destinations;
     if destinations.is_empty() {
         let root = std::env::var("SAP_AUDIO_DIR")
             .unwrap_or_else(|_| "./data/audio".into())
             .into();
-        destinations.insert("local".into(), DestinationConfig::Local { root });
+        destinations.insert(
+            "local".into(),
+            DestinationConfig::Local {
+                root,
+                lifecycle_days: None,
+            },
+        );
     }
     for (name, destination) in destinations {
-        let store: Arc<dyn AudioStore> = match destination {
-            DestinationConfig::Local { root } => Arc::new(LocalAudioStore::new(root)),
+        let (store, info): (Arc<dyn AudioStore>, AudioDestinationInfo) = match destination {
+            DestinationConfig::Local {
+                root,
+                lifecycle_days,
+            } => (
+                Arc::new(LocalAudioStore::new(root)),
+                AudioDestinationInfo {
+                    remote: false,
+                    network_class: NetworkClass::SameRegion,
+                    lifecycle_seconds: lifecycle_days.map(|days| days.saturating_mul(86_400)),
+                },
+            ),
             DestinationConfig::S3 {
                 endpoint,
                 bucket,
@@ -1399,6 +1466,7 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
                 access_key_id,
                 secret_access_key,
                 session_token,
+                lifecycle_days,
             } => {
                 let credentials = match (access_key_id, secret_access_key) {
                     (Some(access_key_id), Some(secret_access_key)) => {
@@ -1423,18 +1491,27 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
                         ));
                     }
                 };
-                Arc::new(
-                    sap_audio_store::S3AudioStore::new_with_optional_credentials(
-                        endpoint,
-                        bucket,
-                        region,
-                        credentials,
-                    )
-                    .map_err(|error| format!("destination '{name}': {error}"))?,
+                let network_class = classifier.classify_url(&endpoint);
+                (
+                    Arc::new(
+                        sap_audio_store::S3AudioStore::new_with_optional_credentials(
+                            endpoint,
+                            bucket,
+                            region,
+                            credentials,
+                        )
+                        .map_err(|error| format!("destination '{name}': {error}"))?,
+                    ),
+                    AudioDestinationInfo {
+                        remote: true,
+                        network_class,
+                        lifecycle_seconds: lifecycle_days.map(|days| days.saturating_mul(86_400)),
+                    },
                 )
             }
         };
-        stores.insert(name, store);
+        stores.insert(name.clone(), store);
+        metadata.insert(name, info);
     }
     let default = std::env::var("SAP_DEFAULT_DESTINATION")
         .ok()
@@ -1446,7 +1523,9 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
                 stores.keys().next().cloned().unwrap_or_default()
             }
         });
-    AudioStoreRegistry::new(default, stores).map_err(|error| error.to_string())
+    Ok(AudioStoreRegistry::new(default, stores)
+        .map_err(|error| error.to_string())?
+        .with_metadata(metadata, classifier.clone()))
 }
 
 #[cfg(test)]
@@ -1784,7 +1863,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let registry = build_stores(config.audio).unwrap();
+        let registry = build_stores(config.audio, &NetworkClassifier::default()).unwrap();
         assert_eq!(registry.default_name(), "archive");
         assert!(registry.contains("local"));
         assert!(registry.contains("archive"));
@@ -2293,7 +2372,7 @@ sha256 = "{}"
             "#,
         )
         .unwrap();
-        let registry = build_stores(config.audio).unwrap();
+        let registry = build_stores(config.audio, &NetworkClassifier::default()).unwrap();
         assert!(registry.contains("archive"));
     }
 
@@ -2324,7 +2403,7 @@ sha256 = "{}"
                 "#
             ))
             .unwrap();
-            let error = match build_stores(config.audio) {
+            let error = match build_stores(config.audio, &NetworkClassifier::default()) {
                 Ok(_) => panic!("expected configuration error for {fields}"),
                 Err(error) => error,
             };

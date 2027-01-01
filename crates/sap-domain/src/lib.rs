@@ -3,6 +3,7 @@
 mod correction;
 mod identity;
 mod keyterms;
+mod network;
 mod recording;
 mod session;
 mod speakers;
@@ -23,6 +24,7 @@ pub use keyterms::{
     MAX_FIND_REPLACE_VALUE_CHARS, MAX_KEYTERM_CHARS, MAX_KEYTERMS, MAX_KEYTERMS_TOTAL_CHARS,
     MAX_PROMPT_CHARS, PREMADE_MODES, validate_find_replace, validate_keyterms, validate_prompt,
 };
+pub use network::{NetworkClass, NetworkClassifier, NetworkDirection, ObjectRequestKind};
 pub use recording::{
     MAX_TRACK_RELATIONSHIPS, RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus,
     TrackRef, TrackRelationship, derive_recording_status, validate_track_relationships,

@@ -361,6 +361,17 @@ pub(crate) async fn add_sample(
     .await?;
     let audio_id = AudioObjectId::new();
     let key = format!("speakers/{speaker_id}/samples/{audio_id}");
+    crate::metering::begin_object_upload(
+        &state.store,
+        owner,
+        user_ref.as_deref(),
+        &destination,
+        &key,
+        sap_store::StorageObjectKind::Audio,
+        None,
+        None,
+    )
+    .await;
     let mut reader: &[u8] = &bytes;
     let stored = audio_store
         .put(&key, &mut reader)
@@ -388,12 +399,13 @@ pub(crate) async fn add_sample(
         Ok(embedding) => embedding,
         Err(error) => {
             let _ = audio_store.delete(&key).await;
+            let _ = state.store.abort_storage_object(&destination, &key).await;
             return Err(ApiError::BadRequest(format!("embedding failed: {error}")));
         }
     };
     let audio = AudioObject {
         id: audio_id,
-        destination,
+        destination: destination.clone(),
         object_key: key.clone(),
         media_type,
         size_bytes: i64::try_from(stored.size)
@@ -407,6 +419,7 @@ pub(crate) async fn add_sample(
         Ok(id) => id,
         Err(error) => {
             let _ = audio_store.delete(&key).await;
+            let _ = state.store.abort_storage_object(&destination, &key).await;
             return Err(ApiError::from(error));
         }
     };
@@ -435,6 +448,27 @@ pub(crate) async fn add_sample(
         .store
         .append_usage_records(&[embed_usage, upload_usage])
         .await?;
+    let _ = state
+        .store
+        .record_network_transfer(&sap_store::NetworkTransfer {
+            owner,
+            category: "upload".into(),
+            direction: sap_domain::NetworkDirection::In,
+            class: state.audio_stores.classifier().client_class,
+            bytes: bytes.len() as u64,
+            destination: None,
+            user_ref,
+            job_id: None,
+            session_id: None,
+            recording_id: None,
+            conversation_id: None,
+            idempotency_key: format!("network:upload_speaker_sample:{}:in", audio_id.0),
+            occurred_at: None,
+            machine: None,
+            model: None,
+            quality: sap_domain::UsageQuality::Measured,
+        })
+        .await;
     reservation.commit().await?;
     Ok(Json(json!({"id": sample_id, "audio_id": audio_id})))
 }

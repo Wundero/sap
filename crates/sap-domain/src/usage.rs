@@ -331,7 +331,38 @@ pub const METERED_OPERATIONS: &[MeteredOperationSpec] = &[
         dimensions: &[dimensions::ITEMS],
     },
     MeteredOperationSpec {
+        operation: "storage_audio",
+        description: "Stored audio object byte-hours until actual deletion",
+        dimensions: &[dimensions::BYTE_HOURS],
+    },
+    MeteredOperationSpec {
+        operation: "storage_multipart",
+        description: "Incomplete or abandoned multipart upload byte-hours until cleanup",
+        dimensions: &[dimensions::BYTE_HOURS],
+    },
+    MeteredOperationSpec {
+        operation: "storage_object_request",
+        description: "Object storage requests counted by write, read, and list",
+        dimensions: &[dimensions::OBJECT_REQUESTS],
+    },
+    MeteredOperationSpec {
+        operation: "network_transfer",
+        description: "Network bytes transferred by direction and destination class",
+        dimensions: &[dimensions::NETWORK_BYTES],
+    },
+    MeteredOperationSpec {
+        operation: "temporary_disk",
+        description: "Temporary audio disk byte-hours attributed to a tenant job",
+        dimensions: &[dimensions::BYTE_HOURS],
+    },
+    MeteredOperationSpec {
+        operation: "shared_storage",
+        description: "Shared database and model cache storage (overhead)",
+        dimensions: &[dimensions::BYTE_HOURS],
+    },
+    MeteredOperationSpec {
         operation: "shared_service",
+
         description: "Shared deployment service work (overhead)",
         dimensions: &[
             dimensions::ITEMS,

@@ -142,6 +142,19 @@ pub async fn store_chunk(
     session_id: SessionId,
     chunk: &UploadChunk<'_>,
 ) -> Result<Value, UploadError> {
+    store_chunk_inner(state, owner, user_ref, session_id, chunk, true).await
+}
+
+/// Stores one checked chunk; WebSocket transports pass `record_network = false`
+/// because the socket meter already records protocol bytes.
+pub(crate) async fn store_chunk_inner(
+    state: &AppState,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
+    session_id: SessionId,
+    chunk: &UploadChunk<'_>,
+    record_network: bool,
+) -> Result<Value, UploadError> {
     let session = state
         .store
         .get_session(owner, session_id)
@@ -174,6 +187,7 @@ pub async fn store_chunk(
                 session_id,
                 chunk,
                 existing.size_bytes,
+                record_network,
             )
             .await?;
             return ack_for_progress(state, owner, session_id, chunk).await;
@@ -217,6 +231,7 @@ pub async fn store_chunk(
                     session_id,
                     chunk,
                     existing.size_bytes,
+                    record_network,
                 )
                 .await?;
                 return ack_for_progress(state, owner, session_id, chunk).await;
@@ -257,11 +272,26 @@ pub async fn store_chunk(
         sequence = chunk.sequence_index,
         id = uuid::Uuid::new_v4()
     );
+    crate::metering::begin_object_upload(
+        &state.store,
+        owner,
+        user_ref,
+        &session.destination,
+        &key,
+        sap_store::StorageObjectKind::SessionChunk,
+        Some(session_id),
+        None,
+    )
+    .await;
     let mut reader = chunk.payload;
     let stored = match audio_store.put(&key, &mut reader).await {
         Ok(stored) => stored,
         Err(error) => {
             let _ = audio_store.delete(&key).await;
+            let _ = state
+                .store
+                .abort_storage_object(&session.destination, &key)
+                .await;
             return Err(UploadError::protocol("store_failed", error.to_string()));
         }
     };
@@ -269,6 +299,10 @@ pub async fn store_chunk(
         Ok(size) => size,
         Err(_) => {
             let _ = audio_store.delete(&key).await;
+            let _ = state
+                .store
+                .abort_storage_object(&session.destination, &key)
+                .await;
             return Err(UploadError::fatal("chunk_too_large", "chunk is too large"));
         }
     };
@@ -289,6 +323,10 @@ pub async fn store_chunk(
         Ok(true) => {}
         Ok(false) => {
             let _ = audio_store.delete(&key).await;
+            let _ = state
+                .store
+                .abort_storage_object(&session.destination, &key)
+                .await;
             let existing = state
                 .store
                 .get_session_chunk(
@@ -304,7 +342,16 @@ pub async fn store_chunk(
                 && existing.size_bytes == size
                 && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
             {
-                append_chunk_usage(state, owner, user_ref, session_id, chunk, size).await?;
+                append_chunk_usage(
+                    state,
+                    owner,
+                    user_ref,
+                    session_id,
+                    chunk,
+                    size,
+                    record_network,
+                )
+                .await?;
                 return ack_for_progress(state, owner, session_id, chunk).await;
             }
             return Err(UploadError::protocol(
@@ -314,6 +361,10 @@ pub async fn store_chunk(
         }
         Err(error) => {
             let _ = audio_store.delete(&key).await;
+            let _ = state
+                .store
+                .abort_storage_object(&session.destination, &key)
+                .await;
             return Err(match error {
                 sap_store::StoreError::Validation(message) => UploadError::fatal("closed", message),
                 sap_store::StoreError::Database(ref database)
@@ -329,10 +380,20 @@ pub async fn store_chunk(
         }
     }
     reservation.commit().await.map_err(upload_error)?;
-    append_chunk_usage(state, owner, user_ref, session_id, chunk, size).await?;
+    append_chunk_usage(
+        state,
+        owner,
+        user_ref,
+        session_id,
+        chunk,
+        size,
+        record_network,
+    )
+    .await?;
     ack_for_progress(state, owner, session_id, chunk).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn append_chunk_usage(
     state: &AppState,
     owner: ResourceOwner,
@@ -340,6 +401,7 @@ async fn append_chunk_usage(
     session_id: SessionId,
     chunk: &UploadChunk<'_>,
     size: i64,
+    record_network: bool,
 ) -> Result<(), UploadError> {
     state
         .store
@@ -360,6 +422,34 @@ async fn append_chunk_usage(
         )
         .await
         .map_err(|error| UploadError::fatal("store_error", error.to_string()))?;
+    if record_network {
+        let record = sap_store::NetworkTransfer {
+            owner,
+            category: "upload".into(),
+            direction: sap_domain::NetworkDirection::In,
+            class: state.audio_stores.classifier().client_class,
+            bytes: u64::try_from(size).unwrap_or(0),
+            destination: None,
+            user_ref: user_ref.map(str::to_owned),
+            job_id: None,
+            session_id: Some(session_id.0),
+            recording_id: None,
+            conversation_id: None,
+            idempotency_key: format!(
+                "network:upload_chunk:{}:{}:{}:{}:in",
+                session_id.0, chunk.stream_id, chunk.channel_index, chunk.sequence_index
+            ),
+            occurred_at: None,
+            machine: None,
+            model: None,
+            quality: sap_domain::UsageQuality::Measured,
+        };
+        state
+            .store
+            .record_network_transfer(&record)
+            .await
+            .map_err(|error| UploadError::fatal("store_error", error.to_string()))?;
+    }
     Ok(())
 }
 

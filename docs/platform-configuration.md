@@ -434,9 +434,20 @@ audio_snippet_column = "audio"
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
   See [platform-deployment.md](platform-deployment.md#first-time-credential-setup) for the
   container bootstrap and app/worker key setup flow.
-- Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
-  OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
-  resource routes require the caller's app ownership and scopes.
+- Use the sysadmin API to manage tenants (lifecycle and limits), apps, API keys, quota
+  policies, allowed upload destinations, speaker sources, OIDC mappings, worker credentials,
+  and scoped admin credentials. `POST /v1/admin/credentials` creates a distinct panel
+  credential with `read_only`, `billing`, `tenants`, `settings`, or `full` scope; existing
+  unscoped sysadmin keys keep full access. Send `X-Sap-Actor` with the signed-in person's
+  identifier to record both credential and reported actor in admin audit entries. Admin
+  reads for `admin_audit` and `model_audit` are at `GET /v1/admin/audit` and
+  `GET /v1/admin/model-audit`.
+- Set `SAP_ADMIN_BIND` (or `[server] admin_bind`) to serve admin routes, `/admin/docs`, and
+  `/openapi/admin.json` on a separate private listener; the main listener then serves only
+  public/app routes. Leaving it unset keeps admin routes on the main listener.
+- App resources are isolated by tenant and app; resource routes require the caller's app
+  ownership and scopes. The typed admin client is generated separately from the public SDK
+  in `packages/sap-admin-sdk` from `openapi/admin.json`.
 - OIDC requires `SAP_OIDC_ISSUER`, `SAP_OIDC_AUDIENCE`, and `SAP_OIDC_JWKS_URL`.
   `SAP_OIDC_JWKS_TTL_SECONDS` defaults to 300. Subjects must be bound to an existing app
   principal before a token is accepted.
@@ -482,6 +493,6 @@ audio_snippet_column = "audio"
 API keys, grants, tickets, and OIDC mappings are stored hashed/durably in Postgres rather
 than in the configuration file. Protect process environment and config file permissions for
 secrets supplied at startup; external secret-manager references are future work. See
-[auth-and-quotas.md](auth-and-quotas.md) for the explicit deferred-items list (audit read
-API, OIDC mapping disable/key rotation overlap, WebSocket message-rate limits, connection
-rate limits, and model circuit breakers).
+[auth-and-quotas.md](auth-and-quotas.md) for the explicit deferred-items list (OAuth token
+issuance, WebSocket message-rate limits, connection rate limits, and model circuit
+breakers).

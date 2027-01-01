@@ -1,5 +1,6 @@
 //! Postgres persistence and transactional work claiming.
 
+mod admin;
 mod audit;
 mod auth;
 mod corrections;
@@ -11,6 +12,10 @@ mod recordings;
 mod tenants;
 mod webhooks;
 
+pub use admin::{
+    AdminAuditFilter, AdminAuditRecord, AdminKeyFilter, AdminKeyRecord, AppRecord, NewAdminAudit,
+    OidcIdentityRecord, QuotaPolicyFilter, QuotaPolicyRecord,
+};
 pub use audit::{
     AuditChainBreak, AuditOutboxEntry, AuditQuery, AuditVerification, ModelAuditRecord,
     NewModelAuditRecord, append_model_audit_tx,
@@ -94,6 +99,15 @@ pub enum StoreError {
         /// True for a permanent zero-limit policy.
         hard: bool,
     },
+}
+
+pub(crate) fn map_constraint_error(error: sqlx::Error, message: &str) -> StoreError {
+    if let Some(database) = error.as_database_error()
+        && matches!(database.code().as_deref(), Some("23505" | "23503"))
+    {
+        return StoreError::Conflict(message.into());
+    }
+    StoreError::Database(error)
 }
 
 /// A caller-owned speaker identity.

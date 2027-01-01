@@ -28,8 +28,9 @@ containers report healthy without opening an HTTP port.
 The same binary and image select roles with `SAP_ROLES`:
 
 - `SAP_ROLES=api` — public HTTP/WebSocket API and live processing (legacy compatible),
-  listening on `SAP_BIND` (default `0.0.0.0:8080`). Use `SAP_ROLES=api-only` (with or
-  without a separate `live` role) to keep live transcription out of API pods.
+  listening on `SAP_BIND` (default `0.0.0.0:8080`). Set `SAP_ADMIN_BIND` to a separate
+  private address to move admin routes off the main listener. Use `SAP_ROLES=api-only`
+  (with or without a separate `live` role) to keep live transcription out of API pods.
 - `SAP_ROLES=live` — live WebSocket transcription role (also serves the HTTP/WebSocket
   router so it can have its own Service); bounded by `SAP_LIVE_MAX_SESSIONS`.
 - `SAP_ROLES=correction` — rolling-correction role with its own concurrency, pending, and

@@ -12,7 +12,7 @@ use axum::http::header::WWW_AUTHENTICATE;
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use sap_domain::{AppId, PrincipalId, ResourceOwner, TenantId, TenantState};
+use sap_domain::{ApiKeyId, AppId, PrincipalId, ResourceOwner, TenantId, TenantState};
 use sap_store::Store;
 use sha2::{Digest, Sha256};
 
@@ -91,6 +91,23 @@ impl Action {
     }
 }
 
+/// Administrative access checked against an admin credential's scopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminAccess {
+    /// Read tenant, app, key, and quota resources.
+    TenantsRead,
+    /// Mutate tenant, app, key, and quota resources.
+    TenantsWrite,
+    /// Read destination, speaker source, identity, and worker key settings.
+    SettingsRead,
+    /// Mutate destination, speaker source, identity, and worker key settings.
+    SettingsWrite,
+    /// Read admin and model audit records across tenants.
+    AuditRead,
+    /// Manage admin credentials (full access only).
+    Credentials,
+}
+
 /// Coarse role attached to a credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -156,6 +173,10 @@ pub struct Caller {
     pub scopes: HashSet<String>,
     /// Present when the caller is a delegated resource grant.
     pub grant: Option<GrantBinding>,
+    /// API key credential used to authenticate, when applicable.
+    pub credential_id: Option<ApiKeyId>,
+    /// Person identifier reported by the trusted admin panel; never used for authorization.
+    pub reported_actor: Option<String>,
 }
 
 impl Caller {
@@ -183,6 +204,37 @@ impl Caller {
     /// Checks an operation that allows any valid delegated grant with permission.
     pub fn require_delegated(&self, action: Action) -> Result<(), AuthError> {
         self.check_permission(action)
+    }
+
+    /// Checks an admin operation against the credential's scoped admin access.
+    pub fn require_admin(&self, access: AdminAccess) -> Result<(), AuthError> {
+        if self.grant.is_some() || self.role != Role::Sysadmin {
+            return Err(AuthError::Forbidden);
+        }
+        // Existing sysadmin credentials created before scoped admin access have no scopes
+        // and retain full access.
+        if self.scopes.is_empty() || self.scopes.contains("full") {
+            return Ok(());
+        }
+        let allowed = match access {
+            AdminAccess::TenantsRead => {
+                self.scopes.contains("read_only") || self.scopes.contains("tenants")
+            }
+            AdminAccess::TenantsWrite => self.scopes.contains("tenants"),
+            AdminAccess::SettingsRead => {
+                self.scopes.contains("read_only") || self.scopes.contains("settings")
+            }
+            AdminAccess::SettingsWrite => self.scopes.contains("settings"),
+            AdminAccess::AuditRead => {
+                self.scopes.contains("read_only") || self.scopes.contains("billing")
+            }
+            AdminAccess::Credentials => false,
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden)
+        }
     }
 
     /// Returns whether this caller has permission for `action` without producing an error.
@@ -399,6 +451,8 @@ impl AuthService {
                 role: Role::Member,
                 scopes: all_scopes(),
                 grant: None,
+                credential_id: None,
+                reported_actor: None,
             });
         }
         let token = authorization
@@ -424,6 +478,8 @@ impl AuthService {
                 role,
                 scopes: principal.scopes.into_iter().collect(),
                 grant: None,
+                credential_id: Some(principal.key_id),
+                reported_actor: None,
             });
         }
         if token.starts_with("sapg_") {
@@ -454,6 +510,8 @@ impl AuthService {
             role,
             scopes: principal.scopes.into_iter().collect(),
             grant: None,
+            credential_id: None,
+            reported_actor: None,
         })
     }
 
@@ -503,6 +561,8 @@ impl AuthService {
             role,
             scopes: ticket.scopes.into_iter().collect(),
             grant,
+            credential_id: None,
+            reported_actor: None,
         })
     }
 
@@ -601,6 +661,8 @@ fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthErr
             user_ref: grant.user_ref,
             expires_in,
         }),
+        credential_id: None,
+        reported_actor: None,
     })
 }
 
@@ -652,6 +714,35 @@ pub fn valid_scope(scope: &str) -> bool {
     all_scopes().contains(scope)
 }
 
+/// Returns all documented admin credential scopes.
+#[must_use]
+pub fn admin_scopes() -> HashSet<String> {
+    ["read_only", "billing", "tenants", "settings", "full"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Validates an admin credential scope.
+#[must_use]
+pub fn valid_admin_scope(scope: &str) -> bool {
+    admin_scopes().contains(scope)
+}
+
+/// Validates a non-empty admin scope set and rejects mixing `full` with narrower scopes.
+pub fn validate_admin_scopes(scopes: &[String]) -> Result<(), &'static str> {
+    if scopes.is_empty() {
+        return Err("admin credential requires at least one scope");
+    }
+    if scopes.iter().any(|scope| !valid_admin_scope(scope)) {
+        return Err("unknown admin scope");
+    }
+    if scopes.iter().any(|scope| scope == "full") && scopes.len() > 1 {
+        return Err("full admin scope cannot be combined with other scopes");
+    }
+    Ok(())
+}
+
 /// Generates a high-entropy API key with a recognizable prefix.
 #[must_use]
 pub fn generate_api_key(prefix: &str) -> String {
@@ -688,6 +779,8 @@ mod tests {
             role,
             scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
             grant: None,
+            credential_id: None,
+            reported_actor: None,
         }
     }
 

@@ -25,6 +25,36 @@ pub enum RateLimitDecision {
 }
 
 impl Store {
+    /// Creates or replaces a quota/rate policy and returns its stable id.
+    pub async fn upsert_quota_policy(
+        &self,
+        tenant_id: TenantId,
+        scope_kind: &str,
+        scope_id: &str,
+        dimension: &str,
+        limit_value: i64,
+    ) -> Result<Uuid, StoreError> {
+        if !matches!(scope_kind, "tenant" | "app" | "user") || limit_value < -1 {
+            return Err(StoreError::Validation("invalid quota policy".into()));
+        }
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO quota_policies \
+             (tenant_id, scope_kind, scope_id, dimension, limit_value) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (tenant_id, scope_kind, scope_id, dimension) \
+             DO UPDATE SET limit_value = EXCLUDED.limit_value \
+             RETURNING id",
+        )
+        .bind(tenant_id.0)
+        .bind(scope_kind)
+        .bind(scope_id)
+        .bind(dimension)
+        .bind(limit_value)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
     /// Creates or replaces a quota/rate policy. A limit of `-1` means unlimited.
     pub async fn set_quota_policy(
         &self,
@@ -34,23 +64,8 @@ impl Store {
         dimension: &str,
         limit_value: i64,
     ) -> Result<(), StoreError> {
-        if !matches!(scope_kind, "tenant" | "app" | "user") || limit_value < -1 {
-            return Err(StoreError::Validation("invalid quota policy".into()));
-        }
-        sqlx::query(
-            "INSERT INTO quota_policies \
-             (tenant_id, scope_kind, scope_id, dimension, limit_value) \
-             VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (tenant_id, scope_kind, scope_id, dimension) \
-             DO UPDATE SET limit_value = EXCLUDED.limit_value",
-        )
-        .bind(tenant_id.0)
-        .bind(scope_kind)
-        .bind(scope_id)
-        .bind(dimension)
-        .bind(limit_value)
-        .execute(&self.pool)
-        .await?;
+        self.upsert_quota_policy(tenant_id, scope_kind, scope_id, dimension, limit_value)
+            .await?;
         Ok(())
     }
 

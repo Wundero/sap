@@ -83,6 +83,47 @@ for the deployment sysadmin credential).
 
 Speaker `external_id` is caller-owned and unique within an app.
 
+## Admin credentials, scopes, and audit
+
+Existing sysadmin credentials with no scopes keep full access. New deployment/panel
+credentials are created with `POST /v1/admin/credentials` and carry at least one scope:
+
+| Scope | Allows |
+|---|---|
+| `read_only` | All admin GET/list/read endpoints for tenants, apps, keys, quotas, settings, and audit |
+| `billing` | Admin and model audit reads; future billing/reporting endpoints |
+| `tenants` | Tenant lifecycle/state/limits, apps, API keys, and quota policies (read and write) |
+| `settings` | Destinations, speaker sources, identity mappings, and worker keys (read and write) |
+| `full` | Every admin operation, including admin credential management |
+
+Only `full` access can create, update, rotate, or revoke admin credentials, or widen an
+existing credential. Credentials can be rotated through an overlap window with
+`POST /v1/admin/credentials/{key_id}/rotate` or `POST /v1/admin/keys/{key_id}/rotate`
+(`overlap_seconds: 0` revokes the old key immediately) and revoked with `DELETE
+/v1/admin/credentials/{key_id}` or `DELETE /v1/admin/keys/{key_id}`. Secrets are returned
+only in create/rotate responses and never in list, read, or audit responses.
+
+The trusted admin panel may send a signed-in person's identifier in `X-Sap-Actor` on any
+admin request. sap validates it as a 1..=512 character opaque string, records both the API
+key id and reported actor on each audit entry, and never uses the reported actor for
+authorization.
+
+Admin resources support list/read/create/update/delete with id cursor pagination and
+conflict errors for duplicate names/mappings: tenants (including name and lifecycle),
+apps, API keys, quota policies, app destinations, app speaker sources, OIDC identity
+mappings, and worker keys. App names, OIDC subjects, user references, secrets, prompts,
+keyterms, replacement rules, webhook URLs, and contact addresses are omitted from admin
+responses. `apps/{app_id}` delete removes credentials/configuration and rejects an app that
+still has content with `409`. `GET /v1/admin/audit` and `GET /v1/admin/model-audit` read
+records across tenants with action/target/actor/tenant/model/session filters, time bounds,
+cursor pagination, and sanitized before/after values. `GET /v1/admin/audit` and model audit
+parameters only expose allowlisted fields; the admin OpenAPI document and the separate
+`packages/sap-admin-sdk` typed client stay in sync with the routes.
+
+Set `SAP_ADMIN_BIND` (or `[server] admin_bind`) to serve admin routes and `/admin/docs` on
+a separate private listener; the main API listener then omits them. Without it, the
+existing same-listener behavior is unchanged.
+
 ## HTTP authentication
 
 - `Authorization: Bearer <token>` is required on every `/v1/*` endpoint except `/health`.
@@ -219,9 +260,9 @@ key.
 
 These are intentionally not implemented yet and are documented so behavior is explicit:
 
-- OIDC identity binding currently supports existing app principals only; there is no admin
-  API to disable an OIDC mapping, list/read `admin_audit` records, or configure key rotation
-  overlap windows.
+- OIDC identity binding supports existing app principals; new tokens are not issued by sap
+  itself until the OAuth slice. Admin credential creation does not have request idempotency
+  keys; callers should resolve a conflict before retrying.
 - WebSocket message-rate limits (chunks/drafts/control frames per second) and a dedicated
   connections/minute rate dimension are not implemented. Concurrent connections are capped
   by `ws_connections`, and HTTP plus ticket handshakes use `requests_per_minute`.

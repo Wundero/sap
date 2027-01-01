@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
-use sap_domain::{JobId, ResourceOwner, SessionId};
+use sap_domain::{AppId, JobId, ResourceOwner, SessionId, TenantId};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -75,6 +75,10 @@ pub struct ModelAuditRecord {
     pub id: Uuid,
     /// Batch identifier shared by records written together.
     pub event_id: Uuid,
+    /// Owning tenant.
+    pub tenant_id: TenantId,
+    /// Owning app.
+    pub app_id: AppId,
     /// Session handled by the model, when applicable.
     pub session_id: Option<SessionId>,
     /// Job handled by the model, when applicable.
@@ -142,8 +146,14 @@ impl ModelAuditRecord {
 /// Filters for looking up audit records.
 #[derive(Debug, Clone, Default)]
 pub struct AuditQuery {
+    /// Restrict to one tenant (admin reads).
+    pub tenant_id: Option<TenantId>,
+    /// Restrict to one app (admin reads).
+    pub app_id: Option<AppId>,
     /// Restrict to one session.
     pub session_id: Option<SessionId>,
+    /// Restrict to one job.
+    pub job_id: Option<JobId>,
     /// Restrict to one model id.
     pub model_id: Option<String>,
     /// Restrict to one model checksum.
@@ -154,6 +164,12 @@ pub struct AuditQuery {
     pub override_reason: Option<String>,
     /// Restrict to one purpose/stage.
     pub purpose: Option<String>,
+    /// Only records created at or after this RFC 3339 timestamp.
+    pub after: Option<String>,
+    /// Only records created at or before this RFC 3339 timestamp.
+    pub before: Option<String>,
+    /// Return records with seq lower than this cursor.
+    pub cursor: Option<i64>,
     /// Maximum records to return.
     pub limit: i64,
 }
@@ -458,7 +474,7 @@ async fn append_sanitized_tx(
               compliance_overridden, override_reason_hash, subject_hash, \
               parameters, prev_hash, record_hash, created_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-                     $14, $15, $16, $17, $18, $19, $20, $21::timestamptz)",
+                     $14, $15, $16, $17, $18, $19, $20, $21::text::timestamptz)",
         )
         .bind(seq)
         .bind(id)
@@ -487,6 +503,8 @@ async fn append_sanitized_tx(
             seq,
             id,
             event_id,
+            tenant_id: owner.tenant_id,
+            app_id: owner.app_id,
             session_id: record.session_id,
             job_id: record.job_id,
             model_id: record.model_id.clone(),
@@ -689,7 +707,8 @@ impl Store {
             None => None,
         };
         let rows = sqlx::query(
-            "SELECT seq, id, event_id, session_id, job_id, model_id, model_version, \
+            "SELECT seq, id, event_id, tenant_id, app_id, session_id, job_id, \
+                    model_id, model_version, \
                     model_checksum, purpose, compliance_level, zero_retention, \
                     allow_foreign_residency, compliance_overridden, \
                     override_reason_hash, subject_hash, parameters, prev_hash, \
@@ -705,16 +724,32 @@ impl Store {
                AND ($6::bool IS NULL OR compliance_overridden = $6) \
                AND ($7::text IS NULL OR override_reason_hash = $7) \
                AND ($8::text IS NULL OR purpose = $8) \
-             ORDER BY seq DESC LIMIT $9",
+               AND ($9::uuid IS NULL OR job_id = $9) \
+               AND ($10::text IS NULL OR created_at >= $10::text::timestamptz) \
+               AND ($11::text IS NULL OR created_at <= $11::text::timestamptz) \
+               AND ($12::bigint IS NULL OR seq < $12) \
+             ORDER BY seq DESC LIMIT $13",
         )
-        .bind(owner.map(|owner| owner.tenant_id.0))
-        .bind(owner.map(|owner| owner.app_id.0))
+        .bind(
+            owner
+                .map(|owner| owner.tenant_id.0)
+                .or(query.tenant_id.map(|id| id.0)),
+        )
+        .bind(
+            owner
+                .map(|owner| owner.app_id.0)
+                .or(query.app_id.map(|id| id.0)),
+        )
         .bind(query.session_id.map(|id| id.0))
         .bind(query.model_id.as_deref())
         .bind(query.model_checksum.as_deref())
         .bind(query.compliance_overridden)
         .bind(override_reason_hash.as_deref())
         .bind(query.purpose.as_deref())
+        .bind(query.job_id.map(|id| id.0))
+        .bind(query.after.as_deref())
+        .bind(query.before.as_deref())
+        .bind(query.cursor)
         .bind(query.limit.clamp(1, 1000))
         .fetch_all(&self.pool)
         .await?;
@@ -1105,6 +1140,8 @@ fn record_from_row(row: sqlx::postgres::PgRow) -> Result<ModelAuditRecord, Store
         seq: row.try_get("seq")?,
         id: row.try_get("id")?,
         event_id: row.try_get("event_id")?,
+        tenant_id: TenantId(row.try_get("tenant_id")?),
+        app_id: AppId(row.try_get("app_id")?),
         session_id: row.try_get::<Option<Uuid>, _>("session_id")?.map(SessionId),
         job_id: row.try_get::<Option<Uuid>, _>("job_id")?.map(JobId),
         model_id: row.try_get("model_id")?,

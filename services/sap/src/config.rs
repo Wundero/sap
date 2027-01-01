@@ -14,6 +14,8 @@ use serde::Deserialize;
 pub struct Config {
     pub database_url: String,
     pub bind: SocketAddr,
+    /// Optional separate listener address for private admin routes.
+    pub admin_bind: Option<SocketAddr>,
     pub auth_mode: crate::auth::AuthMode,
     pub oidc: Option<crate::auth::OidcConfig>,
     pub audio_stores: AudioStoreRegistry,
@@ -372,6 +374,7 @@ struct ModelsConfig {
 #[derive(Default, Deserialize)]
 struct ServerConfig {
     bind: Option<String>,
+    admin_bind: Option<String>,
     health_bind: Option<String>,
     roles: Option<Vec<String>>,
     shutdown_timeout_seconds: Option<u64>,
@@ -594,14 +597,22 @@ impl Config {
             .unwrap_or_else(|| "0.0.0.0:8080".into())
             .parse()
             .map_err(|error| format!("invalid bind address: {error}"))?;
+        let admin_bind = build_admin_bind(
+            std::env::var("SAP_ADMIN_BIND").ok(),
+            file.server.admin_bind,
+            bind,
+        )?;
         let auth_mode = match std::env::var("SAP_AUTH_MODE").ok().as_deref() {
             None | Some("api_key") | Some("oidc") => crate::auth::AuthMode::Required,
             Some("disabled") => {
                 let explicitly_allowed = std::env::var("SAP_ALLOW_INSECURE_LOCAL")
                     .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
-                if !explicitly_allowed || !bind.ip().is_loopback() {
+                if !explicitly_allowed
+                    || !bind.ip().is_loopback()
+                    || admin_bind.is_some_and(|address| !address.ip().is_loopback())
+                {
                     return Err(
-                        "SAP_AUTH_MODE=disabled requires SAP_ALLOW_INSECURE_LOCAL=1 and a loopback bind"
+                        "SAP_AUTH_MODE=disabled requires SAP_ALLOW_INSECURE_LOCAL=1 and loopback bind addresses"
                             .into(),
                     );
                 }
@@ -884,6 +895,7 @@ impl Config {
         Ok(Self {
             database_url,
             bind,
+            admin_bind,
             auth_mode,
             oidc,
             audio_stores: build_stores(file.audio)?,
@@ -946,6 +958,28 @@ impl Config {
             health_bind,
         })
     }
+}
+
+fn build_admin_bind(
+    env_value: Option<String>,
+    file_value: Option<String>,
+    bind: SocketAddr,
+) -> Result<Option<SocketAddr>, String> {
+    let admin_bind: Option<SocketAddr> = env_value
+        .or(file_value)
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|error| format!("invalid admin bind address: {error}"))
+        })
+        .transpose()?;
+    if admin_bind == Some(bind) {
+        return Err(
+            "SAP_ADMIN_BIND/server.admin_bind must differ from the API bind address".into(),
+        );
+    }
+    Ok(admin_bind)
 }
 
 fn build_tenant_default_limits(
@@ -1847,6 +1881,25 @@ mod tests {
         })
         .unwrap_err();
         assert!(bad_name.contains("max"));
+    }
+
+    #[test]
+    fn parses_separate_admin_bind_and_rejects_same_address() {
+        let bind: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        assert_eq!(
+            build_admin_bind(Some("127.0.0.1:8081".into()), None, bind).unwrap(),
+            Some("127.0.0.1:8081".parse().unwrap())
+        );
+        assert_eq!(
+            build_admin_bind(None, Some("127.0.0.1:8082".into()), bind).unwrap(),
+            Some("127.0.0.1:8082".parse().unwrap())
+        );
+        assert_eq!(
+            build_admin_bind(None, Some(" ".into()), bind).unwrap(),
+            None
+        );
+        assert!(build_admin_bind(Some("127.0.0.1:8080".into()), None, bind).is_err());
+        assert!(build_admin_bind(Some("not-an-address".into()), None, bind).is_err());
     }
 
     #[test]

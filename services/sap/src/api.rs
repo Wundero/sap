@@ -57,11 +57,26 @@ macro_rules! register_routes {
     }};
 }
 
-#[doc(hidden)]
-pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'static str)>) {
-    let mut inventory = Vec::new();
-    let protected = register_routes!(
-        Router::<AppState>::new(),
+fn register_public_routes(
+    router: Router<AppState>,
+    inventory: &mut Vec<(&'static str, &'static str)>,
+) -> Router<AppState> {
+    register_routes!(
+        router,
+        inventory,
+        "/health" => [get: health],
+        "/ready" => [get: ready],
+        "/metrics" => [get: metrics],
+        "/openapi/public.json" => [get: crate::openapi::public_openapi],
+    )
+}
+
+fn register_non_admin_protected_routes(
+    router: Router<AppState>,
+    inventory: &mut Vec<(&'static str, &'static str)>,
+) -> Router<AppState> {
+    register_routes!(
+        router,
         inventory,
         "/v1/models" => [get: crate::models::manifest],
         "/v1/models/{model_id}/files/{file_name}" => [get: crate::models::serve_file],
@@ -162,6 +177,17 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         "/v1/webhook-deliveries/{delivery_id}/redeliver" => [
             post: crate::webhooks::redeliver
         ],
+        "/v1/cluster/metrics" => [get: cluster_metrics],
+    )
+}
+
+fn register_admin_protected_routes(
+    router: Router<AppState>,
+    inventory: &mut Vec<(&'static str, &'static str)>,
+) -> Router<AppState> {
+    register_routes!(
+        router,
+        inventory,
         "/openapi/admin.json" => [get: crate::openapi::admin_openapi],
         "/v1/admin/tenants" => [
             get: crate::admin::list_tenants,
@@ -182,41 +208,120 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
             get: crate::admin::list_tenant_keys,
             post: crate::admin::create_tenant_key
         ],
-        "/v1/admin/apps" => [post: crate::admin::create_app],
-        "/v1/admin/apps/{app_id}/keys" => [post: crate::admin::create_app_key],
-        "/v1/admin/keys/{key_id}" => [delete: crate::admin::revoke_key],
+        "/v1/admin/apps" => [
+            get: crate::admin::list_apps,
+            post: crate::admin::create_app
+        ],
+        "/v1/admin/apps/{app_id}" => [
+            get: crate::admin::get_app,
+            patch: crate::admin::update_app,
+            delete: crate::admin::delete_app
+        ],
+        "/v1/admin/apps/{app_id}/keys" => [
+            get: crate::admin::list_app_keys,
+            post: crate::admin::create_app_key
+        ],
+        "/v1/admin/keys" => [get: crate::admin::list_keys],
+        "/v1/admin/keys/{key_id}" => [
+            get: crate::admin::get_key,
+            patch: crate::admin::update_key,
+            delete: crate::admin::revoke_key
+        ],
         "/v1/admin/keys/{key_id}/rotate" => [post: crate::admin::rotate_key],
+        "/v1/admin/credentials" => [
+            get: crate::admin::list_admin_credentials,
+            post: crate::admin::create_admin_credential
+        ],
+        "/v1/admin/credentials/{key_id}" => [
+            get: crate::admin::get_admin_credential,
+            patch: crate::admin::update_admin_credential,
+            delete: crate::admin::revoke_admin_credential
+        ],
+        "/v1/admin/credentials/{key_id}/rotate" => [
+            post: crate::admin::rotate_admin_credential
+        ],
         "/v1/admin/apps/{app_id}/destinations" => [
+            get: crate::admin::list_destinations,
             post: crate::admin::allow_destination
         ],
+        "/v1/admin/apps/{app_id}/destinations/{name}" => [
+            get: crate::admin::get_destination,
+            put: crate::admin::put_destination,
+            delete: crate::admin::delete_destination
+        ],
         "/v1/admin/apps/{app_id}/speaker-sources" => [
+            get: crate::admin::list_speaker_sources,
             post: crate::admin::allow_speaker_source
         ],
-        "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
-        "/v1/admin/worker-keys" => [post: crate::admin::create_worker_key],
-        "/v1/admin/quotas" => [post: crate::admin::set_quota],
-        "/v1/cluster/metrics" => [get: cluster_metrics],
-    );
-    let protected =
-        protected.route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
-    let public = register_routes!(
-        Router::<AppState>::new(),
-        inventory,
-        "/health" => [get: health],
-        "/ready" => [get: ready],
-        "/metrics" => [get: metrics],
-        "/openapi/public.json" => [get: crate::openapi::public_openapi],
-    );
-    let router = Router::new()
-        .merge(public)
-        .merge(protected)
+        "/v1/admin/apps/{app_id}/speaker-sources/{name}" => [
+            get: crate::admin::get_speaker_source,
+            put: crate::admin::put_speaker_source,
+            delete: crate::admin::delete_speaker_source
+        ],
+        "/v1/admin/oidc-identities" => [
+            get: crate::admin::list_oidc_identities,
+            post: crate::admin::bind_oidc
+        ],
+        "/v1/admin/oidc-identities/{identity_id}" => [
+            get: crate::admin::get_oidc_identity,
+            patch: crate::admin::update_oidc_identity,
+            delete: crate::admin::delete_oidc_identity
+        ],
+        "/v1/admin/worker-keys" => [
+            get: crate::admin::list_worker_keys,
+            post: crate::admin::create_worker_key
+        ],
+        "/v1/admin/worker-keys/{key_id}" => [
+            get: crate::admin::get_worker_key,
+            patch: crate::admin::update_worker_key,
+            delete: crate::admin::revoke_worker_key
+        ],
+        "/v1/admin/worker-keys/{key_id}/rotate" => [
+            post: crate::admin::rotate_worker_key
+        ],
+        "/v1/admin/quotas" => [
+            get: crate::admin::list_quotas,
+            post: crate::admin::set_quota
+        ],
+        "/v1/admin/quotas/{policy_id}" => [
+            get: crate::admin::get_quota,
+            patch: crate::admin::update_quota,
+            delete: crate::admin::delete_quota
+        ],
+        "/v1/admin/audit" => [get: crate::admin::list_admin_audit],
+        "/v1/admin/model-audit" => [get: crate::admin::list_admin_model_audit],
+    )
+}
+
+fn attach_docs(router: Router<AppState>, admin_docs: bool) -> Router<AppState> {
+    let router = router
         .route("/docs", get(crate::docs::public_docs))
-        .route("/admin/docs", get(crate::docs::admin_docs))
         .route("/docs/assets/swagger-ui.css", get(crate::docs::swagger_css))
         .route(
             "/docs/assets/swagger-ui-bundle.js",
             get(crate::docs::swagger_bundle),
-        )
+        );
+    if admin_docs {
+        router.route("/admin/docs", get(crate::docs::admin_docs))
+    } else {
+        router
+    }
+}
+
+fn admin_auth_layer(router: Router<AppState>, state: &AppState) -> Router<AppState> {
+    router.route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
+}
+
+/// Builds the router and route inventory for same-listener serving.
+#[doc(hidden)]
+pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'static str)>) {
+    let mut inventory = Vec::new();
+    let protected = register_non_admin_protected_routes(Router::new(), &mut inventory);
+    let protected = register_admin_protected_routes(protected, &mut inventory);
+    let protected = admin_auth_layer(protected, &state);
+    let public = register_public_routes(Router::new(), &mut inventory);
+    let router = Router::new().merge(public).merge(protected);
+    let router = attach_docs(router, true)
         .layer(CorsLayer::very_permissive())
         .with_state(state);
     (router, inventory)
@@ -224,6 +329,52 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
 
 pub fn router(state: AppState) -> Router {
     router_with_inventory(state).0
+}
+
+/// Serves public and app routes only; admin routes are omitted.
+pub fn router_without_admin(state: AppState) -> Router {
+    let mut inventory = Vec::new();
+    let protected = register_non_admin_protected_routes(Router::new(), &mut inventory);
+    let protected = admin_auth_layer(protected, &state);
+    let public = register_public_routes(Router::new(), &mut inventory);
+    let router = Router::new().merge(public).merge(protected);
+    attach_docs(router, false)
+        .layer(CorsLayer::very_permissive())
+        .with_state(state)
+}
+
+/// Serves only admin routes and admin documentation on a private listener.
+pub fn admin_router(state: AppState) -> Router {
+    let mut inventory = Vec::new();
+    let protected = register_admin_protected_routes(Router::new(), &mut inventory);
+    let protected = admin_auth_layer(protected, &state);
+    let router = Router::new()
+        .merge(protected)
+        .route("/health", get(health))
+        .route("/ready", get(ready));
+    attach_docs(router, true)
+        .layer(CorsLayer::very_permissive())
+        .with_state(state)
+}
+
+fn apply_reported_actor(
+    headers: &HeaderMap,
+    caller: &mut crate::auth::Caller,
+) -> Result<(), ApiError> {
+    let Some(value) = headers.get("x-sap-actor") else {
+        return Ok(());
+    };
+    let value = value
+        .to_str()
+        .map_err(|_| ApiError::BadRequest("invalid reported actor".into()))?
+        .trim();
+    if value.is_empty() || value.chars().count() > 512 {
+        return Err(ApiError::BadRequest(
+            "reported actor must contain 1 to 512 characters".into(),
+        ));
+    }
+    caller.reported_actor = Some(value.to_owned());
+    Ok(())
 }
 
 async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
@@ -320,7 +471,10 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
     match state.auth.authenticate(authorization).await {
-        Ok(caller) => {
+        Ok(mut caller) => {
+            if let Err(error) = apply_reported_actor(request.headers(), &mut caller) {
+                return error.into_response();
+            }
             if let Ok(owner) = caller.owner() {
                 let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
                 match state

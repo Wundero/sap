@@ -46,6 +46,34 @@ pub const SAP_MODEL_BATCH_SIZE: &str = "sap.model.batch.size";
 pub const SAP_MODEL_LOAD_DURATION: &str = "sap.model.load.duration";
 /// Model invocation errors.
 pub const SAP_MODEL_ERRORS: &str = "sap.model.errors";
+/// GPU seconds attributed to model invocations.
+pub const SAP_MODEL_GPU_SECONDS: &str = "sap.model.gpu.seconds";
+/// CPU seconds used by model invocations.
+pub const SAP_MODEL_CPU_SECONDS: &str = "sap.model.cpu.seconds";
+/// GPU memory GB-seconds attributed to model invocations.
+pub const SAP_MODEL_GPU_MEMORY_GB_SECONDS: &str = "sap.model.gpu_memory.gb_seconds";
+/// RAM GB-seconds attributed to model invocations.
+pub const SAP_MODEL_RAM_GB_SECONDS: &str = "sap.model.ram.gb_seconds";
+/// Time a model request waited before execution started.
+pub const SAP_MODEL_QUEUE_DURATION: &str = "sap.model.queue.duration";
+/// Machine GPU utilization ratio (`0..=1`); zero when no GPU is present.
+pub const SAP_MACHINE_GPU_UTILIZATION: &str = "sap.machine.gpu.utilization";
+/// Machine GPU memory used in bytes.
+pub const SAP_MACHINE_GPU_MEMORY_USED: &str = "sap.machine.gpu.memory.used";
+/// Machine GPU memory total in bytes.
+pub const SAP_MACHINE_GPU_MEMORY_TOTAL: &str = "sap.machine.gpu.memory.total";
+/// Machine CPU utilization ratio (`0..=1`).
+pub const SAP_MACHINE_CPU_UTILIZATION: &str = "sap.machine.cpu.utilization";
+/// Machine memory used in bytes.
+pub const SAP_MACHINE_MEMORY_USED: &str = "sap.machine.memory.used";
+/// Machine filesystem used bytes.
+pub const SAP_MACHINE_DISK_USED: &str = "sap.machine.disk.used";
+/// Machine filesystem total bytes.
+pub const SAP_MACHINE_DISK_TOTAL: &str = "sap.machine.disk.total";
+/// Machine network bytes received.
+pub const SAP_MACHINE_NETWORK_RECEIVED: &str = "sap.machine.network.received";
+/// Machine network bytes transmitted.
+pub const SAP_MACHINE_NETWORK_TRANSMITTED: &str = "sap.machine.network.transmitted";
 /// Standard OpenTelemetry database client operation duration.
 pub const DB_CLIENT_OPERATION_DURATION: &str = "db.client.operation.duration";
 
@@ -127,6 +155,9 @@ const MODEL_ERROR_LABELS: &[&str] = &[
     "error.type",
 ];
 const DB_LABELS: &[&str] = &["db.system", "db.operation.name", "status"];
+const MACHINE_GPU_LABELS: &[&str] = &["gpu"];
+const MACHINE_DISK_LABELS: &[&str] = &["mount"];
+const MACHINE_NETWORK_LABELS: &[&str] = &["interface"];
 
 /// All metrics documented for Rust and Python services.
 pub const METRICS: &[MetricSpec] = &[
@@ -304,6 +335,118 @@ pub const METRICS: &[MetricSpec] = &[
         kind: MetricKind::Counter,
         description: "Model invocation errors.",
         allowed_labels: MODEL_ERROR_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MODEL_GPU_SECONDS,
+        unit: "s",
+        kind: MetricKind::Counter,
+        description: "GPU seconds attributed to model work.",
+        allowed_labels: MODEL_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MODEL_CPU_SECONDS,
+        unit: "s",
+        kind: MetricKind::Counter,
+        description: "CPU seconds used by model work.",
+        allowed_labels: MODEL_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MODEL_GPU_MEMORY_GB_SECONDS,
+        unit: "GB.s",
+        kind: MetricKind::Counter,
+        description: "GPU memory GB-seconds attributed to model work.",
+        allowed_labels: MODEL_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MODEL_RAM_GB_SECONDS,
+        unit: "GB.s",
+        kind: MetricKind::Counter,
+        description: "RAM GB-seconds attributed to model work.",
+        allowed_labels: MODEL_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MODEL_QUEUE_DURATION,
+        unit: "s",
+        kind: MetricKind::Histogram,
+        description: "Time a model request waited in a queue before execution.",
+        allowed_labels: MODEL_LABELS,
+        bounds: LATENCY_BUCKETS_SECONDS,
+    },
+    MetricSpec {
+        name: SAP_MACHINE_GPU_UTILIZATION,
+        unit: "1",
+        kind: MetricKind::Gauge,
+        description: "Machine GPU utilization ratio; zero when no GPU is present.",
+        allowed_labels: MACHINE_GPU_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_GPU_MEMORY_USED,
+        unit: "By",
+        kind: MetricKind::Gauge,
+        description: "Machine GPU memory used in bytes.",
+        allowed_labels: MACHINE_GPU_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_GPU_MEMORY_TOTAL,
+        unit: "By",
+        kind: MetricKind::Gauge,
+        description: "Machine GPU memory total in bytes.",
+        allowed_labels: MACHINE_GPU_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_CPU_UTILIZATION,
+        unit: "1",
+        kind: MetricKind::Gauge,
+        description: "Machine CPU utilization ratio.",
+        allowed_labels: &[],
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_MEMORY_USED,
+        unit: "By",
+        kind: MetricKind::Gauge,
+        description: "Machine memory used in bytes.",
+        allowed_labels: &[],
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_DISK_USED,
+        unit: "By",
+        kind: MetricKind::Gauge,
+        description: "Machine filesystem used bytes.",
+        allowed_labels: MACHINE_DISK_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_DISK_TOTAL,
+        unit: "By",
+        kind: MetricKind::Gauge,
+        description: "Machine filesystem total bytes.",
+        allowed_labels: MACHINE_DISK_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_NETWORK_RECEIVED,
+        unit: "By",
+        kind: MetricKind::Counter,
+        description: "Machine network bytes received.",
+        allowed_labels: MACHINE_NETWORK_LABELS,
+        bounds: &[],
+    },
+    MetricSpec {
+        name: SAP_MACHINE_NETWORK_TRANSMITTED,
+        unit: "By",
+        kind: MetricKind::Counter,
+        description: "Machine network bytes transmitted.",
+        allowed_labels: MACHINE_NETWORK_LABELS,
         bounds: &[],
     },
     MetricSpec {

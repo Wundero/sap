@@ -109,16 +109,18 @@ impl TtsService {
         text: &str,
         language: &str,
         voice: &str,
-    ) -> Result<reqwest::Response, String> {
-        let mut call = sap_telemetry::model_call::ModelCall::start(
+    ) -> Result<(reqwest::Response, sap_telemetry::model_call::ModelCall), String> {
+        let call = sap_telemetry::model_call::ModelCall::start(
             "synthesize",
             crate::telemetry::model_name_from_url(url),
             url,
         );
-        let mut request = call.attach(
-            self.client
-                .post(format!("{}/v1/audio/speech", url.trim_end_matches('/'))),
-        );
+        let mut request = call
+            .attach(
+                self.client
+                    .post(format!("{}/v1/audio/speech", url.trim_end_matches('/'))),
+            )
+            .header("x-sap-usage-stream", "1");
         if let Some(token) = &self.internal_token {
             request = request.bearer_auth(token);
         }
@@ -134,11 +136,17 @@ impl TtsService {
             .await
             .map_err(|error| error.to_string())?;
         if !response.status().is_success() {
-            call.set_error_type("http_status");
-            return Err(format!("upstream returned {}", response.status()));
+            let status = response.status();
+            let usage = response
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|value| value.get("usage").cloned())
+                .and_then(|value| serde_json::from_value(value).ok());
+            call.fail_with_usage("http_status", usage);
+            return Err(format!("upstream returned {status}"));
         }
-        call.success(None);
-        Ok(response)
+        Ok((response, call))
     }
 
     /// Starts a cancellable streaming synthesis request.
@@ -197,23 +205,43 @@ impl TtsService {
         if create_record {
             store.create_tts_request(owner, id).await?;
         }
-        let upstream = match self.open_upstream(&url, text, &language, &voice).await {
-            Ok(response) => response,
-            Err(primary_error) => {
-                let fallback = self
-                    .fallback_url
-                    .as_deref()
-                    .filter(|fallback| *fallback != url)
-                    .ok_or_else(|| TtsError::BadRequest(primary_error.clone()))?;
-                self.open_upstream(fallback, text, &language, &voice)
-                    .await
-                    .map_err(TtsError::BadRequest)?
-            }
+        let attribution = sap_telemetry::MeasurementAttribution {
+            tenant_id: Some(owner.tenant_id.0),
+            app_id: Some(owner.app_id.0),
+            resource_kind: Some("speech_request".into()),
+            resource_id: Some(id),
+            machine: Some(sap_telemetry::machine_id()),
+            key_prefix: Some(format!("tts:{id}")),
+            stage: Some("synthesize".into()),
+            ..sap_telemetry::MeasurementAttribution::default()
         };
+        let (upstream, upstream_call) =
+            match self.open_upstream(&url, text, &language, &voice).await {
+                Ok(response) => response,
+                Err(primary_error) => {
+                    let fallback = self
+                        .fallback_url
+                        .as_deref()
+                        .filter(|fallback| *fallback != url)
+                        .ok_or_else(|| TtsError::BadRequest(primary_error.clone()))?;
+                    self.open_upstream(fallback, text, &language, &voice)
+                        .await
+                        .map_err(TtsError::BadRequest)?
+                }
+            };
+        let usage_stream = upstream
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("ndjson"));
+        let mut upstream_call = Some(upstream_call);
         let mut cancel_rx = self.cancel_tx.subscribe();
-        let stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>> =
-            Box::pin(async_stream::try_stream! {
+        let stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>> = Box::pin(
+            async_stream::try_stream! {
+                use base64::Engine as _;
+                let attribution = attribution.clone();
                 let mut upstream = Box::pin(upstream.bytes_stream());
+                let mut buffer = String::new();
                 loop {
                     tokio::select! {
                         cancelled = cancel_rx.recv() => {
@@ -226,13 +254,54 @@ impl TtsService {
                         chunk = upstream.next() => {
                             let Some(chunk) = chunk else { break; };
                             match chunk {
-                                Ok(chunk) => yield chunk,
+                                Ok(chunk) => {
+                                    if usage_stream {
+                                        buffer.push_str(&String::from_utf8_lossy(&chunk));
+                                        while let Some(index) = buffer.find('\n') {
+                                            let line = buffer[..index].trim().to_owned();
+                                            buffer.drain(..=index);
+                                            if line.is_empty() {
+                                                continue;
+                                            }
+                                            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else { continue; };
+                                            match value.get("type").and_then(serde_json::Value::as_str) {
+                                                Some("audio") => {
+                                                    if let Some(data) = value.get("data").and_then(serde_json::Value::as_str)
+                                                        && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data)
+                                                    {
+                                                        yield Bytes::from(bytes);
+                                                    }
+                                                }
+                                                Some("usage") => {
+                                                    if let Some(usage) = value.get("usage").cloned()
+                                                        && let Ok(report) = serde_json::from_value::<sap_telemetry::ModelUsageReport>(usage)
+                                                    {
+                                                        if let Some(call) = upstream_call.as_mut() {
+                                                            call.suppress_report_measurement();
+                                                        }
+                                                        sap_telemetry::model_call::record_reported_usage_with_attribution(
+                                                            &report,
+                                                            attribution.clone(),
+                                                        );
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    } else {
+                                        yield chunk;
+                                    }
+                                }
                                 Err(_) => break,
                             }
                         }
                     }
                 }
-            });
+                if let Some(call) = upstream_call.take() {
+                    call.success(None);
+                }
+            },
+        );
         Ok(TtsStream {
             request_id: id,
             stream,

@@ -8,6 +8,7 @@ mod grants;
 mod idempotency;
 mod ledger;
 mod lifecycle;
+mod machines;
 mod ops;
 mod performance;
 mod quotas;
@@ -34,6 +35,7 @@ pub use idempotency::{IdempotentClaim, IdempotentResponse};
 pub(crate) use ledger::append_usage_tx;
 pub use ledger::{NewUsageRecord, UsageRollupRebuild, resolve_app_user_in_tx};
 pub use lifecycle::{ModelPromotion, ModelVersionRecord};
+pub use machines::{MachineHeartbeatRecord, MachineHourReconciliation};
 pub use ops::{
     AdminJobFilter, AdminJobModelRecord, AdminJobRecord, AdminModelEvaluationFilter,
     AdminModelEvaluationRecord, AdminModelShadowFilter, AdminModelShadowRecord,

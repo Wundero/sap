@@ -75,3 +75,17 @@ pub async fn track_http_request(request: Request, next: Next) -> Response {
 pub fn is_error_status(status: StatusCode) -> bool {
     status.is_client_error() || status.is_server_error()
 }
+
+use crate::usage::{MODEL_USAGE_CONTRACT_HEADER, MODEL_USAGE_CONTRACT_VERSION};
+
+/// Adds the model usage contract version header to every response.
+pub async fn add_usage_contract_header(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if let Ok(value) = axum::http::HeaderValue::from_str(&MODEL_USAGE_CONTRACT_VERSION.to_string())
+    {
+        response
+            .headers_mut()
+            .insert(MODEL_USAGE_CONTRACT_HEADER, value);
+    }
+    response
+}

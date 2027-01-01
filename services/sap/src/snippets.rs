@@ -366,12 +366,24 @@ pub(crate) async fn add_sample(
         .put(&key, &mut reader)
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
-    let embedding = match embedder
-        .embed(AudioInput {
+    let attribution = sap_telemetry::MeasurementAttribution {
+        tenant_id: Some(owner.tenant_id.0),
+        app_id: Some(owner.app_id.0),
+        user_ref: user_ref.clone(),
+        resource_kind: Some("speaker".into()),
+        resource_id: Some(speaker_id.0),
+        machine: Some(sap_telemetry::machine_id()),
+        key_prefix: Some(format!("embed:{}", audio_id.0)),
+        ..sap_telemetry::MeasurementAttribution::default()
+    };
+    let embedding = match sap_telemetry::with_measurement_attribution(
+        attribution,
+        embedder.embed(AudioInput {
             bytes: &bytes,
             media_type: &media_type,
-        })
-        .await
+        }),
+    )
+    .await
     {
         Ok(embedding) => embedding,
         Err(error) => {

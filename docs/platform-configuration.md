@@ -364,6 +364,19 @@ audio_snippet_column = "audio"
   [platform-kubernetes.md](platform-kubernetes.md) for the Helm setup.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
+- `SAP_MACHINE_ID` overrides the stable machine identifier (default
+  `/etc/machine-id`, else hostname). `SAP_INSTANCE_TYPE` labels the instance type
+  in machine heartbeats. `SAP_MACHINE_HEARTBEAT_SECONDS` (default `60`) and
+  `SAP_MACHINE_METRICS_INTERVAL_SECONDS` control heartbeat/machine metric
+  sampling; machine heartbeats persist hardware, GPUs, uptime and reconcile
+  attributed plus idle time to uptime per machine and hour.
+- `SAP_GPU_DEVICE_SHARE` (or `SAP_GPU_SHARE`) pins the GPU share claimed by one
+  service (`0..=1`); when unset, services divide the device by the number of
+  active compute processes reported by `nvidia-smi`. `SAP_MODEL_USES_GPU`
+  overrides whether a Rust model service reports GPU execution; CPU-only hosts
+  report zero GPU use. `SAP_USAGE_INTERVAL_SECONDS` (default `5`) controls
+  streaming usage interval reports. Model memory estimates without a measurement
+  use `SAP_MODEL_RAM_GB` and `SAP_MODEL_GPU_MEMORY_GB`.
 - `[usage]` sets independent retention for durable usage detail records
   (`SAP_USAGE_DETAIL_RETENTION_SECONDS`) and hourly/daily usage rollups
   (`SAP_USAGE_ROLLUP_RETENTION_SECONDS`); `0` keeps that data. App-key requests can carry

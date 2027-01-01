@@ -129,12 +129,35 @@ impl Transcriber for GpuTranscriber {
             return Err(TranscribeError::new(message));
         }
         let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
+        let sample_count = u32::try_from(pcm.len()).unwrap_or(u32::MAX);
+        let audio_seconds = f64::from(sample_count) / 16_000.0;
         let bytes = pcm16_to_f32_le(&pcm);
-        let mut transcript = self
+        let tracker = sap_telemetry::usage::service_tracker(
+            format!("transcribe:{}", self.model_id),
+            sap_telemetry::usage::env_uses_gpu(true),
+            sap_telemetry::BatchBasis::AudioSeconds,
+        );
+        let ticket = tracker.begin(audio_seconds.max(1e-6), 0.0);
+        let result = self
             .supervisor
             .transcribe(&self.model_id, bytes, clip_policy_for(policy))
-            .await
-            .map_err(|error| TranscribeError::new(error.to_string()))?;
+            .await;
+        let report = tracker.finish(
+            ticket,
+            "transcribe",
+            &self.model_id,
+            Some(self.info.version.clone()),
+            Some(audio_seconds),
+            None,
+            if result.is_ok() {
+                sap_telemetry::MeasurementOutcome::Succeeded
+            } else {
+                sap_telemetry::MeasurementOutcome::Failed
+            },
+            result.as_ref().err().map(|_| "model_error"),
+        );
+        sap_telemetry::model_call::record_reported_usage(&report);
+        let mut transcript = result.map_err(|error| TranscribeError::new(error.to_string()))?;
         ensure_model_provenance(&mut transcript, &self.models(), ModelPurpose::Asr);
         Ok(transcript)
     }

@@ -358,9 +358,23 @@ async def health():
 
 
 @app.post("/v1/audio/speech")
-async def audio_speech(request: SpeechRequest):
+async def audio_speech(request: SpeechRequest, http_request: Request):
+    started = time.perf_counter()
+
+    def failed(status: int, detail: str, error_type: str):
+        return JSONResponse(
+            status_code=status,
+            content={
+                "detail": detail,
+                "error": error_type,
+                "usage": telemetry.estimate_usage_report(
+                    "synthesize", "chatterbox", started, error_type=error_type
+                ),
+            },
+        )
+
     if not request.input.strip():
-        raise HTTPException(status_code=400, detail="Input text is empty")
+        return failed(400, "Input text is empty", "invalid_request")
 
     target = resolve_checkpoint(request.language)
     with _engine_lock:
@@ -376,15 +390,26 @@ async def audio_speech(request: SpeechRequest):
     with _engine_lock:
         ready = model_loaded and engine is not None and engine_path == target
     if not ready:
-        raise HTTPException(status_code=503, detail="Model not loaded")
+        return failed(503, "Model not loaded", "model_not_loaded")
 
     if request.response_format not in ("wav", "ogg"):
-        raise HTTPException(
-            status_code=400,
-            detail="response_format must be 'wav' or 'ogg'",
-        )
+        return failed(400, "response_format must be 'wav' or 'ogg'", "invalid_request")
 
     media_type = "audio/wav" if request.response_format == "wav" else "audio/ogg"
+    tracker = telemetry.service_tracker("synthesize:chatterbox", True, "characters")
+    if (http_request.headers.get("x-sap-usage-stream") or "").strip() in ("1", "true", "events"):
+        return StreamingResponse(
+            telemetry.wrap_usage_audio_stream(
+                synthesize(request.input, request.voice, request.language,
+                           request.response_format),
+                "synthesize",
+                "chatterbox",
+                24000,
+                tracker,
+                weight=max(1.0, float(len(request.input))),
+            ),
+            media_type="application/x-ndjson",
+        )
     return StreamingResponse(
         telemetry.wrap_audio_stream(
             synthesize(request.input, request.voice, request.language,

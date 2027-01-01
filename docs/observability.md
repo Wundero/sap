@@ -70,6 +70,20 @@ bounds; latency uses the standard 5 ms–300 s bounds).
 | `sap.model.batch.size` | `1` | histogram | `gen_ai.operation.name`, `gen_ai.request.model` |
 | `sap.model.load.duration` | `s` | histogram | `gen_ai.request.model`, `status` |
 | `sap.model.errors` | `1` | counter | `gen_ai.operation.name`, `gen_ai.request.model`, `error.type` |
+| `sap.model.gpu.seconds` | `s` | counter | `gen_ai.operation.name`, `gen_ai.request.model` |
+| `sap.model.cpu.seconds` | `s` | counter | `gen_ai.operation.name`, `gen_ai.request.model` |
+| `sap.model.gpu_memory.gb_seconds` | `GB.s` | counter | `gen_ai.operation.name`, `gen_ai.request.model` |
+| `sap.model.ram.gb_seconds` | `GB.s` | counter | `gen_ai.operation.name`, `gen_ai.request.model` |
+| `sap.model.queue.duration` | `s` | histogram | `gen_ai.operation.name`, `gen_ai.request.model` |
+| `sap.machine.gpu.utilization` | `1` | gauge | `gpu` |
+| `sap.machine.gpu.memory.used` | `By` | gauge | `gpu` |
+| `sap.machine.gpu.memory.total` | `By` | gauge | `gpu` |
+| `sap.machine.cpu.utilization` | `1` | gauge | — |
+| `sap.machine.memory.used` | `By` | gauge | — |
+| `sap.machine.disk.used` | `By` | gauge | `mount` |
+| `sap.machine.disk.total` | `By` | gauge | `mount` |
+| `sap.machine.network.received` | `By` | counter | `interface` |
+| `sap.machine.network.transmitted` | `By` | counter | `interface` |
 | `db.client.operation.duration` | `s` | histogram | `db.system`, `db.operation.name`, `status` |
 
 Coverage in this slice:
@@ -86,12 +100,25 @@ Coverage in this slice:
 - **Models**: outbound model calls record GenAI client spans/duration,
   audio seconds, throughput, batch size, errors and trace propagation. Rust and
   Python model services record GenAI server duration, audio seconds,
-  throughput, batch size, load time and errors. Batch size is `1` for current
-  request-level calls; #107 replaces it with the versioned measurement contract.
+  throughput, batch size, load time and errors. Model services also return the
+  versioned measurement contract (`docs/model-usage-contract.md`) with batch
+  sizes and resource measurements; the server records those counters and parses
+  the contract into the ledger.
 - **Database**: key store operations (`create_job`, `get_job`, `complete`,
   `fail`) emit standard database client spans and duration histograms.
-- **Machine metrics** (GPU, GPU memory, CPU, RAM, disk, network) and detailed
-  model-service GPU/CPU/memory attribution remain for #107.
+- **Model resources**: model services and in-process paths return the versioned
+  usage contract (`docs/model-usage-contract.md`) and emit GPU/CPU/RAM/GPU-memory
+  counters, queue duration and batch size. Shared batches divide execution time
+  by audio length, tokens or characters; shared model memory is divided among
+  active requests; missing GPU hardware reports zero. The server parses the
+  report (including failures and streaming intervals) into the ledger through
+  the measurement seam.
+- **Machine**: GPU/GPU-memory/CPU/RAM/disk/network gauges and counters are
+  sampled on the server and model services (missing GPU reports `gpu="none"`
+  with zero values), and machine heartbeats persist stable machine ID,
+  hardware, instance type and uptime for hourly attributed-plus-idle
+  reconciliation. Several services sharing one GPU divide the device share
+  (`SAP_GPU_DEVICE_SHARE` or `1 / active processes`).
 
 ## Tracing
 
@@ -157,11 +184,11 @@ Summary rows also carry `service_name`, `service_role`, `unit`, `kind`,
 canonical `labels` JSON and `labels_key`, and histogram bounds. Gauge/counter
 rows keep observation count, sum, min and max; histogram rows keep non-cumulative
 bucket counts. Failed flushes are retried without affecting request handling.
-The server role persists API, live, queue/job/stage, database and outbound model
-call metrics. Model-service self-observed metrics (model load time and
-server-side request duration) use the same names/units and are exported when
-OTLP/Prometheus is configured; #107's returned measurement contract will also
-persist model-service internal measurements with work results.
+The server role persists API, live, queue/job/stage, database, machine and
+outbound model call metrics. Model-service self-observed metrics (model load
+time, server-side request duration and resource counters) use the same
+names/units and are exported when OTLP/Prometheus is configured; the returned
+measurement contract is also parsed and persisted with work results.
 
 ## Measurement seam
 

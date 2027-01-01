@@ -14,7 +14,7 @@ pub use engine::{AsrEngine, SherpaAsrEngine};
 
 #[cfg(test)]
 pub use engine::MockAsrEngine;
-pub use types::{AsrResult, TokenInfo, TranscribeResponse};
+pub use types::{AsrResult, ErrorResponse, TokenInfo, TranscribeResponse};
 pub use wav::decode_wav;
 
 use axum::{
@@ -27,6 +27,8 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Json, Response},
 };
+use sap_telemetry::measurement::MeasurementOutcome;
+use sap_telemetry::usage::{BatchBasis, ModelUsageReport};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -80,64 +82,144 @@ pub async fn health() -> (StatusCode, &'static str) {
     (StatusCode::OK, "ok")
 }
 
+const MODEL: &str = "whisper-large-v3";
+
+fn tracker() -> std::sync::Arc<sap_telemetry::UsageTracker> {
+    sap_telemetry::usage::service_tracker(
+        "transcribe:whisper-large-v3",
+        sap_telemetry::usage::env_uses_gpu(false),
+        BatchBasis::AudioSeconds,
+    )
+}
+
+fn error_response(
+    status: StatusCode,
+    error: impl Into<String>,
+) -> (StatusCode, Json<ErrorResponse>) {
+    let report = ModelUsageReport::estimate(
+        "transcribe",
+        MODEL,
+        None,
+        0.0,
+        0.0,
+        MeasurementOutcome::Failed,
+        Some("invalid_request"),
+    );
+    (
+        status,
+        Json(ErrorResponse {
+            error: error.into(),
+            usage: report,
+        }),
+    )
+}
+
 /// Transcribe handler: decode WAV bytes and run the ASR engine.
 #[tracing::instrument(skip(state, body))]
+#[allow(clippy::result_large_err)]
 pub async fn transcribe(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
+) -> Result<Json<TranscribeResponse>, (StatusCode, Json<ErrorResponse>)> {
     let language = headers
         .get("X-Language")
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("auto"))
         .unwrap_or("");
 
-    let (samples, sample_rate) = decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+    let (samples, sample_rate) =
+        decode_wav(&body).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?;
     let trimmed = sap_audio::io::trim_near_silent_edges_with_offset(
         &samples,
         u32::try_from(sample_rate).unwrap_or(16_000),
         sap_audio::io::EDGE_KEEP_MS,
     );
+    let audio_seconds =
+        (sample_rate > 0).then(|| trimmed.samples.len() as f64 / f64::from(sample_rate));
     if trimmed.is_empty() {
+        let tracker = tracker();
+        let ticket = tracker.begin(1.0, 0.0);
+        let report = tracker.finish(
+            ticket,
+            "transcribe",
+            MODEL,
+            None,
+            Some(0.0),
+            None,
+            MeasurementOutcome::Succeeded,
+            None,
+        );
         return Ok(Json(TranscribeResponse {
             text: String::new(),
             tokens: Vec::new(),
             language: language.to_owned(),
+            usage: report,
         }));
     }
     let offset_seconds = trimmed.start_seconds();
     let original_seconds = trimmed.original_duration_seconds();
 
     let started = std::time::Instant::now();
-    let audio_seconds =
-        (sample_rate > 0).then(|| trimmed.samples.len() as f64 / f64::from(sample_rate));
-    let mut result = match state
+    let tracker = tracker();
+    let ticket = tracker.begin(audio_seconds.unwrap_or(1.0), 0.0);
+    let result = state
         .engine
         .recognize(&trimmed.samples, sample_rate, language)
-        .await
-    {
+        .await;
+    let elapsed = started.elapsed();
+    let mut result = match result {
         Ok(result) => {
-            sap_telemetry::model_call::record_server_operation(
+            let report = tracker.finish(
+                ticket,
                 "transcribe",
-                "whisper-large-v3",
-                started.elapsed(),
+                MODEL,
+                None,
                 audio_seconds,
                 None,
+                MeasurementOutcome::Succeeded,
+                None,
             );
-            result
+            sap_telemetry::model_call::record_server_operation_report(
+                "transcribe",
+                MODEL,
+                elapsed,
+                audio_seconds,
+                None,
+                report.clone(),
+            );
+            (result, report)
         }
         Err(err) => {
-            sap_telemetry::model_call::record_server_operation(
+            let report = tracker.finish(
+                ticket,
                 "transcribe",
-                "whisper-large-v3",
-                started.elapsed(),
+                MODEL,
+                None,
                 audio_seconds,
+                None,
+                MeasurementOutcome::Failed,
                 Some("model_error"),
             );
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, err));
+            sap_telemetry::model_call::record_server_operation_report(
+                "transcribe",
+                MODEL,
+                elapsed,
+                audio_seconds,
+                Some("model_error"),
+                report.clone(),
+            );
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: err,
+                    usage: report,
+                }),
+            ));
         }
     };
+    let usage = result.1;
+    let result = &mut result.0;
     for token in &mut result.tokens {
         let start = (token.start + offset_seconds).clamp(0.0, original_seconds);
         let end = (token.end + offset_seconds).clamp(start, original_seconds.max(start));
@@ -146,9 +228,10 @@ pub async fn transcribe(
     }
 
     Ok(Json(TranscribeResponse {
-        text: result.text,
-        tokens: result.tokens,
-        language: result.language,
+        text: result.text.clone(),
+        tokens: result.tokens.clone(),
+        language: result.language.clone(),
+        usage,
     }))
 }
 
@@ -248,6 +331,8 @@ mod tests {
 
         assert_eq!(json.text, "hello world");
         assert_eq!(json.language, "en");
+        assert_eq!(json.usage.contract_version, 1);
+        assert_eq!(json.usage.operation, "transcribe");
         assert_eq!(json.tokens.len(), 1);
         assert_eq!(json.tokens[0].text, "hello world");
         assert!((json.tokens[0].confidence - 1.0).abs() < f64::EPSILON);
@@ -478,10 +563,11 @@ pub struct SourceRequest {
 }
 
 /// Storage-source transcription: the service fetches only the requested byte range.
+#[allow(clippy::result_large_err)]
 pub async fn transcribe_source(
     state: State<AppState>,
     Json(request): Json<SourceRequest>,
-) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
+) -> Result<Json<TranscribeResponse>, (StatusCode, Json<ErrorResponse>)> {
     let mut get = reqwest::Client::new().get(&request.url);
     if let (Some(start), Some(end)) = (request.start_byte, request.end_byte) {
         get = get.header("Range", format!("bytes={start}-{end}"));
@@ -491,9 +577,9 @@ pub async fn transcribe_source(
     let response = get
         .send()
         .await
-        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
+        .map_err(|error| error_response(StatusCode::BAD_GATEWAY, error.to_string()))?;
     if !response.status().is_success() {
-        return Err((
+        return Err(error_response(
             StatusCode::BAD_GATEWAY,
             format!("storage source returned {}", response.status()),
         ));
@@ -501,15 +587,13 @@ pub async fn transcribe_source(
     let bytes = response
         .bytes()
         .await
-        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
+        .map_err(|error| error_response(StatusCode::BAD_GATEWAY, error.to_string()))?;
     let mut headers = HeaderMap::new();
     if let Some(language) = request.language {
-        headers.insert(
-            "X-Language",
-            language
-                .parse()
-                .map_err(|_| (StatusCode::BAD_REQUEST, "invalid language".to_owned()))?,
-        );
+        let value = language
+            .parse()
+            .map_err(|_| error_response(StatusCode::BAD_REQUEST, "invalid language"))?;
+        headers.insert("X-Language", value);
     }
     transcribe(state, headers, bytes).await
 }

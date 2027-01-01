@@ -89,7 +89,21 @@ impl CorrectionHandler {
             return Ok(true);
         }
         let _run = scheduling.metrics.start_run(WorkClass::Correction);
-        match self.process_window(&window).await {
+        let owner = window.owner;
+        let session_id = window.session_id;
+        let attribution = sap_telemetry::MeasurementAttribution {
+            tenant_id: Some(owner.tenant_id.0),
+            app_id: Some(owner.app_id.0),
+            session_id: Some(session_id.0),
+            stage: Some("rolling_correction".into()),
+            attempt: window.attempts,
+            machine: Some(sap_telemetry::machine_id()),
+            key_prefix: Some(format!("correction:{}:{}", window.id, window.attempts)),
+            ..sap_telemetry::MeasurementAttribution::default()
+        };
+        match sap_telemetry::with_measurement_attribution(attribution, self.process_window(&window))
+            .await
+        {
             Ok(event) => {
                 let usage = event.as_ref().map(|_| {
                     let (model, model_version) =

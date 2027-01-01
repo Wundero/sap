@@ -625,6 +625,18 @@ impl Telemetry {
         self.inner.start_unix_ns
     }
 
+    /// Logical service name used in resource attributes.
+    #[must_use]
+    pub fn service_name(&self) -> &str {
+        &self.inner.config.service_name
+    }
+
+    /// Service role used in resource attributes.
+    #[must_use]
+    pub fn service_role(&self) -> &str {
+        &self.inner.config.service_role
+    }
+
     fn observe(&self, name: &str, labels: &[(&str, &str)], value: f64, kind: MetricKind) {
         if !value.is_finite() {
             return;

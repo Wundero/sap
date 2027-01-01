@@ -8,6 +8,7 @@ edition = "2024"
 async-trait.workspace = true
 sap-domain = { path = "../sap-domain" }
 sap-processing = { path = "../sap-processing" }
+sap-telemetry = { path = "../sap-telemetry" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

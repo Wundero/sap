@@ -152,3 +152,96 @@ async fn falls_back_when_primary_fails_and_rejects_unknown_cancel() {
     let _: Value = serde_json::json!({});
     server.abort();
 }
+
+#[tokio::test]
+async fn parses_streamed_usage_and_persists_compute_resources() {
+    use base64::Engine as _;
+    use sap_telemetry::{BatchBasis, MeasurementOutcome, ModelUsageReport};
+    let upstream = MockServer::start().await;
+    let mut report = ModelUsageReport::new("synthesize", "qwen3-tts");
+    report.outcome = MeasurementOutcome::Succeeded;
+    report.audio_seconds = Some(0.25);
+    report.gpu_seconds = 0.5;
+    report.gpu_memory_gb_seconds = 0.25;
+    report.cpu_seconds = 0.1;
+    report.ram_gb_seconds = 0.2;
+    report.machine_seconds = 0.05;
+    report.batch_basis = BatchBasis::Characters;
+    report.mark_estimated("cpu_seconds");
+    let audio_chunks = [b"RIFF-audio".as_slice(), b"chunk-two".as_slice()];
+    let mut body = String::new();
+    for chunk in audio_chunks {
+        body.push_str(&format!(
+            "{}\n",
+            serde_json::json!({
+                "type": "audio",
+                "data": base64::engine::general_purpose::STANDARD.encode(chunk),
+            })
+        ));
+    }
+    body.push_str(&format!(
+        "{}\n",
+        serde_json::json!({"type": "usage", "usage": report})
+    ));
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(body.into_bytes(), "application/x-ndjson"),
+        )
+        .mount(&upstream)
+        .await;
+    let (store, app) = app(Some(upstream.uri()), None).await;
+    sap_server::usage::install_ledger_sink(store.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/v1/tts/stream"))
+        .json(&serde_json::json!({"text": "hello there", "voice": "v1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
+    let id: uuid::Uuid = response.headers()["x-tts-request-id"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        response.bytes().await.unwrap().as_ref(),
+        audio_chunks.concat()
+    );
+    let mut rows = Vec::new();
+    for _ in 0..40 {
+        rows = sqlx::query_as::<_, (String, f64, String)>(
+            "SELECT dimension, amount, quality FROM usage_records \
+             WHERE resource_id = $1 AND operation = 'synthesize' ORDER BY dimension",
+        )
+        .bind(id)
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        if rows.len() >= 5 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        rows.iter()
+            .filter(|(dimension, _, _)| dimension != "characters")
+            .count(),
+        5,
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(
+            |(dimension, amount, _)| dimension == "gpu_seconds" && (*amount - 0.5).abs() < 1e-6
+        )
+    );
+    assert!(
+        rows.iter()
+            .any(|(dimension, _, quality)| dimension == "cpu_seconds" && quality == "estimated")
+    );
+    server.abort();
+}

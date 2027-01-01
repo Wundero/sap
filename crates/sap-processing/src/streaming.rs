@@ -70,6 +70,9 @@ enum ServerMessage {
     Error {
         message: String,
     },
+    Usage {
+        usage: Box<sap_telemetry::ModelUsageReport>,
+    },
 }
 
 /// A stateful model stream carrying decoder state between audio chunks.
@@ -223,6 +226,9 @@ impl WebSocketStreamingSession {
         {
             request.headers_mut().insert("traceparent", value);
         }
+        request
+            .headers_mut()
+            .insert("x-sap-usage-stream", HeaderValue::from_static("1"));
         let socket = match tokio::time::timeout(connect_timeout, connect_async(request)).await {
             Ok(Ok((socket, _))) => socket,
             Ok(Err(error)) => {
@@ -280,6 +286,9 @@ impl WebSocketStreamingSession {
                             return Err(TranscribeError::new(format!(
                                 "streaming model error: {message}"
                             )));
+                        }
+                        ServerMessage::Usage { usage } => {
+                            sap_telemetry::model_call::record_reported_usage(&usage);
                         }
                     }
                 }

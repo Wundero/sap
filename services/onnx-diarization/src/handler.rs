@@ -14,6 +14,8 @@ use axum::{
     routing::{get, post},
 };
 use sap_processing::decode_pcm16k;
+use sap_telemetry::measurement::MeasurementOutcome;
+use sap_telemetry::usage::{BatchBasis, ModelUsageReport};
 use serde::Serialize;
 use sherpa_onnx::{OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig};
 use std::io::Cursor;
@@ -60,6 +62,17 @@ pub struct DiarizationTurn {
 pub struct DiarizeResponse {
     /// Speaker turns sorted by start time.
     pub turns: Vec<DiarizationTurn>,
+    /// Versioned model usage report.
+    pub usage: ModelUsageReport,
+}
+
+/// Error response body carrying the usage contract report.
+#[derive(Debug, Clone, Serialize)]
+pub struct ErrorResponse {
+    /// Human-readable error message.
+    pub error: String,
+    /// Versioned model usage report for the failed request.
+    pub usage: ModelUsageReport,
 }
 
 /// Shared application state.
@@ -487,49 +500,124 @@ pub async fn health() -> (StatusCode, &'static str) {
 pub struct EmbedResponse {
     /// Speaker embedding vector.
     pub embedding: Vec<f32>,
+    /// Versioned model usage report.
+    pub usage: ModelUsageReport,
+}
+
+fn tracker(operation: &str, model: &str) -> std::sync::Arc<sap_telemetry::UsageTracker> {
+    sap_telemetry::usage::service_tracker(
+        format!("{operation}:{model}"),
+        sap_telemetry::usage::env_uses_gpu(false),
+        BatchBasis::AudioSeconds,
+    )
+}
+
+fn failed_report(operation: &str, model: &str) -> ModelUsageReport {
+    ModelUsageReport::estimate(
+        operation,
+        model,
+        None,
+        0.0,
+        0.0,
+        MeasurementOutcome::Failed,
+        Some("invalid_request"),
+    )
+}
+
+fn error_response(
+    operation: &str,
+    model: &str,
+    status: StatusCode,
+    error: impl Into<String>,
+) -> (StatusCode, Json<ErrorResponse>) {
+    (
+        status,
+        Json(ErrorResponse {
+            error: error.into(),
+            usage: failed_report(operation, model),
+        }),
+    )
 }
 
 /// Extract a speaker embedding from encoded audio.
 #[tracing::instrument(skip(state, body))]
+#[allow(clippy::result_large_err)]
 pub async fn embed(
     State(state): State<AppState>,
     body: Bytes,
-) -> Result<Json<EmbedResponse>, (StatusCode, String)> {
-    let samples = decode_audio_16k(&body).await?;
+) -> Result<Json<EmbedResponse>, (StatusCode, Json<ErrorResponse>)> {
+    const MODEL: &str = "3dspeaker-embedding";
+    let samples = decode_audio_16k(&body)
+        .await
+        .map_err(|(status, error)| error_response("embed", MODEL, status, error))?;
     let started = std::time::Instant::now();
-    let audio_seconds = Some(samples.len() as f64 / 16_000.0);
+    let samples_u32 = u32::try_from(samples.len()).unwrap_or(u32::MAX);
+    let audio_seconds = Some(f64::from(samples_u32) / 16_000.0);
+    let tracker = tracker("embed", MODEL);
+    let ticket = tracker.begin(f64::from(samples_u32).max(1.0) / 16_000.0, 0.0);
     let embedding = match state.embedder.embed(&samples, 16_000).await {
         Ok(embedding) => {
-            sap_telemetry::model_call::record_server_operation(
+            let report = tracker.finish(
+                ticket,
                 "embed",
-                "3dspeaker-embedding",
+                MODEL,
+                None,
+                audio_seconds,
+                None,
+                MeasurementOutcome::Succeeded,
+                None,
+            );
+            sap_telemetry::model_call::record_server_operation_report(
+                "embed",
+                MODEL,
                 started.elapsed(),
                 audio_seconds,
                 None,
+                report.clone(),
             );
-            embedding
+            (embedding, report)
         }
         Err(error) => {
-            sap_telemetry::model_call::record_server_operation(
+            let report = tracker.finish(
+                ticket,
                 "embed",
-                "3dspeaker-embedding",
+                MODEL,
+                None,
+                audio_seconds,
+                None,
+                MeasurementOutcome::Failed,
+                Some("model_error"),
+            );
+            sap_telemetry::model_call::record_server_operation_report(
+                "embed",
+                MODEL,
                 started.elapsed(),
                 audio_seconds,
                 Some("model_error"),
+                report.clone(),
             );
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, error));
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error,
+                    usage: report,
+                }),
+            ));
         }
     };
-    Ok(Json(EmbedResponse { embedding }))
+    let (embedding, usage) = embedding;
+    Ok(Json(EmbedResponse { embedding, usage }))
 }
 
 /// Diarize handler.
 #[tracing::instrument(skip(state, headers, body))]
+#[allow(clippy::result_large_err)]
 pub async fn diarize(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<DiarizeResponse>, (StatusCode, String)> {
+) -> Result<Json<DiarizeResponse>, (StatusCode, Json<ErrorResponse>)> {
+    const MODEL: &str = "onnx-diarization";
     let min_speakers = headers
         .get("X-Min-Speakers")
         .and_then(|v| v.to_str().ok())
@@ -539,9 +627,14 @@ pub async fn diarize(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u32>().ok());
 
-    let samples = decode_audio_16k(&body).await?;
+    let samples = decode_audio_16k(&body)
+        .await
+        .map_err(|(status, error)| error_response("diarize", MODEL, status, error))?;
     let started = std::time::Instant::now();
-    let audio_seconds = Some(samples.len() as f64 / 16_000.0);
+    let samples_u32 = u32::try_from(samples.len()).unwrap_or(u32::MAX);
+    let audio_seconds = Some(f64::from(samples_u32) / 16_000.0);
+    let tracker = tracker("diarize", MODEL);
+    let ticket = tracker.begin(f64::from(samples_u32).max(1.0) / 16_000.0, 0.0);
     if min_speakers == Some(1) && max_speakers == Some(1) {
         let duration = samples.len() as f64 / 16_000.0;
         let turns = if duration <= 0.0 {
@@ -553,14 +646,28 @@ pub async fn diarize(
                 speaker: "speaker_00".to_owned(),
             }]
         };
-        sap_telemetry::model_call::record_server_operation(
+        let report = tracker.finish(
+            ticket,
             "diarize",
-            "onnx-diarization",
+            MODEL,
+            None,
+            audio_seconds,
+            None,
+            MeasurementOutcome::Succeeded,
+            None,
+        );
+        sap_telemetry::model_call::record_server_operation_report(
+            "diarize",
+            MODEL,
             started.elapsed(),
             audio_seconds,
             None,
+            report.clone(),
         );
-        return Ok(Json(DiarizeResponse { turns }));
+        return Ok(Json(DiarizeResponse {
+            turns,
+            usage: report,
+        }));
     }
 
     let turns = match state
@@ -569,28 +676,56 @@ pub async fn diarize(
         .await
     {
         Ok(turns) => {
-            sap_telemetry::model_call::record_server_operation(
+            let report = tracker.finish(
+                ticket,
                 "diarize",
-                "onnx-diarization",
+                MODEL,
+                None,
+                audio_seconds,
+                None,
+                MeasurementOutcome::Succeeded,
+                None,
+            );
+            sap_telemetry::model_call::record_server_operation_report(
+                "diarize",
+                MODEL,
                 started.elapsed(),
                 audio_seconds,
                 None,
+                report.clone(),
             );
-            turns
+            (turns, report)
         }
         Err(error) => {
-            sap_telemetry::model_call::record_server_operation(
+            let report = tracker.finish(
+                ticket,
                 "diarize",
-                "onnx-diarization",
+                MODEL,
+                None,
+                audio_seconds,
+                None,
+                MeasurementOutcome::Failed,
+                Some("model_error"),
+            );
+            sap_telemetry::model_call::record_server_operation_report(
+                "diarize",
+                MODEL,
                 started.elapsed(),
                 audio_seconds,
                 Some("model_error"),
+                report.clone(),
             );
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, error));
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error,
+                    usage: report,
+                }),
+            ));
         }
     };
-
-    Ok(Json(DiarizeResponse { turns }))
+    let (turns, usage) = turns;
+    Ok(Json(DiarizeResponse { turns, usage }))
 }
 
 #[cfg(test)]
@@ -773,6 +908,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.0.turns.len(), 2);
+        assert_eq!(response.0.usage.contract_version, 1);
+        assert_eq!(response.0.usage.operation, "diarize");
         assert_eq!(response.0.turns[0].speaker, "speaker_00");
         assert_eq!(response.0.turns[1].speaker, "speaker_01");
     }

@@ -1227,6 +1227,9 @@ impl LiveSession {
             return Ok(None);
         };
         let pipeline = self.pipeline.clone();
+        let owner = self.owner;
+        let record_id = self.record.id;
+        let user_ref = self.user_ref.clone();
         let Some(track) = self.tracks.get_mut(&(stream_id, channel_index)) else {
             return Ok(None);
         };
@@ -1264,6 +1267,21 @@ impl LiveSession {
             .ok_or_else(|| "processed sample count overflow".to_owned())?;
         let end_ms = samples_to_ms(end_samples);
         let new_audio_seconds = new_pcm.len() as f64 / 16_000.0;
+        let attribution = sap_telemetry::MeasurementAttribution {
+            tenant_id: Some(owner.tenant_id.0),
+            app_id: Some(owner.app_id.0),
+            user_ref,
+            session_id: Some(record_id.0),
+            resource_kind: Some("session".into()),
+            resource_id: Some(record_id.0),
+            stage: Some("transcribe_live".into()),
+            machine: Some(sap_telemetry::machine_id()),
+            key_prefix: Some(format!(
+                "live:{}:{stream_id}:{channel_index}:{start_samples}",
+                record_id.0
+            )),
+            ..sap_telemetry::MeasurementAttribution::default()
+        };
         let mut usage_audio_seconds = None;
         let language = self
             .policy
@@ -1285,7 +1303,12 @@ impl LiveSession {
                 &self.policy,
             );
             if track.session.is_none() {
-                match transcriber.open_stream(language.as_deref()).await {
+                match sap_telemetry::with_measurement_attribution(
+                    attribution.clone(),
+                    transcriber.open_stream(language.as_deref()),
+                )
+                .await
+                {
                     Ok(session) => {
                         track.session = Some(session);
                         track.utterance = None;
@@ -1297,12 +1320,15 @@ impl LiveSession {
                     }
                 }
             }
-            let events = match track
-                .session
-                .as_mut()
-                .expect("streaming session")
-                .push_pcm(&new_pcm)
-                .await
+            let events = match sap_telemetry::with_measurement_attribution(
+                attribution.clone(),
+                track
+                    .session
+                    .as_mut()
+                    .expect("streaming session")
+                    .push_pcm(&new_pcm),
+            )
+            .await
             {
                 Ok(events) => events,
                 Err(error) => {
@@ -1347,15 +1373,17 @@ impl LiveSession {
                 let started = plan.second_check.then(std::time::Instant::now);
                 let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
                 let policy = policy_with_detected_language(&self.policy, language.as_deref());
-                let mut window = match transcriber
-                    .transcribe(
+                let mut window = match sap_telemetry::with_measurement_attribution(
+                    attribution.clone(),
+                    transcriber.transcribe(
                         AudioInput {
                             bytes: &wav,
                             media_type: "audio/wav",
                         },
                         &policy,
-                    )
-                    .await
+                    ),
+                )
+                .await
                 {
                     Ok(window) => window,
                     Err(error) => {

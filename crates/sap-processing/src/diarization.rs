@@ -556,10 +556,28 @@ impl DiarizationBackend for SpeakrsDiarizationBackend {
             .map(|sample| f32::from(sample) / 32768.0)
             .collect();
         let engine = Arc::clone(&self.engine);
-        tokio::task::spawn_blocking(move || engine.embed_samples(&samples))
-            .await
-            .map_err(|error| TranscribeError::new(format!("embedding task failed: {error}")))?
-            .map_err(TranscribeError::new)
+        let audio_seconds = Some(samples.len() as f64 / SAMPLE_RATE as f64);
+        let uses_gpu = matches!(
+            self.options.execution_mode,
+            SpeakrsExecutionMode::Cuda
+                | SpeakrsExecutionMode::CudaFast
+                | SpeakrsExecutionMode::MiGraphX
+        );
+        tokio::task::spawn_blocking(move || {
+            sap_telemetry::usage::measure_in_process(
+                "embed",
+                SPEAKRS_EMBEDDING_MODEL_ID,
+                Some("0.8.1".into()),
+                audio_seconds,
+                uses_gpu,
+                sap_telemetry::BatchBasis::AudioSeconds,
+                || engine.embed_samples(&samples),
+            )
+            .map(|(embedding, _report)| embedding)
+        })
+        .await
+        .map_err(|error| TranscribeError::new(format!("embedding task failed: {error}")))?
+        .map_err(TranscribeError::new)
     }
 
     fn supports_embeddings(&self) -> bool {
@@ -605,8 +623,24 @@ impl SpeakrsDiarizationBackend {
             let samples = Arc::clone(samples);
             let start = window.start_sample;
             let end = window.end_sample;
+            let audio_seconds = Some((end.saturating_sub(start)) as f64 / SAMPLE_RATE as f64);
+            let uses_gpu = matches!(
+                self.options.execution_mode,
+                SpeakrsExecutionMode::Cuda
+                    | SpeakrsExecutionMode::CudaFast
+                    | SpeakrsExecutionMode::MiGraphX
+            );
             let result = tokio::task::spawn_blocking(move || {
-                engine.run_chunk(&samples[start..end], ChunkParams { ahc_threshold })
+                sap_telemetry::usage::measure_in_process(
+                    "diarize",
+                    "speakrs",
+                    Some("0.8.1".into()),
+                    audio_seconds,
+                    uses_gpu,
+                    sap_telemetry::BatchBasis::AudioSeconds,
+                    || engine.run_chunk(&samples[start..end], ChunkParams { ahc_threshold }),
+                )
+                .map(|(result, _report)| result)
             })
             .await
             .map_err(|error| {

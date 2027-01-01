@@ -332,17 +332,48 @@ async def health():
 
 
 @app.post("/v1/audio/speech")
-async def speech(request: SpeechRequest):
+async def speech(request: SpeechRequest, http_request: Request):
     """OpenAI-compatible speech synthesis. Always returns streamed audio."""
-    if not request.input.strip():
-        raise HTTPException(status_code=400, detail="input must not be empty")
-    if request.response_format == "opus":
-        raise HTTPException(
-            status_code=400,
-            detail="response_format=opus is not supported by vllm-qwen3-tts; route to torch-chatterbox",
+    started = time.perf_counter()
+
+    def failed(status: int, detail: str, error_type: str):
+        return JSONResponse(
+            status_code=status,
+            content={
+                "detail": detail,
+                "error": error_type,
+                "usage": telemetry.estimate_usage_report(
+                    "synthesize", "qwen3-tts", started, error_type=error_type
+                ),
+            },
         )
-    _ensure_loaded()
+
+    if not request.input.strip():
+        return failed(400, "input must not be empty", "invalid_request")
+    if request.response_format == "opus":
+        return failed(
+            400,
+            "response_format=opus is not supported by vllm-qwen3-tts; route to torch-chatterbox",
+            "invalid_request",
+        )
+    try:
+        _ensure_loaded()
+    except HTTPException as error:
+        return failed(error.status_code, str(error.detail), "model_not_loaded")
     media_type = "audio/wav" if request.response_format == "wav" else "audio/ogg"
+    tracker = telemetry.service_tracker("synthesize:qwen3-tts", True, "characters")
+    if (http_request.headers.get("x-sap-usage-stream") or "").strip() in ("1", "true", "events"):
+        return StreamingResponse(
+            telemetry.wrap_usage_audio_stream(
+                synthesize(request.input, request.voice, request.language, request.response_format),
+                "synthesize",
+                "qwen3-tts",
+                24000,
+                tracker,
+                weight=max(1.0, float(len(request.input))),
+            ),
+            media_type="application/x-ndjson",
+        )
     return StreamingResponse(
         telemetry.wrap_audio_stream(
             synthesize(request.input, request.voice, request.language, request.response_format),

@@ -160,6 +160,7 @@ impl Transcriber for CandleWhisperTranscriber {
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
+        let audio_seconds = Some(pcm.len() as f64 / 16_000.0);
         let samples: Vec<f32> = pcm
             .into_iter()
             .map(|sample| f32::from(sample) / 32768.0)
@@ -168,25 +169,39 @@ impl Transcriber for CandleWhisperTranscriber {
         let language = policy.language.clone();
         let expected_languages = expected_languages_for_policy(policy);
         let join = tokio::task::spawn_blocking(move || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                engine.transcribe_pcm(&samples, language.as_deref(), expected_languages.as_deref())
-            }))
+            sap_telemetry::usage::measure_in_process(
+                "transcribe",
+                "whisper-candle",
+                None,
+                audio_seconds,
+                false,
+                sap_telemetry::BatchBasis::AudioSeconds,
+                || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        engine.transcribe_pcm(
+                            &samples,
+                            language.as_deref(),
+                            expected_languages.as_deref(),
+                        )
+                    }));
+                    match result {
+                        Ok(Ok(output)) => Ok(output),
+                        Ok(Err(message)) => Err(format!("candle whisper failed: {message}")),
+                        Err(_) => Err("candle whisper panicked during inference".to_owned()),
+                    }
+                },
+            )
+            .map(|(output, _report)| output)
         });
         match join.await {
-            Ok(Ok(Ok(output))) => Ok(finalize_transcript(output, policy)),
-            Ok(Ok(Err(message))) => Err(TranscribeError::new(format!(
-                "candle whisper failed: {message}"
-            ))),
-            Ok(Err(_)) => Err(TranscribeError::new(
-                "candle whisper panicked during inference",
-            )),
+            Ok(Ok(output)) => Ok(finalize_transcript(output, policy)),
+            Ok(Err(message)) => Err(TranscribeError::new(message)),
             Err(error) => Err(TranscribeError::new(format!(
                 "candle whisper task failed: {error}"
             ))),
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

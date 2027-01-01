@@ -49,12 +49,24 @@ pub async fn reembed_stale_samples(
             );
             continue;
         }
-        let embedding = match embedder
-            .embed(AudioInput {
+        let attribution = sap_telemetry::MeasurementAttribution {
+            tenant_id: Some(sample.owner.tenant_id.0),
+            app_id: Some(sample.owner.app_id.0),
+            resource_kind: Some("speaker".into()),
+            resource_id: Some(sample.speaker_id.0),
+            machine: Some(sap_telemetry::machine_id()),
+            overhead_cause: Some("reembedding".into()),
+            key_prefix: Some(format!("reembed:{}:{}", sample.sample_id.0, model_id)),
+            ..sap_telemetry::MeasurementAttribution::default()
+        };
+        let embedding = match sap_telemetry::with_measurement_attribution(
+            attribution,
+            embedder.embed(AudioInput {
                 bytes: &bytes,
                 media_type: &sample.audio.media_type,
-            })
-            .await
+            }),
+        )
+        .await
         {
             Ok(embedding) => embedding,
             Err(error) => {

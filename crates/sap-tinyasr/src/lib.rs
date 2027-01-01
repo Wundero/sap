@@ -186,6 +186,7 @@ impl Transcriber for TinyAsrTranscriber {
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
+        let audio_seconds = Some(pcm.len() as f64 / 16_000.0);
         let samples: Vec<f32> = pcm
             .into_iter()
             .map(|sample| f32::from(sample) / 32768.0)
@@ -194,7 +195,16 @@ impl Transcriber for TinyAsrTranscriber {
         let language = policy.language.clone();
         let warnings = biasing_warnings(policy);
         let join = tokio::task::spawn_blocking(move || {
-            transcribe_blocking(store, language.as_deref(), &samples, warnings)
+            sap_telemetry::usage::measure_in_process(
+                "transcribe",
+                "tinyasr",
+                None,
+                audio_seconds,
+                false,
+                sap_telemetry::BatchBasis::AudioSeconds,
+                || transcribe_blocking(store, language.as_deref(), &samples, warnings),
+            )
+            .map(|(transcript, _report)| transcript)
         });
         match join.await {
             Ok(Ok(transcript)) => Ok(transcript),

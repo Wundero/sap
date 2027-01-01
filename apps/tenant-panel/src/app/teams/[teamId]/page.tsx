@@ -14,6 +14,7 @@ import {
   Label,
   Separator,
 } from "@sam-audio/ui";
+import { TeamNav } from "@/components/team-nav";
 import { getDb } from "@/lib/server/db";
 import { getSessionUser } from "@/lib/server/session";
 import {
@@ -57,9 +58,7 @@ export default async function TeamPage({
         <h1 className="text-2xl font-semibold tracking-tight">
           {membership.teamName}
         </h1>
-        <p className="text-sm text-muted-foreground">
-          Tenant <code>{membership.tenantId}</code>
-        </p>
+        <TeamNav teamId={teamId} membership={membership} />
       </div>
 
       {error ? (

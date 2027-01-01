@@ -72,6 +72,15 @@ export default async function VerifyEmailPage({
               </Button>
             </form>
           ) : null}
+          {status === "contact_verified" ? (
+            <Alert>
+              <AlertTitle>Contact email verified</AlertTitle>
+              <AlertDescription>
+                This address will now receive the SAP messages selected for its
+                contact purpose.
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {status === "pending" ? (
             <Alert>
               <AlertTitle>Waiting for approval</AlertTitle>

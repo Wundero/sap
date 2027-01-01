@@ -104,6 +104,7 @@ export type SignupVerificationResult =
       email: string | null;
       tenantName: string;
     }
+  | { kind: "contact"; contactId: string | null }
   | { kind: "pending"; tenantId: string }
   | { kind: "unavailable" }
   | { kind: "invalid" };
@@ -127,6 +128,9 @@ export async function verifySignupEmailToken(
       return { kind: "invalid" };
     }
     throw error;
+  }
+  if (confirmed.purpose === "contact") {
+    return { kind: "contact", contactId: confirmed.contact_id };
   }
   if (confirmed.purpose !== "signup" || !confirmed.tenant_id) {
     return { kind: "unavailable" };

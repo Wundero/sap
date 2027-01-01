@@ -9,6 +9,7 @@
     "start": "next start --port 3002",
     "test": "bun --conditions=react-server test src tests/unit",
     "test:integration": "bun --conditions=react-server test tests/integration",
+    "test:browser": "playwright test",
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "oxlint src",
     "db:generate": "drizzle-kit generate",
@@ -31,6 +32,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@tailwindcss/postcss": "catalog:",
     "@types/bun": "latest",
     "@types/node": "^24",

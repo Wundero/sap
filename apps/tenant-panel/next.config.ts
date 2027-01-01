@@ -44,6 +44,9 @@ const nextConfig: NextConfig = {
   agentRules: false,
   experimental: {
     agentUpgrade: false,
+    serverActions: {
+      bodySizeLimit: "25mb",
+    },
   },
   async headers() {
     return [

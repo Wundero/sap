@@ -99,6 +99,8 @@ describe("tenant panel public-API-only guard", () => {
       "src/lib/server/session.ts",
       "src/lib/server/teams.ts",
       "src/lib/server/signup.ts",
+      "src/lib/server/panel-api.ts",
+      "src/lib/server/reporting.ts",
     ]) {
       const source = readFileSync(join(appRoot, file), "utf8");
       expect(source, file).toContain('import "server-only"');

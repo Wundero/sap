@@ -6,10 +6,9 @@ its own container image, and its own opt-in Compose/Helm deployment. It uses
 only the public SAP API through the published `@sam-audio/server-sdk`; it never
 reads sap tables or imports admin clients.
 
-This slice provides the shell, sign-in, sign-up, team access and encrypted
-tenant credential storage. `/quick-start` is a placeholder; apps, clients,
-budget, contacts, usage and the real quick-start demo are completed in the next
-slice.
+It demonstrates sign-up, sign-in, team roles, apps and app credentials, budget
+and alerts, contacts and unsubscribe, usage/cost reporting, and a runnable
+quick start from a new app to a first transcript.
 
 ## Configuration
 
@@ -31,7 +30,9 @@ For SAP to build links that land on this panel, set the deployment's email
 `TENANT_BASE_URL`, and configure the email backend/outbox on SAP. Sign-up
 verification emails are sent by the public sign-up API itself; panel sign-in
 links and team invitations are sent through the restricted #126
-`POST /v1/email/messages` endpoint using the team's tenant credential.
+`POST /v1/email/messages` endpoint using the team's tenant credential. Contact
+verification links land on `/verify-email`; optional message unsubscribe links
+land on `/unsubscribe`.
 
 ## Sign-up, sign-in and email verification
 
@@ -44,7 +45,8 @@ links and team invitations are sent through the restricted #126
   sign-up (open or invite) returns the show-once tenant credential; the panel
   encrypts and stages it server-side and never renders or returns it. Approval
   mode shows a waiting state; after approval the person recovers the link and
-  verifies again to receive the credential.
+  verifies again to receive the credential. Contact verification tokens show a
+  contact-verified state instead.
 - Email sign-in uses Better Auth magic links. The link token is prefixed `ml_`
   and sent through #126 `verify_email` with the team credential. The panel
   verifies the Better Auth token, creates the session and claims the staged
@@ -64,33 +66,74 @@ API calls.
 Roles are `owner`, `developer` and `billing`:
 
 - `owner` — manage team members, invitations and roles; manage apps and
-  billing in later slices.
-- `developer` — manage apps in later slices.
-- `billing` — manage budget and contacts in later slices.
+  billing.
+- `developer` — manage apps, credentials and quick start.
+- `billing` — manage budget, limits, contacts and alert preferences.
 
 Only owners can invite, change roles or remove members, and the last owner
-cannot be removed or demoted. Every `/teams/[teamId]` lookup joins membership
-to the signed-in user; a non-member gets `404` even when changing the URL.
-Team invitations use single-use hashed tokens sent through #126
-`team_invite`; accepting requires the signed-in email to match the invite.
+cannot be removed or demoted. App create/rename/delete, API keys, OAuth clients,
+registration tokens, metadata approvals and quick start require owner or
+developer. Budget limits, alerts, contact actions and limit updates require
+owner or billing. The UI hides or disables disallowed actions **and** every
+server action re-checks the role before decrypting the tenant credential; sap
+remains authoritative for all API scope checks. Every `/teams/[teamId]` lookup
+joins membership to the signed-in user; a non-member gets `404` even when
+changing the URL. Team invitations use single-use hashed tokens sent through
+#126 `team_invite`; accepting requires the signed-in email to match the invite.
+
+## Pages
+
+- `/teams/[teamId]` — team members, invitations and roles.
+- `/teams/[teamId]/apps` and `/teams/[teamId]/apps/[appId]` — app create,
+  rename and delete with server-reported deletion impact; API keys (create,
+  rotate, revoke); OAuth clients (`secret`, `private_key_jwt`, `workload`,
+  `aws_role`); dynamic registration tokens; metadata document approvals; and
+  read-only granted destinations/speaker sources. Tenant scope and app scope
+  validation stays in sap.
+- `/teams/[teamId]/budget` — current period spend and reserved spend, next
+  reset and pending period, admin maximum, tenant limit, tenant-limited alerts
+  with active/inactive state and alert history.
+- `/teams/[teamId]/contacts` — billing/security/general contacts, verification
+  status and resend limits, delete, and optional budget/credential preferences.
+  `/unsubscribe?token=...` applies optional-message unsubscribe links.
+- `/teams/[teamId]/usage` — usage and cost reports by time, app, user,
+  recording and resource type, with filters, grouping, step, cursor paging,
+  exact-decimal amounts, current limits (including lowering app/user limits) and
+  CSV export through `/teams/[teamId]/usage/csv`. When the deployment disables
+  dollars, costs show an explicit notice and usage/CSV remain available.
+- `/quick-start` — choose a team and run a guided example: creates an app and
+  app API key with `audio:write`/`jobs:read`/`metrics:read`, uploads the chosen
+  audio sample through the public API, creates a transcription job, polls until
+  the transcript is ready, and shows the transcript and key once. It also shows
+  an executable server SDK snippet for repeating the flow.
+- `/sign-up`, `/sign-in`, `/verify-email`, `/team/invites`, `/unsubscribe` —
+  auth, verification, invitation and unsubscribe flows.
+
+Show-once secrets (API keys, OAuth client secrets, registration tokens and the
+quick-start key) are returned by server actions and displayed once in the
+browser; they are never persisted by the panel or placed in URLs/query strings.
+Tenant credentials never reach the browser.
 
 ## Branding, removing pages and replacing the app
 
 All branding, links and navigation live in
 `apps/tenant-panel/src/config/panel.ts`: `name`, `shortName`, `logoUrl`,
 `colors` (`primary`, `background`, `foreground`, `muted`), `links` (`docs`,
-`support`, `privacy`, `terms`) and `nav`. The layout reads the config and
-applies the colours as theme variables.
+`support`, `privacy`, `terms`), top-level `nav` and per-team `teamNav`. The
+layout reads the config and applies the colours as theme variables.
 
 Pages are independent route folders under `src/app`. To remove a page, delete
-its route folder and remove its `nav` entry from `src/config/panel.ts`; no other
-page imports it. Shared server helpers live in `src/lib/server` and do not
-depend on individual pages.
+its route folder and remove its `nav` or `teamNav` entry from
+`src/config/panel.ts`; no page imports another page's modules. Shared server
+helpers live in `src/lib/server` and do not depend on individual pages. Actions
+live inside their page folder, so removing a folder removes its actions too.
+Keep `/verify-email` if SAP email verification is configured and
+`/unsubscribe` if optional messages are enabled, since #126 builds those links.
 
 Deployers are expected to customise or replace this reference app. The
 minimum contract is: use the public SAP API (`@sam-audio/server-sdk`), keep
 tenant credentials server-side and encrypted, use #126 for fixed panel emails,
-and enforce team membership server-side on every team resource.
+and enforce team membership and roles server-side on every team resource.
 
 ## Public-API-only guard
 
@@ -183,10 +226,17 @@ bun run --cwd apps/tenant-panel lint
 bun run --cwd apps/tenant-panel build
 TENANT_TEST_DATABASE_URL=postgres://tenant:tenant@localhost:55435/tenant \
   bun run --cwd apps/tenant-panel test:integration
+bun run --cwd apps/tenant-panel test:browser
 docker compose -f docker/platform-compose.yml --profile tenant config
 HELM=helm scripts/check-tenant-chart.sh
 ```
 
 Integration tests need a Postgres database and exercise magic-link sign-in
 through #126, sign-up verification and credential encryption, approval mode,
-team isolation and owner/developer/billing role checks.
+team isolation and owner/developer/billing role checks, including the shared
+team API helper's role gate. Browser tests need `tenant-postgres` (or
+`TENANT_TEST_DATABASE_URL`/`TEST_DATABASE_URL`) and Playwright Chromium; they
+start a local mock SAP API and cover sign-up, app/API key/OAuth client/
+registration token management with show-once secrets, budget/contacts,
+usage/cost pages with CSV and dollars-off behavior, role-gated UI, cross-team
+404s, credential boundaries, and the quick-start upload-to-transcript flow.

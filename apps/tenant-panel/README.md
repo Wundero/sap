@@ -11,6 +11,7 @@ bun run --cwd apps/tenant-panel db:migrate
 bun run --cwd apps/tenant-panel dev
 ```
 
-This slice provides the shell, sign-in, sign-up, team access and encrypted
-tenant credential storage. Apps, clients, budget, contacts and usage pages are
-added in the next slice; `/quick-start` is a placeholder for now.
+The panel covers sign-in/sign-up, team roles, apps and app credentials (API
+keys, OAuth clients, registration tokens and metadata approvals), budget and
+alerts, contacts and unsubscribe, usage/cost reports with CSV and limits, and a
+runnable quick start that creates an app key and transcribes a sample upload.

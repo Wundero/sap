@@ -496,11 +496,30 @@ pub async fn embed(
     body: Bytes,
 ) -> Result<Json<EmbedResponse>, (StatusCode, String)> {
     let samples = decode_audio_16k(&body).await?;
-    let embedding = state
-        .embedder
-        .embed(&samples, 16_000)
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let started = std::time::Instant::now();
+    let audio_seconds = Some(samples.len() as f64 / 16_000.0);
+    let embedding = match state.embedder.embed(&samples, 16_000).await {
+        Ok(embedding) => {
+            sap_telemetry::model_call::record_server_operation(
+                "embed",
+                "3dspeaker-embedding",
+                started.elapsed(),
+                audio_seconds,
+                None,
+            );
+            embedding
+        }
+        Err(error) => {
+            sap_telemetry::model_call::record_server_operation(
+                "embed",
+                "3dspeaker-embedding",
+                started.elapsed(),
+                audio_seconds,
+                Some("model_error"),
+            );
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
     Ok(Json(EmbedResponse { embedding }))
 }
 
@@ -521,6 +540,8 @@ pub async fn diarize(
         .and_then(|v| v.parse::<u32>().ok());
 
     let samples = decode_audio_16k(&body).await?;
+    let started = std::time::Instant::now();
+    let audio_seconds = Some(samples.len() as f64 / 16_000.0);
     if min_speakers == Some(1) && max_speakers == Some(1) {
         let duration = samples.len() as f64 / 16_000.0;
         let turns = if duration <= 0.0 {
@@ -532,14 +553,42 @@ pub async fn diarize(
                 speaker: "speaker_00".to_owned(),
             }]
         };
+        sap_telemetry::model_call::record_server_operation(
+            "diarize",
+            "onnx-diarization",
+            started.elapsed(),
+            audio_seconds,
+            None,
+        );
         return Ok(Json(DiarizeResponse { turns }));
     }
 
-    let turns = state
+    let turns = match state
         .diarizer
         .diarize(samples, 16_000, min_speakers, max_speakers)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    {
+        Ok(turns) => {
+            sap_telemetry::model_call::record_server_operation(
+                "diarize",
+                "onnx-diarization",
+                started.elapsed(),
+                audio_seconds,
+                None,
+            );
+            turns
+        }
+        Err(error) => {
+            sap_telemetry::model_call::record_server_operation(
+                "diarize",
+                "onnx-diarization",
+                started.elapsed(),
+                audio_seconds,
+                Some("model_error"),
+            );
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
+    };
 
     Ok(Json(DiarizeResponse { turns }))
 }

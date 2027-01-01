@@ -10,6 +10,7 @@ import time
 import wave
 
 import uvicorn
+import telemetry
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -74,7 +75,9 @@ INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 # Bound free-form context sent to the model; keyterms and prompts are patient data.
 MAX_CONTEXT_CHARS = 4096
 
+telemetry.configure("vllm-qwen3-asr", "model")
 app = FastAPI(title="vllm-qwen3-asr")
+telemetry.instrument_app(app, "qwen3-asr")
 
 
 @app.middleware("http")
@@ -102,17 +105,23 @@ def load_model():
     import torch
     from transformers import Qwen3ASRForConditionalGeneration, Qwen3ASRProcessor
 
-    device = "cuda:0" if torch.cuda.is_available() else "cpu"
-    dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
-    logger.info("loading %s on %s", MODEL_PATH, device)
-    loaded_processor = Qwen3ASRProcessor.from_pretrained(MODEL_PATH)
-    loaded_model = Qwen3ASRForConditionalGeneration.from_pretrained(
-        MODEL_PATH,
-        dtype=dtype,
-        device_map=device,
-        use_kernels=False,
-    )
+    started = time.perf_counter()
+    try:
+        device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+        logger.info("loading %s on %s", MODEL_PATH, device)
+        loaded_processor = Qwen3ASRProcessor.from_pretrained(MODEL_PATH)
+        loaded_model = Qwen3ASRForConditionalGeneration.from_pretrained(
+            MODEL_PATH,
+            dtype=dtype,
+            device_map=device,
+            use_kernels=False,
+        )
+    except Exception:
+        telemetry.record_load("qwen3-asr", started, "load_error")
+        raise
     processor, model = loaded_processor, loaded_model
+    telemetry.record_load("qwen3-asr", started)
     logger.info("model loaded")
 
 
@@ -208,53 +217,56 @@ def extract_request(payload):
 def transcribe(audio_base64, language, context=""):
     import torch
 
-    samples, rate = decode_audio(audio_base64)
-    if rate != 16000:
-        import librosa
+    with telemetry.model_operation("transcribe", "qwen3-asr") as operation:
+        samples, rate = decode_audio(audio_base64)
+        if rate:
+            operation.set_audio_seconds(len(samples) / float(rate))
+        if rate != 16000:
+            import librosa
 
-        samples = librosa.resample(samples, orig_sr=rate, target_sr=16000)
-    inputs = processor.apply_transcription_request(
-        audio=samples,
-        language=language,
-        prompt=context,
-        return_tensors="pt",
-    )
-    inputs = inputs.to(model.device).to(model.dtype)
-    with inference_lock:
-        generated = model.generate(
-            **inputs,
-            max_new_tokens=MAX_NEW_TOKENS,
-            return_dict_in_generate=True,
-            output_scores=True,
+            samples = librosa.resample(samples, orig_sr=rate, target_sr=16000)
+        inputs = processor.apply_transcription_request(
+            audio=samples,
+            language=language,
+            prompt=context,
+            return_tensors="pt",
         )
-    prompt_length = inputs["input_ids"].shape[1]
-    token_ids = generated.sequences[:, prompt_length:]
-    tokenizer = processor.tokenizer
-    decoded = tokenizer.batch_decode(
-        token_ids,
-        skip_special_tokens=True,
-        clean_up_tokenization_spaces=False,
-    )[0]
-    parsed = processor.parse_output(decoded)
-    text = parsed["transcription"]
-    detected_language = parsed.get("language") or language
+        inputs = inputs.to(model.device).to(model.dtype)
+        with inference_lock:
+            generated = model.generate(
+                **inputs,
+                max_new_tokens=MAX_NEW_TOKENS,
+                return_dict_in_generate=True,
+                output_scores=True,
+            )
+        prompt_length = inputs["input_ids"].shape[1]
+        token_ids = generated.sequences[:, prompt_length:]
+        tokenizer = processor.tokenizer
+        decoded = tokenizer.batch_decode(
+            token_ids,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )[0]
+        parsed = processor.parse_output(decoded)
+        text = parsed["transcription"]
+        detected_language = parsed.get("language") or language
 
-    logprobs = []
-    for step, logits in enumerate(generated.scores):
-        if step >= token_ids.shape[1]:
-            break
-        token_id = int(token_ids[0, step])
-        if tokenizer.eos_token_id is not None and token_id == tokenizer.eos_token_id:
-            continue
-        log_probability = torch.log_softmax(logits[0].float(), dim=-1)[token_id]
-        logprobs.append(
-            {
-                "token": tokenizer.decode([token_id], skip_special_tokens=False),
-                "logprob": float(log_probability.item()),
-                "top_logprobs": [],
-            }
-        )
-    return text, language_code(detected_language), logprobs
+        logprobs = []
+        for step, logits in enumerate(generated.scores):
+            if step >= token_ids.shape[1]:
+                break
+            token_id = int(token_ids[0, step])
+            if tokenizer.eos_token_id is not None and token_id == tokenizer.eos_token_id:
+                continue
+            log_probability = torch.log_softmax(logits[0].float(), dim=-1)[token_id]
+            logprobs.append(
+                {
+                    "token": tokenizer.decode([token_id], skip_special_tokens=False),
+                    "logprob": float(log_probability.item()),
+                    "top_logprobs": [],
+                }
+            )
+        return text, language_code(detected_language), logprobs
 
 
 @app.post("/v1/chat/completions")

@@ -9,6 +9,7 @@ tracing.workspace = true
 aes-gcm = "0.11"
 hmac.workspace = true
 sap-domain = { path = "../sap-domain" }
+sap-telemetry = { path = "../sap-telemetry" }
 serde_json.workspace = true
 sha2.workspace = true
 sqlx = { workspace = true, features = ["json", "migrate"] }

@@ -8,7 +8,7 @@ ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev --extra model
-COPY serve.py .
+COPY telemetry.py serve.py .
 
 ENV MODEL_PATH=/models/qwen3-asr-1.7b
 ENV PORT=8000

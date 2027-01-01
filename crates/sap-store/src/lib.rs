@@ -8,6 +8,7 @@ mod grants;
 mod idempotency;
 mod lifecycle;
 mod ops;
+mod performance;
 mod quotas;
 mod recordings;
 mod settings;
@@ -35,6 +36,7 @@ pub use ops::{
     AdminModelEvaluationRecord, AdminModelShadowFilter, AdminModelShadowRecord,
     AdminWorkQueueRecord, AdminWorkerRecord, NewAdminModelEvaluation, NewAdminShadowResult,
 };
+pub use performance::{QueueDepth, record_queue_depths};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
 pub use settings::{
     ModelEvaluationGateRecord, NewSettingsVersion, SettingsAlertRecord, SettingsNodeRecord,
@@ -53,7 +55,7 @@ pub use recordings::{
 };
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sap_domain::{
     AudioObject, AudioObjectId, ConversationId, ConversationState, DraftAnnotation, DraftMode,
@@ -273,6 +275,12 @@ pub struct Claim {
     pub fencing_token: i64,
     /// Number of attempts made, including this one.
     pub attempts: i32,
+    /// Queue partition the work was claimed from.
+    pub queue: String,
+    /// Time the work item spent waiting in the queue before this claim.
+    pub queue_age: Duration,
+    /// W3C traceparent captured when the job was created.
+    pub trace_parent: Option<String>,
 }
 
 /// Result of reporting a failed attempt.
@@ -314,6 +322,37 @@ fn validate_embedding(embedding: &[f32]) -> Result<Vec<f64>, StoreError> {
 pub struct Store {
     pool: PgPool,
     webhook_key: Option<[u8; 32]>,
+}
+
+async fn trace_db<T>(
+    operation: &'static str,
+    future: impl std::future::Future<Output = Result<T, StoreError>>,
+) -> Result<T, StoreError> {
+    let mut span =
+        sap_telemetry::start_span(&format!("db {operation}"), sap_telemetry::SpanKind::Client);
+    span.add_attribute("db.system", "postgresql");
+    span.add_attribute("db.operation.name", operation);
+    let started = Instant::now();
+    let context = span.context();
+    let result = sap_telemetry::with_trace_context(context, future).await;
+    let duration = started.elapsed();
+    let status = if result.is_ok() { "ok" } else { "error" };
+    sap_telemetry::record_duration(
+        sap_telemetry::spec::DB_CLIENT_OPERATION_DURATION,
+        &[
+            ("db.system", "postgresql"),
+            ("db.operation.name", operation),
+            ("status", status),
+        ],
+        duration,
+    );
+    if result.is_ok() {
+        span.end(sap_telemetry::SpanStatus::Ok);
+    } else {
+        span.add_attribute("error.type", "database");
+        span.end(sap_telemetry::SpanStatus::Error);
+    }
+    result
 }
 
 impl Store {
@@ -466,10 +505,14 @@ impl Store {
         queue: &str,
         priority: i16,
     ) -> Result<JobId, StoreError> {
-        let mut tx = self.pool.begin().await?;
-        let job_id = create_job_in_tx(&mut tx, owner, audio_id, policy, queue, priority).await?;
-        tx.commit().await?;
-        Ok(job_id)
+        trace_db("create_job", async move {
+            let mut tx = self.pool.begin().await?;
+            let job_id =
+                create_job_in_tx(&mut tx, owner, audio_id, policy, queue, priority).await?;
+            tx.commit().await?;
+            Ok(job_id)
+        })
+        .await
     }
 
     /// Returns the session linked to a job, when the job belongs to a session.
@@ -496,45 +539,48 @@ impl Store {
         owner: ResourceOwner,
         job_id: JobId,
     ) -> Result<Option<JobSnapshot>, StoreError> {
-        let row = sqlx::query(
-            "SELECT j.id, j.audio_id, j.policy, j.status, w.result, w.last_error \
+        trace_db("get_job", async move {
+            let row = sqlx::query(
+                "SELECT j.id, j.audio_id, j.policy, j.status, w.result, w.last_error \
              FROM jobs j \
              LEFT JOIN LATERAL ( \
                  SELECT result, last_error FROM work_items \
                  WHERE job_id = j.id ORDER BY created_at DESC LIMIT 1 \
              ) w ON true \
              WHERE j.id = $1 AND j.tenant_id = $2 AND j.app_id = $3",
-        )
-        .bind(job_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let status_text: String = row.try_get("status")?;
-        let job_id = JobId(row.try_get("id")?);
-        let transcript: Option<Value> = sqlx::query_scalar(
-            "SELECT content FROM transcripts WHERE job_id = $1 AND status = 'final' \
+            )
+            .bind(job_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let status_text: String = row.try_get("status")?;
+            let job_id = JobId(row.try_get("id")?);
+            let transcript: Option<Value> = sqlx::query_scalar(
+                "SELECT content FROM transcripts WHERE job_id = $1 AND status = 'final' \
                AND tenant_id = $2 AND app_id = $3 \
              ORDER BY created_at DESC, id DESC LIMIT 1",
-        )
-        .bind(job_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(Some(JobSnapshot {
-            job: sap_domain::Job {
-                id: job_id,
-                audio_id: AudioObjectId(row.try_get("audio_id")?),
-                policy: row.try_get("policy")?,
-                status: parse_job_status(&status_text)?,
-            },
-            result: transcript.or(row.try_get("result")?),
-            last_error: row.try_get("last_error")?,
-        }))
+            )
+            .bind(job_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .fetch_optional(&self.pool)
+            .await?;
+            Ok(Some(JobSnapshot {
+                job: sap_domain::Job {
+                    id: job_id,
+                    audio_id: AudioObjectId(row.try_get("audio_id")?),
+                    policy: row.try_get("policy")?,
+                    status: parse_job_status(&status_text)?,
+                },
+                result: transcript.or(row.try_get("result")?),
+                last_error: row.try_get("last_error")?,
+            }))
+        })
+        .await
     }
 
     /// Associates a job with its active concurrency reservation.
@@ -793,7 +839,9 @@ impl Store {
                  updated_at = now() \
              FROM next WHERE w.id = next.id \
              RETURNING w.id, w.job_id, w.kind, w.input, w.fencing_token, w.attempts, \
-                       w.tenant_id, w.app_id",
+                       w.tenant_id, w.app_id, w.queue, \
+                       GREATEST(EXTRACT(EPOCH FROM (now() - w.created_at)), 0)::double precision \
+                           AS queue_age_seconds",
         )
         .bind(&kind_names)
         .bind(worker)
@@ -809,6 +857,13 @@ impl Store {
 
         let kind_text: String = row.try_get("kind")?;
         let kind = parse_kind(&kind_text)?;
+        let trace_parent: Option<String> =
+            sqlx::query_scalar("SELECT trace_parent FROM jobs WHERE id = $1")
+                .bind(row.try_get::<Uuid, _>("job_id")?)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        let queue_age_seconds: f64 = row.try_get("queue_age_seconds")?;
         let claim = Claim {
             work_id: WorkId(row.try_get("id")?),
             job_id: JobId(row.try_get("job_id")?),
@@ -821,6 +876,9 @@ impl Store {
             owner: worker.to_owned(),
             fencing_token: row.try_get("fencing_token")?,
             attempts: row.try_get("attempts")?,
+            queue: row.try_get("queue")?,
+            queue_age: Duration::from_secs_f64(queue_age_seconds.max(0.0)),
+            trace_parent,
         };
         let started = sqlx::query(
             "UPDATE jobs SET status = 'running', updated_at = now() \
@@ -866,46 +924,49 @@ impl Store {
     /// Stores a result and completes the work item if this claim still owns it.
     #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
     pub async fn complete(&self, claim: &Claim, result: Value) -> Result<(), StoreError> {
-        let mut tx = self.pool.begin().await?;
-        let result_update = sqlx::query(
-            "UPDATE work_items \
+        trace_db("complete", async move {
+            let mut tx = self.pool.begin().await?;
+            let result_update = sqlx::query(
+                "UPDATE work_items \
              SET status = 'succeeded', result = $1, lease_owner = NULL, \
                  lease_expires_at = NULL, last_error = NULL, updated_at = now() \
              WHERE id = $2 AND status = 'leased' AND lease_owner = $3 \
                AND fencing_token = $4 AND lease_expires_at > now()",
-        )
-        .bind(&result)
-        .bind(claim.work_id.0)
-        .bind(&claim.owner)
-        .bind(claim.fencing_token)
-        .execute(&mut *tx)
-        .await?;
-        if result_update.rows_affected() != 1 {
-            return Err(StoreError::LeaseLost);
-        }
-        let succeeded = sqlx::query(
-            "UPDATE jobs SET status = 'succeeded', updated_at = now() \
+            )
+            .bind(&result)
+            .bind(claim.work_id.0)
+            .bind(&claim.owner)
+            .bind(claim.fencing_token)
+            .execute(&mut *tx)
+            .await?;
+            if result_update.rows_affected() != 1 {
+                return Err(StoreError::LeaseLost);
+            }
+            let succeeded = sqlx::query(
+                "UPDATE jobs SET status = 'succeeded', updated_at = now() \
              WHERE id = $1 AND NOT EXISTS ( \
                  SELECT 1 FROM work_items WHERE job_id = $1 \
                  AND status IN ('pending', 'leased') \
              ) RETURNING 1",
-        )
-        .bind(claim.job_id.0)
-        .fetch_optional(&mut *tx)
-        .await?
-        .is_some();
-        if succeeded {
-            webhooks::emit_webhook_event_tx(
-                &mut tx,
-                claim.resource_owner,
-                "job.succeeded",
-                serde_json::json!({"job_id": claim.job_id}),
             )
-            .await?;
-        }
-        tx.commit().await?;
-        self.release_job_quota(claim.job_id.0).await?;
-        Ok(())
+            .bind(claim.job_id.0)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+            if succeeded {
+                webhooks::emit_webhook_event_tx(
+                    &mut tx,
+                    claim.resource_owner,
+                    "job.succeeded",
+                    serde_json::json!({"job_id": claim.job_id}),
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            self.release_job_quota(claim.job_id.0).await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Stores a canonical final transcript and completes the transcription work item.
@@ -1220,11 +1281,12 @@ impl Store {
         error: &str,
         retry_after: Duration,
     ) -> Result<FailureOutcome, StoreError> {
-        let retry_ms = i64::try_from(retry_after.as_millis())
-            .map_err(|_| StoreError::InvalidData("retry delay is too long".into()))?;
-        let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
-            "UPDATE work_items \
+        trace_db("fail", async move {
+            let retry_ms = i64::try_from(retry_after.as_millis())
+                .map_err(|_| StoreError::InvalidData("retry delay is too long".into()))?;
+            let mut tx = self.pool.begin().await?;
+            let row = sqlx::query(
+                "UPDATE work_items \
              SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'pending' END, \
                  available_at = CASE WHEN attempts >= max_attempts THEN available_at \
                      ELSE now() + ($1 * interval '1 millisecond') END, \
@@ -1233,37 +1295,39 @@ impl Store {
              WHERE id = $3 AND status = 'leased' AND lease_owner = $4 \
                AND fencing_token = $5 AND lease_expires_at > now() \
              RETURNING status",
-        )
-        .bind(retry_ms)
-        .bind(error)
-        .bind(claim.work_id.0)
-        .bind(&claim.owner)
-        .bind(claim.fencing_token)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(StoreError::LeaseLost)?;
-        let status: String = row.try_get("status")?;
-        let outcome = if status == "failed" {
-            FailureOutcome::Failed
-        } else {
-            FailureOutcome::RetryScheduled
-        };
-        if outcome == FailureOutcome::Failed
-            && fail_job_if_inactive(&mut tx, claim.job_id.0).await?
-        {
-            webhooks::emit_webhook_event_tx(
-                &mut tx,
-                claim.resource_owner,
-                "job.failed",
-                serde_json::json!({"job_id": claim.job_id}),
             )
-            .await?;
-        }
-        tx.commit().await?;
-        if outcome == FailureOutcome::Failed {
-            self.release_job_quota(claim.job_id.0).await?;
-        }
-        Ok(outcome)
+            .bind(retry_ms)
+            .bind(error)
+            .bind(claim.work_id.0)
+            .bind(&claim.owner)
+            .bind(claim.fencing_token)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::LeaseLost)?;
+            let status: String = row.try_get("status")?;
+            let outcome = if status == "failed" {
+                FailureOutcome::Failed
+            } else {
+                FailureOutcome::RetryScheduled
+            };
+            if outcome == FailureOutcome::Failed
+                && fail_job_if_inactive(&mut tx, claim.job_id.0).await?
+            {
+                webhooks::emit_webhook_event_tx(
+                    &mut tx,
+                    claim.resource_owner,
+                    "job.failed",
+                    serde_json::json!({"job_id": claim.job_id}),
+                )
+                .await?;
+            }
+            tx.commit().await?;
+            if outcome == FailureOutcome::Failed {
+                self.release_job_quota(claim.job_id.0).await?;
+            }
+            Ok(outcome)
+        })
+        .await
     }
 
     /// Releases a claimed work item back to pending without consuming an attempt.
@@ -3160,11 +3224,12 @@ async fn enqueue_session_assembly(
     let mut job_ids = Vec::with_capacity(combos.len());
     for &(stream_id, channel_index) in combos {
         let job_id = JobId::new();
+        let trace_parent = sap_telemetry::current_traceparent();
         sqlx::query(
             "INSERT INTO jobs \
              (id, session_id, policy, status, queue, priority, tenant_id, app_id, \
-              user_ref, quota_reservation_id) \
-             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9)",
+              user_ref, quota_reservation_id, trace_parent) \
+             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(job_id.0)
         .bind(session_id.0)
@@ -3175,6 +3240,7 @@ async fn enqueue_session_assembly(
         .bind(owner.app_id.0)
         .bind(user_ref)
         .bind(quota_reservation)
+        .bind(trace_parent.as_deref())
         .execute(&mut **tx)
         .await?;
         sqlx::query(
@@ -3657,6 +3723,7 @@ pub async fn create_job_in_tx(
     .fetch_one(&mut **tx)
     .await?;
     let job_id = JobId::new();
+    let trace_parent = sap_telemetry::current_traceparent();
     if let Some(session_id) = linked_session {
         let session_status: Option<String> = sqlx::query_scalar(
             "SELECT status FROM sessions \
@@ -3675,8 +3742,9 @@ pub async fn create_job_in_tx(
         }
         sqlx::query(
             "INSERT INTO jobs \
-             (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8)",
+             (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id, \
+              trace_parent) \
+             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9)",
         )
         .bind(job_id.0)
         .bind(session_id)
@@ -3686,6 +3754,7 @@ pub async fn create_job_in_tx(
         .bind(priority)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(trace_parent.as_deref())
         .execute(&mut **tx)
         .await?;
         sqlx::query(
@@ -3731,8 +3800,8 @@ pub async fn create_job_in_tx(
     } else {
         sqlx::query(
             "INSERT INTO jobs \
-             (id, audio_id, policy, status, queue, priority, tenant_id, app_id) \
-             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7)",
+             (id, audio_id, policy, status, queue, priority, tenant_id, app_id, trace_parent) \
+             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8)",
         )
         .bind(job_id.0)
         .bind(audio_id.0)
@@ -3741,6 +3810,7 @@ pub async fn create_job_in_tx(
         .bind(priority)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(trace_parent.as_deref())
         .execute(&mut **tx)
         .await?;
         sqlx::query(

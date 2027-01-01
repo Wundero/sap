@@ -108,6 +108,11 @@ pub(crate) async fn attach_recording_stream(
     )
     .await?;
     let after = query.after.unwrap_or(0);
+    let ws_guard = sap_telemetry::GaugeGuard::increment(
+        sap_telemetry::global(),
+        sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
+        &[("sap.websocket.operation", "recording")],
+    );
     if let Some(owner_node) = forward_owner {
         let connection = crate::forward::open_forward_stream(
             &state,
@@ -124,6 +129,7 @@ pub(crate) async fn attach_recording_stream(
         .await?;
         return Ok(upgrade
             .on_upgrade(move |socket| async move {
+                let _guard = ws_guard;
                 let _reservation = reservation;
                 crate::forward::bridge_websocket(socket, connection).await;
             })
@@ -131,6 +137,7 @@ pub(crate) async fn attach_recording_stream(
     }
     Ok(upgrade
         .on_upgrade(move |socket| async move {
+            let _guard = ws_guard;
             let _reservation = reservation;
             let mut socket = socket;
             serve_stream(
@@ -190,6 +197,11 @@ pub(crate) async fn attach_session_stream(
         86_400,
     )
     .await?;
+    let ws_guard = sap_telemetry::GaugeGuard::increment(
+        sap_telemetry::global(),
+        sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
+        &[("sap.websocket.operation", "live")],
+    );
     if let Some(owner_node) = forward_owner {
         let connection = crate::forward::open_forward_stream(
             &state,
@@ -206,6 +218,7 @@ pub(crate) async fn attach_session_stream(
         .await?;
         return Ok(upgrade
             .on_upgrade(move |socket| async move {
+                let _guard = ws_guard;
                 let _reservation = reservation;
                 crate::forward::bridge_websocket(socket, connection).await;
             })
@@ -213,6 +226,7 @@ pub(crate) async fn attach_session_stream(
     }
     Ok(upgrade
         .on_upgrade(move |socket| async move {
+            let _guard = ws_guard;
             let _reservation = reservation;
             let mut socket = socket;
             serve_stream(
@@ -252,8 +266,16 @@ pub(crate) async fn attach_events_stream(
         return Err(ApiError::NotFound("recording not found".into()));
     };
     let after = query.after.unwrap_or(0);
+    let ws_guard = sap_telemetry::GaugeGuard::increment(
+        sap_telemetry::global(),
+        sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
+        &[("sap.websocket.operation", "events")],
+    );
     Ok(upgrade
-        .on_upgrade(move |socket| serve_events(socket, state, owner, record, after))
+        .on_upgrade(move |socket| {
+            let _guard = ws_guard;
+            serve_events(socket, state, owner, record, after)
+        })
         .into_response())
 }
 
@@ -280,6 +302,18 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
         .await;
         return;
     };
+    let existing_chunks = state
+        .store
+        .list_session_chunks(owner, session.id)
+        .await
+        .map(|chunks| !chunks.is_empty())
+        .unwrap_or(false);
+    if existing_chunks || after > 0 {
+        sap_telemetry::increment_counter(
+            sap_telemetry::spec::SAP_LIVE_RECONNECTS,
+            &[("sap.websocket.operation", "recording")],
+        );
+    }
     let mut live =
         if record.source == RecordingSource::Live && session.draft_mode == DraftMode::Server {
             match LiveSession::new(&state, owner, session.clone()).await {

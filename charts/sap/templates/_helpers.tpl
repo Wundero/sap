@@ -93,6 +93,22 @@ SAP_DIARIZATION_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onn
 SAP_EMBEDDING_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
 SAP_TTS_PRIMARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "vllm-qwen3-tts") | quote }}
 SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "torch-chatterbox") | quote }}
+{{- $telemetry := .Values.telemetry | default dict }}
+{{- $collector := $telemetry.collector | default dict }}
+{{- $otlp := $telemetry.otlp | default dict }}
+{{- $prom := $telemetry.prometheus | default dict }}
+{{- if or $collector.enabled $otlp.endpoint }}
+SAP_OTEL_EXPORTER_OTLP_ENDPOINT: {{ default (printf "http://%s-otel-collector:4318" (include "sap.fullname" .)) $otlp.endpoint | quote }}
+SAP_OTEL_TRACES: {{ if ne $otlp.traces false }}"true"{{ else }}"false"{{ end }}
+SAP_OTEL_METRICS: {{ if ne $otlp.metrics false }}"true"{{ else }}"false"{{ end }}
+{{- end }}
+{{- if $prom.enabled }}
+SAP_TELEMETRY_PROMETHEUS_BIND: {{ printf "0.0.0.0:%v" ($prom.port | default 9100) | quote }}
+{{- if $prom.token }}
+SAP_TELEMETRY_PROMETHEUS_TOKEN: {{ $prom.token | quote }}
+{{- end }}
+{{- end }}
+SAP_DEPLOYMENT_ENVIRONMENT: {{ ($telemetry.environment | default "default") | quote }}
 {{- end -}}
 
 {{- define "sap.workerEnvDefaults" -}}
@@ -113,9 +129,41 @@ SAP_DIARIZATION_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onn
 SAP_EMBEDDING_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
 SAP_TTS_PRIMARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "vllm-qwen3-tts") | quote }}
 SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "torch-chatterbox") | quote }}
+{{- $telemetry := .Values.telemetry | default dict }}
+{{- $collector := $telemetry.collector | default dict }}
+{{- $otlp := $telemetry.otlp | default dict }}
+{{- $prom := $telemetry.prometheus | default dict }}
+{{- if or $collector.enabled $otlp.endpoint }}
+SAP_OTEL_EXPORTER_OTLP_ENDPOINT: {{ default (printf "http://%s-otel-collector:4318" (include "sap.fullname" .)) $otlp.endpoint | quote }}
+SAP_OTEL_TRACES: {{ if ne $otlp.traces false }}"true"{{ else }}"false"{{ end }}
+SAP_OTEL_METRICS: {{ if ne $otlp.metrics false }}"true"{{ else }}"false"{{ end }}
+{{- end }}
+{{- if $prom.enabled }}
+SAP_TELEMETRY_PROMETHEUS_BIND: {{ printf "0.0.0.0:%v" ($prom.port | default 9100) | quote }}
+{{- if $prom.token }}
+SAP_TELEMETRY_PROMETHEUS_TOKEN: {{ $prom.token | quote }}
+{{- end }}
+{{- end }}
+SAP_DEPLOYMENT_ENVIRONMENT: {{ ($telemetry.environment | default "default") | quote }}
 {{- end -}}
 
 {{- define "sap.modelEnvDefaults" -}}
 SAP_LOG_FILTER: {{ .root.Values.logging.filter | quote }}
 SAP_LOG_FORMAT: {{ .root.Values.logging.format | quote }}
+{{- $telemetry := .root.Values.telemetry | default dict }}
+{{- $collector := $telemetry.collector | default dict }}
+{{- $otlp := $telemetry.otlp | default dict }}
+{{- $prom := $telemetry.prometheus | default dict }}
+{{- if or $collector.enabled $otlp.endpoint }}
+SAP_OTEL_EXPORTER_OTLP_ENDPOINT: {{ default (printf "http://%s-otel-collector:4318" (include "sap.fullname" .root)) $otlp.endpoint | quote }}
+SAP_OTEL_TRACES: {{ if ne $otlp.traces false }}"true"{{ else }}"false"{{ end }}
+SAP_OTEL_METRICS: {{ if ne $otlp.metrics false }}"true"{{ else }}"false"{{ end }}
+{{- end }}
+{{- if $prom.enabled }}
+SAP_TELEMETRY_PROMETHEUS_BIND: {{ printf "0.0.0.0:%v" ($prom.port | default 9100) | quote }}
+{{- if $prom.token }}
+SAP_TELEMETRY_PROMETHEUS_TOKEN: {{ $prom.token | quote }}
+{{- end }}
+{{- end }}
+SAP_DEPLOYMENT_ENVIRONMENT: {{ ($telemetry.environment | default "default") | quote }}
 {{- end -}}

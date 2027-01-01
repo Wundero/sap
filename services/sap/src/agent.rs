@@ -31,27 +31,32 @@ impl AgentService {
     }
 
     pub async fn answer(&self, user_text: &str) -> Result<String, String> {
-        let mut request = self
-            .client
-            .post(format!(
-                "{}/v1/chat/completions",
-                self.url.trim_end_matches('/')
-            ))
-            .json(&json!({
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": self.system_prompt},
-                    {"role": "user", "content": user_text}
-                ],
-                "stream": false
-            }));
+        let mut call =
+            sap_telemetry::model_call::ModelCall::start("chat", self.model.clone(), &self.url);
+        let mut request = call.attach(
+            self.client
+                .post(format!(
+                    "{}/v1/chat/completions",
+                    self.url.trim_end_matches('/')
+                ))
+                .json(&json!({
+                    "model": self.model,
+                    "messages": [
+                        {"role": "system", "content": self.system_prompt},
+                        {"role": "user", "content": user_text}
+                    ],
+                    "stream": false
+                })),
+        );
         if let Some(key) = self.internal_token.as_ref().or(self.api_key.as_ref()) {
             request = request.bearer_auth(key);
         }
         let response = request.send().await.map_err(|error| error.to_string())?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(format!("LLM service returned {}", response.status()));
         }
+        call.success(None);
         let parsed: ChatResponse = response.json().await.map_err(|error| error.to_string())?;
         parsed
             .choices
@@ -67,27 +72,32 @@ impl AgentService {
         &self,
         user_text: &str,
     ) -> Result<mpsc::Receiver<Result<String, String>>, String> {
-        let mut request = self
-            .client
-            .post(format!(
-                "{}/v1/chat/completions",
-                self.url.trim_end_matches('/')
-            ))
-            .json(&json!({
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": self.system_prompt},
-                    {"role": "user", "content": user_text}
-                ],
-                "stream": true
-            }));
+        let mut call =
+            sap_telemetry::model_call::ModelCall::start("chat", self.model.clone(), &self.url);
+        let mut request = call.attach(
+            self.client
+                .post(format!(
+                    "{}/v1/chat/completions",
+                    self.url.trim_end_matches('/')
+                ))
+                .json(&json!({
+                    "model": self.model,
+                    "messages": [
+                        {"role": "system", "content": self.system_prompt},
+                        {"role": "user", "content": user_text}
+                    ],
+                    "stream": true
+                })),
+        );
         if let Some(key) = self.internal_token.as_ref().or(self.api_key.as_ref()) {
             request = request.bearer_auth(key);
         }
         let response = request.send().await.map_err(|error| error.to_string())?;
         if !response.status().is_success() {
+            call.set_error_type("http_status");
             return Err(format!("LLM service returned {}", response.status()));
         }
+        call.success(None);
         let (sender, receiver) = mpsc::channel(64);
         let content_type = response
             .headers()

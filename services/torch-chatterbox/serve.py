@@ -23,7 +23,9 @@ import sys
 import threading
 from typing import Any, Iterator, Optional
 
+import time
 import uvicorn
+import telemetry
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
@@ -33,7 +35,9 @@ logger = logging.getLogger(__name__)
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 
+telemetry.configure("torch-chatterbox", "model")
 app = FastAPI(title="torch-chatterbox")
+telemetry.instrument_app(app, "chatterbox")
 
 
 @app.middleware("http")
@@ -290,11 +294,13 @@ def load_model(language: Optional[str] = None):
         model_path = resolve_checkpoint(language)
         if model_loaded and engine is not None and engine_path == model_path:
             return
+        started = time.perf_counter()
         logger.info(f"Loading Chatterbox model from {model_path}...")
         try:
             from chatterbox.mtl_tts import ChatterboxMultilingualTTS
             _patch_offline_cangjie()
         except Exception as e:
+            telemetry.record_load("chatterbox", started, "load_error")
             logger.error(f"Failed to load model: {e}")
             raise
         old_engine = engine
@@ -313,11 +319,13 @@ def load_model(language: Optional[str] = None):
                     "stage Cangjie5_TC.json with the model weights"
                 )
         except Exception as e:
+            telemetry.record_load("chatterbox", started, "load_error")
             logger.error(f"Failed to load model: {e}")
             raise
         engine = loaded
         engine_path = model_path
         model_loaded = True
+        telemetry.record_load("chatterbox", started)
         logger.info("Model loaded successfully")
 
 
@@ -378,8 +386,13 @@ async def audio_speech(request: SpeechRequest):
 
     media_type = "audio/wav" if request.response_format == "wav" else "audio/ogg"
     return StreamingResponse(
-        synthesize(request.input, request.voice, request.language,
-                   request.response_format),
+        telemetry.wrap_audio_stream(
+            synthesize(request.input, request.voice, request.language,
+                       request.response_format),
+            "synthesize",
+            "chatterbox",
+            24000,
+        ),
         media_type=media_type,
     )
 

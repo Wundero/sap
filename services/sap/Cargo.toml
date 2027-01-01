@@ -31,6 +31,7 @@ sap-cpu = { path = "../../crates/sap-cpu" }
 sap-domain = { path = "../../crates/sap-domain" }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-store = { path = "../../crates/sap-store" }
+sap-telemetry = { path = "../../crates/sap-telemetry" }
 sap-wake = { path = "../../crates/sap-wake" }
 sqlx.workspace = true
 sap-worker = { path = "../../crates/sap-worker" }

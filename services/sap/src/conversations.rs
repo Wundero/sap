@@ -908,6 +908,11 @@ pub(crate) async fn attach_stream(
         86_400,
     )
     .await?;
+    let ws_guard = sap_telemetry::GaugeGuard::increment(
+        sap_telemetry::global(),
+        sap_telemetry::spec::SAP_API_WEBSOCKETS_OPEN,
+        &[("sap.websocket.operation", "conversation")],
+    );
     if let Some(owner_node) = forward_owner {
         let connection = crate::forward::open_forward_stream(
             &state,
@@ -924,6 +929,7 @@ pub(crate) async fn attach_stream(
         .await?;
         return Ok(upgrade
             .on_upgrade(move |socket| async move {
+                let _guard = ws_guard;
                 let _reservation = reservation;
                 crate::forward::bridge_websocket(socket, connection).await;
             })
@@ -931,6 +937,7 @@ pub(crate) async fn attach_stream(
     }
     Ok(upgrade
         .on_upgrade(move |socket| async move {
+            let _guard = ws_guard;
             let _reservation = reservation;
             let mut socket = socket;
             handle_conversation_socket(

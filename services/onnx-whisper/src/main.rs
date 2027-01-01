@@ -36,6 +36,11 @@ fn init_tracing() {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing();
     sap_cpu::log_startup();
+    let telemetry = sap_telemetry::install_global(sap_telemetry::TelemetryConfig::from_env(
+        "onnx-whisper",
+        "model",
+    ));
+    telemetry.start_exporters();
 
     let model_path = std::env::var("WHISPER_MODEL_PATH")
         .unwrap_or_else(|_| "/models/whisper-large-v3".to_string());
@@ -75,7 +80,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &["tokens.txt", "large-v3-tokens.txt"],
     ));
 
-    let engine = SherpaAsrEngine::create(config)?;
+    let load_started = std::time::Instant::now();
+    let engine = match SherpaAsrEngine::create(config) {
+        Ok(engine) => {
+            sap_telemetry::model_call::record_load("whisper-large-v3", load_started, None);
+            engine
+        }
+        Err(error) => {
+            sap_telemetry::model_call::record_load(
+                "whisper-large-v3",
+                load_started,
+                Some("load_error"),
+            );
+            return Err(error.into());
+        }
+    };
     let state = AppState {
         engine: Arc::new(engine),
     };
@@ -94,7 +113,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(handler::health))
         .merge(protected)
-        .layer(TraceLayer::new_for_http());
+        .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(
+            sap_telemetry::axum_support::track_http_request,
+        ));
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tracing::info!(addr = %listener.local_addr()?, "server listening");

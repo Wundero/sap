@@ -173,26 +173,98 @@ async fn run_once_until<H: WorkHandler>(
         return Ok(false);
     };
     tracing::debug!(worker_id = %options.worker_id, job_id = %claim.job_id, kind = ?claim.kind, "claimed work");
-    let outcome = execute_with_renewal(store, handler, &claim, options, shutdown).await;
+    let telemetry = sap_telemetry::global();
+    let queue_labels = [
+        ("queue", claim.queue.as_str()),
+        ("work_kind", claim.kind.as_str()),
+    ];
+    telemetry.record_histogram(
+        sap_telemetry::spec::SAP_JOBS_QUEUE_AGE,
+        &queue_labels,
+        claim.queue_age.as_secs_f64(),
+    );
+    let parent = claim
+        .trace_parent
+        .as_deref()
+        .and_then(sap_telemetry::parse_traceparent);
+    let mut span = telemetry.start_span_with_parent(
+        parent.as_ref(),
+        &format!("job {}", claim.kind.as_str()),
+        sap_telemetry::SpanKind::Consumer,
+    );
+    span.add_attribute("sap.job.id", claim.job_id.to_string());
+    span.add_attribute("sap.job.kind", claim.kind.as_str());
+    span.add_attribute("sap.job.queue", claim.queue.as_str());
+    span.add_attribute("sap.job.attempt", i64::from(claim.attempts));
+    let context = span.context();
+    let outcome = sap_telemetry::with_trace_context(
+        context,
+        execute_with_renewal(store, handler, &claim, options, shutdown),
+    )
+    .await;
     match outcome {
         Ok(HandlerOutcome::Complete(result)) => {
             store.complete(&claim, result).await?;
+            telemetry.increment_counter(sap_telemetry::spec::SAP_JOBS_COMPLETED, &queue_labels);
+            span.end(sap_telemetry::SpanStatus::Ok);
             Ok(true)
         }
-        Ok(HandlerOutcome::Committed) => Ok(true),
-        Err(ExecutionError::Store(error)) => Err(WorkerError::Store(error)),
+        Ok(HandlerOutcome::Committed) => {
+            telemetry.increment_counter(sap_telemetry::spec::SAP_JOBS_COMPLETED, &queue_labels);
+            span.end(sap_telemetry::SpanStatus::Ok);
+            Ok(true)
+        }
+        Err(ExecutionError::Store(error)) => {
+            telemetry.increment_counter(
+                sap_telemetry::spec::SAP_JOBS_FAILURES,
+                &[
+                    ("queue", claim.queue.as_str()),
+                    ("work_kind", claim.kind.as_str()),
+                    ("error.type", "store"),
+                ],
+            );
+            span.add_attribute("error.type", "store");
+            span.end(sap_telemetry::SpanStatus::Error);
+            Err(WorkerError::Store(error))
+        }
         Err(ExecutionError::LeaseLost) => {
             tracing::warn!(worker_id = %options.worker_id, job_id = %claim.job_id, "work lease lost");
+            telemetry.increment_counter(
+                sap_telemetry::spec::SAP_JOBS_FAILURES,
+                &[
+                    ("queue", claim.queue.as_str()),
+                    ("work_kind", claim.kind.as_str()),
+                    ("error.type", "lease_lost"),
+                ],
+            );
+            span.add_attribute("error.type", "lease_lost");
+            span.end(sap_telemetry::SpanStatus::Error);
             Err(WorkerError::LeaseLost)
         }
         Err(ExecutionError::Handler(error)) => {
             tracing::warn!(worker_id = %options.worker_id, job_id = %claim.job_id, %error, "work handler failed");
-            store
+            let failure = store
                 .fail(&claim, &error.message, options.retry_delay)
                 .await?;
+            telemetry.increment_counter(
+                sap_telemetry::spec::SAP_JOBS_FAILURES,
+                &[
+                    ("queue", claim.queue.as_str()),
+                    ("work_kind", claim.kind.as_str()),
+                    ("error.type", "handler"),
+                ],
+            );
+            if failure == sap_store::FailureOutcome::RetryScheduled {
+                telemetry.increment_counter(sap_telemetry::spec::SAP_JOBS_RETRIES, &queue_labels);
+            }
+            span.add_attribute("error.type", "handler");
+            span.end(sap_telemetry::SpanStatus::Error);
             Ok(true)
         }
-        Err(ExecutionError::Released) => Ok(false),
+        Err(ExecutionError::Released) => {
+            span.end(sap_telemetry::SpanStatus::Unset);
+            Ok(false)
+        }
     }
 }
 

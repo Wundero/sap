@@ -291,11 +291,34 @@ pub async fn transcribe(
 
     let (samples, sample_rate) = decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
 
-    let result = state
+    let started = std::time::Instant::now();
+    let audio_seconds = (sample_rate > 0).then(|| samples.len() as f64 / f64::from(sample_rate));
+    let result = match state
         .engine
         .recognize(&samples, sample_rate, language)
         .await
-        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
+    {
+        Ok(result) => {
+            sap_telemetry::model_call::record_server_operation(
+                "transcribe",
+                "parakeet-tdt",
+                started.elapsed(),
+                audio_seconds,
+                None,
+            );
+            result
+        }
+        Err(err) => {
+            sap_telemetry::model_call::record_server_operation(
+                "transcribe",
+                "parakeet-tdt",
+                started.elapsed(),
+                audio_seconds,
+                Some("model_error"),
+            );
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, err));
+        }
+    };
 
     Ok(Json(TranscribeResponse {
         text: result.text,

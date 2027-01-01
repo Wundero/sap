@@ -23,6 +23,7 @@ tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true }
 sherpa-onnx = { workspace = true }
 sap-cpu = { path = "../../crates/sap-cpu" }
+sap-telemetry = { path = "../../crates/sap-telemetry" }
 hound = { workspace = true }
 async-trait = { workspace = true }
 reqwest = { workspace = true }

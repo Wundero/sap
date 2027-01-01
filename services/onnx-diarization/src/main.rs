@@ -73,8 +73,14 @@ fn diarization_num_threads() -> anyhow::Result<i32> {
 async fn main() -> anyhow::Result<()> {
     init_tracing();
     sap_cpu::log_startup();
+    let telemetry = sap_telemetry::install_global(sap_telemetry::TelemetryConfig::from_env(
+        "onnx-diarization",
+        "model",
+    ));
+    telemetry.start_exporters();
 
     let port = env::var("PORT").unwrap_or_else(|_| "8080".to_string());
+    let load_started = std::time::Instant::now();
     let (diarizer, embedder): (Arc<dyn Diarizer>, Arc<dyn SpeakerEmbedder>) =
         match env::var("DIARIZATION_BACKEND")
             .unwrap_or_else(|_| "sherpa".to_string())
@@ -145,12 +151,17 @@ async fn main() -> anyhow::Result<()> {
             }
             other => return Err(anyhow::anyhow!("unknown DIARIZATION_BACKEND: {other}")),
         };
+    sap_telemetry::model_call::record_load("onnx-diarization", load_started, None);
     let state = AppState { diarizer, embedder };
 
     let internal_token = env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|value| !value.is_empty());
-    let app = router(state, internal_token).layer(TraceLayer::new_for_http());
+    let app = router(state, internal_token)
+        .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(
+            sap_telemetry::axum_support::track_http_request,
+        ));
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await

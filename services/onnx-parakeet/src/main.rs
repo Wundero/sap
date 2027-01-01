@@ -38,6 +38,11 @@ fn init_tracing() {
 async fn main() -> anyhow::Result<()> {
     init_tracing();
     sap_cpu::log_startup();
+    let telemetry = sap_telemetry::install_global(sap_telemetry::TelemetryConfig::from_env(
+        "onnx-parakeet",
+        "model",
+    ));
+    telemetry.start_exporters();
 
     let model_path =
         env::var("PARAKEET_MODEL_PATH").unwrap_or_else(|_| "/models/parakeet-tdt".to_string());
@@ -57,8 +62,23 @@ async fn main() -> anyhow::Result<()> {
     config.model_config.tokens = Some(format!("{model_path}/tokens.txt"));
     config.model_config.model_type = Some("nemo_transducer".into());
 
-    let engine = SherpaAsrEngine::create(config)
-        .map_err(|err| anyhow::anyhow!("failed to load Parakeet-TDT ASR engine: {err}"))?;
+    let load_started = std::time::Instant::now();
+    let engine = match SherpaAsrEngine::create(config) {
+        Ok(engine) => {
+            sap_telemetry::model_call::record_load("parakeet-tdt", load_started, None);
+            engine
+        }
+        Err(err) => {
+            sap_telemetry::model_call::record_load(
+                "parakeet-tdt",
+                load_started,
+                Some("load_error"),
+            );
+            return Err(anyhow::anyhow!(
+                "failed to load Parakeet-TDT ASR engine: {err}"
+            ));
+        }
+    };
     let state = AppState {
         engine: Arc::new(engine),
     };
@@ -79,7 +99,10 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .merge(protected)
-        .merge(streaming);
+        .merge(streaming)
+        .layer(axum::middleware::from_fn(
+            sap_telemetry::axum_support::track_http_request,
+        ));
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await

@@ -392,6 +392,9 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
             state.clone(),
             report_settings_version,
         ))
+        .layer(middleware::from_fn(
+            sap_telemetry::axum_support::track_http_request,
+        ))
         .with_state(state);
     (router, inventory)
 }

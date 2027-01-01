@@ -34,5 +34,17 @@ await invitePanelMember(getDb(), {
   email: "owner@example.test",
   role: "owner",
 });
+for (const [subject, email, role] of [
+  ["viewer-1", "viewer@example.test", "viewer"],
+  ["billing-1", "billing@example.test", "billing"],
+  ["operator-1", "operator@example.test", "operator"],
+] as const) {
+  await invitePanelMember(getDb(), {
+    issuer,
+    subject,
+    email,
+    role,
+  });
+}
 await closeDb();
 console.log("browser test database seeded");

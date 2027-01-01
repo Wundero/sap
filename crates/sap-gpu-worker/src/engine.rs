@@ -145,6 +145,7 @@ pub(crate) fn build_transcript(
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
             });
         }
     } else {
@@ -170,6 +171,7 @@ pub(crate) fn build_transcript(
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
             });
         }
     }

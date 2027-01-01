@@ -4753,6 +4753,9 @@ mod tests {
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
         }
     }
 
@@ -4958,6 +4961,9 @@ mod tests {
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
         }
     }
 

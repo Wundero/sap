@@ -727,6 +727,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             acoustic_wake: acoustic_wake.clone(),
             models: None,
             compliance: runtime_compliance.clone(),
+            speech_second_check: config.speech_second_check.clone(),
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),
         });

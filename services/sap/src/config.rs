@@ -1873,6 +1873,7 @@ sha256 = "{}"
             None,
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .unwrap()
         .unwrap();

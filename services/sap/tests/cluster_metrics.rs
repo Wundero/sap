@@ -54,6 +54,7 @@ async fn state(
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        speech_second_check: Default::default(),
         audit: Default::default(),
     }
 }

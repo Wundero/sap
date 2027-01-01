@@ -90,6 +90,7 @@ impl Transcriber for FixedLiveTranscriber {
                 language: None,
                 language_confidence: None,
                 language_source: None,
+                echo: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),

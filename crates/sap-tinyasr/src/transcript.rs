@@ -21,6 +21,9 @@ pub(crate) fn transcript_from_pieces(
         skipped_speaker_ids: Vec::new(),
         warnings,
         languages: Vec::new(),
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
     }
 }
 

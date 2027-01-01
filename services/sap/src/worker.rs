@@ -1168,6 +1168,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     },
                     window_ms: 30_000,
                     confidence: Default::default(),
+                    speech_second_check: Default::default(),
                 },
                 None,
                 sap_processing::DeploymentCompliance::default(),
@@ -3051,6 +3052,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
         };
         let remote_transcript = sap_domain::Transcript {
             status: sap_domain::TranscriptStatus::Final,
@@ -3069,6 +3073,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
         };
         for (job_id, track, audio_id, transcript) in [
             (local_job, local_track, local_audio_id, &local_transcript),

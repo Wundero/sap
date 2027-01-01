@@ -330,7 +330,7 @@ test("audit covers admin and model records, filters, pagination and privacy", as
   await expect(page.getByText("Could not load model audit")).toBeVisible();
 });
 
-test("each panel role sees only reporting navigation and calls SAP with its own role credential", async ({
+test("each panel role sees role-appropriate navigation and calls SAP with its own role credential", async ({
   browser,
 }) => {
   const personas = [
@@ -345,15 +345,37 @@ test("each panel role sees only reporting navigation and calls SAP with its own 
     await expect(page).toHaveURL(`${adminUrl}/`);
     await expect(page.getByText(subject)).toBeVisible();
     await expect(page.getByText(role, { exact: true }).first()).toBeVisible();
-    for (const label of ["Overview", "Usage and costs", "Overhead", "Performance", "Machines", "Audit"]) {
+    for (const label of [
+      "Overview",
+      "Usage and costs",
+      "Overhead",
+      "Performance",
+      "Machines",
+      "Models",
+      "Settings",
+      "Tenants",
+      "Defaults",
+      "Email",
+      "Audit",
+    ]) {
       await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
     }
-    for (const forbiddenNav of ["Tenants", "Settings", "Models", "Defaults", "Email", "Admin access"]) {
-      await expect(page.getByRole("link", { name: forbiddenNav, exact: true })).toHaveCount(0);
-    }
+    await expect(page.getByRole("link", { name: "Admin access", exact: true })).toHaveCount(0);
     await page.goto("/usage?view=usage");
     await expect(page.getByRole("heading", { name: "Usage and costs" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Export usage CSV" })).toBeVisible();
+    await expectNoForbiddenText(page);
+
+    await page.goto("/tenants");
+    await expect(page.getByRole("heading", { name: "Tenants", exact: true })).toBeVisible();
+    if (role === "operator") {
+      await expect(page.getByRole("button", { name: "Create tenant" })).toBeVisible();
+    } else {
+      await expect(page.getByRole("button", { name: "Create tenant" })).toHaveCount(0);
+      await expect(page.getByText("Read-only for your role")).toBeVisible();
+    }
+    await page.goto("/admin-access");
+    await expect(page.getByText("cannot view panel people or manage admin credentials")).toBeVisible();
     await expectNoForbiddenText(page);
 
     const seen = await seenRequests();

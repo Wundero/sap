@@ -4,6 +4,7 @@ import { Badge } from "@sam-audio/ui";
 import { SignOutButton } from "@/components/sign-out-button";
 import { requirePageSession } from "@/lib/server/page-session";
 import { canUseReporting } from "@/lib/reporting";
+import { canManageCredentials } from "@/lib/operations";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,12 @@ const NAV_ITEMS = [
   { href: "/overhead", label: "Overhead" },
   { href: "/performance", label: "Performance" },
   { href: "/machines", label: "Machines" },
+  { href: "/models", label: "Models" },
+  { href: "/settings", label: "Settings" },
+  { href: "/tenants", label: "Tenants" },
+  { href: "/defaults", label: "Defaults" },
+  { href: "/email", label: "Email" },
+  { href: "/admin-access", label: "Admin access", ownerOnly: true },
   { href: "/audit", label: "Audit" },
 ] as const;
 
@@ -21,6 +28,9 @@ export default async function PanelLayout({ children }: { children: React.ReactN
   if (!canUseReporting(state.role, "reports")) {
     redirect("/denied?reason=not_authorized");
   }
+  const visibleNav = NAV_ITEMS.filter(
+    (item) => !("ownerOnly" in item) || canManageCredentials(state.role),
+  );
 
   return (
     <div className="space-y-6">
@@ -52,7 +62,7 @@ export default async function PanelLayout({ children }: { children: React.ReactN
           <SignOutButton />
         </div>
         <nav aria-label="Admin sections" className="flex flex-wrap gap-1">
-          {NAV_ITEMS.map((item) => (
+          {visibleNav.map((item) => (
             <Link
               key={item.href}
               href={item.href}

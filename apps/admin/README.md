@@ -13,6 +13,11 @@ bun run --cwd apps/admin dev
 ```
 
 The panel database is separate from sap's; `ADMIN_DATABASE_URL` is required.
-This slice includes the read-only reporting pages (overview, usage and costs,
-overhead, performance, machines and audit); tenant management, settings, models,
-email, access and spend-default pages are in the next slice.
+The panel includes reporting pages (overview, usage and costs, overhead,
+performance, machines and audit) and operations pages for tenants and tenant
+detail, spend/alerts defaults, email delivery statistics/suppressions, models
+and versions with evaluation/shadow results and gated lifecycle controls,
+runtime settings with preview/conflicts/history/restore, and owner-only admin
+access (panel people/roles plus scoped SAP admin credentials). All SAP reads and
+mutations use the server-only role-scoped admin API client with reported actor;
+browser code receives no admin credential.

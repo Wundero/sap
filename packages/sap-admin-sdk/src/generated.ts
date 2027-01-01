@@ -36,14 +36,22 @@ export type AdminOperationId = keyof ApiOperations;
 
 export type PathParamsFor<K extends AdminOperationId> = NonNullable<ApiOperations[K]["parameters"]["path"]>;
 export type QueryParamsFor<K extends AdminOperationId> = NonNullable<ApiOperations[K]["parameters"]["query"]>;
+type RequestBodyContainer<K extends AdminOperationId> =
+  ApiOperations[K] extends { requestBody?: infer Body } ? Exclude<Body, undefined> : never;
 type JsonRequestBody<K extends AdminOperationId> =
-  ApiOperations[K] extends { requestBody: { content: { "application/json": infer Body } } } ? Body : never;
+  [RequestBodyContainer<K>] extends [never]
+    ? never
+    : RequestBodyContainer<K> extends { content: { "application/json": infer Body } }
+      ? Body
+      : never;
 type BinaryRequestBody<K extends AdminOperationId> =
-  ApiOperations[K] extends { requestBody: { content: Record<string, unknown> } }
-    ? "application/json" extends keyof ApiOperations[K]["requestBody"]["content"]
-      ? never
-      : BodyInit
-    : never;
+  [RequestBodyContainer<K>] extends [never]
+    ? never
+    : RequestBodyContainer<K> extends { content: infer Content }
+      ? "application/json" extends keyof Content
+        ? never
+        : BodyInit
+      : never;
 export type RequestBodyFor<K extends AdminOperationId> =
   [JsonRequestBody<K>] extends [never] ? BinaryRequestBody<K> : JsonRequestBody<K>;
 type JsonResponseBody<K extends AdminOperationId> =

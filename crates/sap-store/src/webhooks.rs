@@ -19,6 +19,8 @@ pub const EVENT_TYPES: &[&str] = &[
     "transcript.ready",
     "spend.limit.updated",
     "spend.period.updated",
+    "spend.alerts.updated",
+    "spend.alert.triggered",
 ];
 
 /// A destination configured by an app.

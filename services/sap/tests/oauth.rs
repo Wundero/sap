@@ -202,6 +202,7 @@ async fn setup() -> TestServer {
             issuer: "https://sap.test".into(),
             jwks_cache_ttl: std::time::Duration::from_secs(60),
             aws_sts_endpoint: Some(format!("{}/", aws_sts.uri())),
+            ..OAuthConfig::default()
         })
         .with_jwks_fetcher(Arc::new(fetcher));
     let state = api::AppState {

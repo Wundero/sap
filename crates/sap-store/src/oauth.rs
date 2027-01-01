@@ -1,6 +1,9 @@
 //! OAuth client-credentials client, credential, token, and replay persistence.
 
-use sap_domain::{AppId, OAuthClientId, OAuthClientKind, PrincipalId, TenantId, TenantState};
+use sap_domain::{
+    AppId, OAuthClientId, OAuthClientKind, OAuthClientRegistrationSource, PrincipalId, TenantId,
+    TenantState,
+};
 use sqlx::Row;
 use uuid::Uuid;
 
@@ -37,6 +40,18 @@ pub struct OAuthClientRecord {
     pub created_at: String,
     /// Revocation timestamp.
     pub revoked_at: Option<String>,
+    /// Expiry timestamp for dynamically registered clients.
+    pub expires_at: Option<String>,
+    /// Last time the client authenticated or issued a token.
+    pub last_used_at: Option<String>,
+    /// Whether the dynamic client expiry has passed.
+    pub expired: bool,
+    /// How the client was registered.
+    pub registration_source: OAuthClientRegistrationSource,
+    /// Registration token that allowed this dynamic client, when applicable.
+    pub registration_token_id: Option<uuid::Uuid>,
+    /// External client identifier for client ID metadata document clients.
+    pub external_client_id: Option<String>,
     /// Registered public signing keys and expiry metadata.
     pub keys: Vec<OAuthClientKeyRecord>,
 }
@@ -85,6 +100,16 @@ pub struct NewOAuthClient {
     pub workload_subject_patterns: Vec<String>,
     /// Exact IAM role ARN for an `aws_role` client.
     pub aws_role_arn: Option<String>,
+    /// How the client is being registered.
+    pub registration_source: OAuthClientRegistrationSource,
+    /// Registration token that allowed this client.
+    pub registration_token_id: Option<uuid::Uuid>,
+    /// Hash of the RFC 7592 registration access token.
+    pub registration_access_token_hash: Option<Vec<u8>>,
+    /// External client identifier for metadata document clients.
+    pub external_client_id: Option<String>,
+    /// Optional expiry timestamp for dynamic clients.
+    pub expires_at: Option<String>,
 }
 
 /// A new public key row for a signing-key client.
@@ -140,6 +165,11 @@ fn client_from_row(row: &sqlx::postgres::PgRow) -> Result<OAuthClientRecord, Sto
     let client_type = OAuthClientKind::parse(&kind_raw).ok_or_else(|| {
         StoreError::InvalidData(format!("invalid oauth client type '{kind_raw}'"))
     })?;
+    let source_raw: String = row.try_get("registration_source")?;
+    let registration_source =
+        OAuthClientRegistrationSource::parse(&source_raw).ok_or_else(|| {
+            StoreError::InvalidData(format!("invalid oauth registration source '{source_raw}'"))
+        })?;
     Ok(OAuthClientRecord {
         id: OAuthClientId(row.try_get("id")?),
         tenant_id: TenantId(row.try_get("tenant_id")?),
@@ -155,6 +185,12 @@ fn client_from_row(row: &sqlx::postgres::PgRow) -> Result<OAuthClientRecord, Sto
         aws_role_arn: row.try_get("aws_role_arn")?,
         created_at: row.try_get("created_at")?,
         revoked_at: row.try_get("revoked_at")?,
+        expires_at: row.try_get("expires_at")?,
+        last_used_at: row.try_get("last_used_at")?,
+        expired: row.try_get("expired")?,
+        registration_source,
+        registration_token_id: row.try_get("registration_token_id")?,
+        external_client_id: row.try_get("external_client_id")?,
         keys: Vec::new(),
     })
 }
@@ -189,8 +225,11 @@ pub async fn create_oauth_client_tx(
         "INSERT INTO oauth_clients \
          (id, tenant_id, app_id, name, client_type, allowed_scopes, \
           allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
-          workload_subject_patterns, aws_role_arn) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+          workload_subject_patterns, aws_role_arn, registration_source, \
+          registration_token_id, registration_access_token_hash, external_client_id, \
+          expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+                 $16, $17::timestamptz)",
     )
     .bind(client.id.0)
     .bind(tenant_id)
@@ -204,10 +243,18 @@ pub async fn create_oauth_client_tx(
     .bind(&client.workload_audience)
     .bind(&client.workload_subject_patterns)
     .bind(&client.aws_role_arn)
+    .bind(client.registration_source.as_str())
+    .bind(client.registration_token_id)
+    .bind(&client.registration_access_token_hash)
+    .bind(&client.external_client_id)
+    .bind(&client.expires_at)
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::map_constraint_error(error, "AWS role ARN is already mapped to an app")
+        crate::map_constraint_error(
+            error,
+            "OAuth client identifier, external client URL, or AWS role ARN already exists",
+        )
     })?;
     if let Some((secret_id, secret_hash)) = secret {
         sqlx::query(
@@ -237,7 +284,10 @@ pub async fn create_oauth_client_tx(
         "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
                 allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
                 workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
-                revoked_at::text AS revoked_at \
+                revoked_at::text AS revoked_at, expires_at::text AS expires_at, \
+                last_used_at::text AS last_used_at, \
+                (expires_at IS NOT NULL AND expires_at <= now()) AS expired, \
+                registration_source, registration_token_id, external_client_id \
          FROM oauth_clients WHERE id = $1",
     )
     .bind(client.id.0)
@@ -303,7 +353,10 @@ impl Store {
             "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
                     allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
                     workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
-                    revoked_at::text AS revoked_at \
+                    revoked_at::text AS revoked_at, expires_at::text AS expires_at, \
+                    last_used_at::text AS last_used_at, \
+                    (expires_at IS NOT NULL AND expires_at <= now()) AS expired, \
+                    registration_source, registration_token_id, external_client_id \
              FROM oauth_clients WHERE id = $1",
         )
         .bind(id.0)
@@ -359,7 +412,10 @@ impl Store {
             "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
                     allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
                     workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
-                    revoked_at::text AS revoked_at \
+                    revoked_at::text AS revoked_at, expires_at::text AS expires_at, \
+                    last_used_at::text AS last_used_at, \
+                    (expires_at IS NOT NULL AND expires_at <= now()) AS expired, \
+                    registration_source, registration_token_id, external_client_id \
              FROM oauth_clients \
              WHERE ($1::uuid IS NULL OR tenant_id = $1) \
                AND ($2::uuid IS NULL OR app_id = $2) \
@@ -392,7 +448,10 @@ impl Store {
                 "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
                         allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
                         workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
-                        revoked_at::text AS revoked_at \
+                        revoked_at::text AS revoked_at, expires_at::text AS expires_at, \
+                        last_used_at::text AS last_used_at, \
+                        (expires_at IS NOT NULL AND expires_at <= now()) AS expired, \
+                        registration_source, registration_token_id, external_client_id \
                  FROM oauth_clients \
                  WHERE tenant_id = $3 AND app_id = $4 \
                    AND (created_at, id) < \
@@ -411,7 +470,10 @@ impl Store {
                 "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
                         allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
                         workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
-                        revoked_at::text AS revoked_at \
+                        revoked_at::text AS revoked_at, expires_at::text AS expires_at, \
+                        last_used_at::text AS last_used_at, \
+                        (expires_at IS NOT NULL AND expires_at <= now()) AS expired, \
+                        registration_source, registration_token_id, external_client_id \
                  FROM oauth_clients \
                  WHERE tenant_id = $2 AND app_id = $3 \
                  ORDER BY created_at DESC, id DESC LIMIT $1",
@@ -440,13 +502,55 @@ impl Store {
             "SELECT c.id, c.tenant_id, c.app_id, c.name, c.client_type, c.allowed_scopes, \
                     c.allowed_algorithms, c.jwks_url, c.workload_issuer, c.workload_audience, \
                     c.workload_subject_patterns, c.aws_role_arn, c.created_at::text AS created_at, \
-                    c.revoked_at::text AS revoked_at, t.state AS tenant_state \
+                    c.revoked_at::text AS revoked_at, c.expires_at::text AS expires_at, \
+                    c.last_used_at::text AS last_used_at, \
+                    (c.expires_at IS NOT NULL AND c.expires_at <= now()) AS expired, \
+                    c.registration_source, c.registration_token_id, c.external_client_id, \
+                    t.state AS tenant_state \
              FROM oauth_clients c JOIN tenants t ON t.id = c.tenant_id \
              WHERE c.id = $1",
         )
         .bind(id.0)
         .fetch_optional(&self.pool)
         .await?;
+        self.oauth_client_auth_record_from_row(row, id).await
+    }
+
+    /// Returns the client and tenant state for a client ID metadata document client.
+    pub async fn oauth_client_auth_record_by_external_id(
+        &self,
+        external_client_id: &str,
+    ) -> Result<Option<OAuthClientAuthRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT c.id, c.tenant_id, c.app_id, c.name, c.client_type, c.allowed_scopes, \
+                    c.allowed_algorithms, c.jwks_url, c.workload_issuer, c.workload_audience, \
+                    c.workload_subject_patterns, c.aws_role_arn, c.created_at::text AS created_at, \
+                    c.revoked_at::text AS revoked_at, c.expires_at::text AS expires_at, \
+                    c.last_used_at::text AS last_used_at, \
+                    (c.expires_at IS NOT NULL AND c.expires_at <= now()) AS expired, \
+                    c.registration_source, c.registration_token_id, c.external_client_id, \
+                    t.state AS tenant_state \
+             FROM oauth_clients c JOIN tenants t ON t.id = c.tenant_id \
+             WHERE c.external_client_id = $1",
+        )
+        .bind(external_client_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let id = row
+            .as_ref()
+            .map(|row| row.try_get("id").map(OAuthClientId))
+            .transpose()?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        self.oauth_client_auth_record_from_row(row, id).await
+    }
+
+    async fn oauth_client_auth_record_from_row(
+        &self,
+        row: Option<sqlx::postgres::PgRow>,
+        id: OAuthClientId,
+    ) -> Result<Option<OAuthClientAuthRecord>, StoreError> {
         let Some(row) = row else {
             return Ok(None);
         };
@@ -473,6 +577,7 @@ impl Store {
                AND s.revoked_at IS NULL \
                AND (s.expires_at IS NULL OR s.expires_at > now()) \
                AND c.revoked_at IS NULL AND c.client_type = 'secret' \
+               AND (c.expires_at IS NULL OR c.expires_at > now()) \
              RETURNING s.id",
         )
         .bind(client_id.0)
@@ -494,10 +599,12 @@ impl Store {
         app_id: AppId,
         scopes: &[String],
         ttl_seconds: i64,
+        refresh_client_ttl_seconds: Option<i64>,
     ) -> Result<String, StoreError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "SELECT c.revoked_at IS NOT NULL AS revoked, t.state \
+            "SELECT c.revoked_at IS NOT NULL AS revoked, \
+                    (c.expires_at IS NOT NULL AND c.expires_at <= now()) AS expired, t.state \
              FROM oauth_clients c JOIN tenants t ON t.id = c.tenant_id \
              WHERE c.id = $1 FOR SHARE OF c, t",
         )
@@ -508,12 +615,25 @@ impl Store {
             return Err(StoreError::NotFound("oauth client not found".into()));
         };
         let revoked: bool = row.try_get("revoked")?;
+        let expired: bool = row.try_get("expired")?;
         let state: String = row.try_get("state")?;
-        if revoked || state != TenantState::Active.as_str() {
+        if revoked || expired || state != TenantState::Active.as_str() {
             return Err(StoreError::Forbidden(
                 "oauth client or tenant is not active".into(),
             ));
         }
+        sqlx::query(
+            "UPDATE oauth_clients SET last_used_at = now(), \
+                    expires_at = CASE \
+                        WHEN expires_at IS NOT NULL AND $2::bigint IS NOT NULL \
+                        THEN now() + ($2 * interval '1 second') \
+                        ELSE expires_at END \
+             WHERE id = $1",
+        )
+        .bind(client_id.0)
+        .bind(refresh_client_ttl_seconds)
+        .execute(&mut *tx)
+        .await?;
         let expires_at: String = sqlx::query_scalar(
             "INSERT INTO oauth_tokens \
              (id, token_hash, client_id, principal_id, tenant_id, app_id, scopes, expires_at) \
@@ -547,7 +667,8 @@ impl Store {
              JOIN tenants tn ON tn.id = t.tenant_id \
              WHERE t.token_hash = $1 \
                AND t.revoked_at IS NULL AND t.expires_at > now() \
-               AND c.revoked_at IS NULL AND t.scopes <@ c.allowed_scopes",
+               AND c.revoked_at IS NULL AND t.scopes <@ c.allowed_scopes \
+               AND (c.expires_at IS NULL OR c.expires_at > now())",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
@@ -789,14 +910,39 @@ impl Store {
         Ok(())
     }
 
-    /// Removes expired OAuth tokens and replay records.
+    /// Expires unused dynamic OAuth clients and removes expired tokens and replay records.
     pub async fn prune_expired_oauth_state(&self) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let expired_clients: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE oauth_clients SET revoked_at = now() \
+             WHERE revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= now() \
+               AND registration_source <> 'management' \
+             RETURNING id",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for client_id in &expired_clients {
+            for statement in [
+                "UPDATE oauth_client_secrets SET revoked_at = now() \
+                 WHERE client_id = $1 AND revoked_at IS NULL",
+                "UPDATE oauth_client_keys SET revoked_at = now() \
+                 WHERE client_id = $1 AND revoked_at IS NULL",
+                "UPDATE oauth_tokens SET revoked_at = now() \
+                 WHERE client_id = $1 AND revoked_at IS NULL",
+            ] {
+                sqlx::query(statement)
+                    .bind(client_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         sqlx::query("DELETE FROM oauth_tokens WHERE expires_at < now() - interval '1 day'")
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM oauth_assertion_replays WHERE expires_at <= now()")
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 }

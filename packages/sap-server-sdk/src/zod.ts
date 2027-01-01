@@ -37,6 +37,15 @@ export const AppDeletionImpactSchema = z.object({
   webhook_endpoints: z.number().int()
 }).loose();
 
+export const OAuthClientKindSchema = z.enum(["secret","private_key_jwt","workload","aws_role"]);
+
+export const ApproveMetadataDocumentSchema = z.object({
+  allowed_client_types: z.array(OAuthClientKindSchema).nullable().optional(),
+  allowed_scopes: z.array(z.string()).nullable().optional(),
+  name: z.string().nullable().optional(),
+  url: z.string()
+}).strict();
+
 export const CandidateNamesSchema = z.array(z.string().max(128)).max(128);
 
 export const ChannelSpeakersSchema = z.object({
@@ -202,8 +211,6 @@ export const CreateManagedAppSchema = z.object({
   name: z.string()
 }).strict();
 
-export const OAuthClientKindSchema = z.enum(["secret","private_key_jwt","workload","aws_role"]);
-
 export const OAuthJwkInputSchema = z.object({
   alg: z.string(),
   jwk: z.unknown(),
@@ -243,6 +250,14 @@ export const CreateRecordingSchema = z.object({
     local: TrackRefSchema,
     remote: TrackRefSchema
   }).strict()).optional()
+}).strict();
+
+export const CreateRegistrationTokenSchema = z.object({
+  allowed_client_types: z.array(OAuthClientKindSchema),
+  allowed_scopes: z.array(z.string()).optional(),
+  expires_at: z.string().nullable().optional(),
+  max_uses: z.number().int().nullable().optional(),
+  name: z.string().nullable().optional()
 }).strict();
 
 export const CreateSessionSchema = z.object({
@@ -315,6 +330,8 @@ export const OAuthClientKeyInfoSchema = z.object({
   revoked_at: z.string().nullable().optional()
 }).loose();
 
+export const OAuthClientRegistrationSourceSchema = z.enum(["management","rfc7591","metadata_document"]);
+
 export const OAuthClientInfoSchema = z.object({
   allowed_algorithms: z.array(z.string()),
   allowed_scopes: z.array(z.string()),
@@ -322,10 +339,15 @@ export const OAuthClientInfoSchema = z.object({
   aws_role_arn: z.string().nullable().optional(),
   client_type: OAuthClientKindSchema,
   created_at: z.string(),
+  expires_at: z.string().nullable().optional(),
   id: z.uuid(),
   jwks_url: z.string().nullable().optional(),
   keys: z.array(OAuthClientKeyInfoSchema),
+  last_used_at: z.string().nullable().optional(),
+  metadata_document_url: z.string().nullable().optional(),
   name: z.string(),
+  registration_source: OAuthClientRegistrationSourceSchema,
+  registration_token_id: z.uuid().nullable().optional(),
   revoked_at: z.string().nullable().optional(),
   tenant_id: z.uuid(),
   workload_audience: z.string().nullable().optional(),
@@ -513,6 +535,26 @@ export const CreatedRecordingSchema = z.object({
     remote: TrackRefSchema
   }).strict()),
   uploaded_bytes: z.number().int()
+}).loose();
+
+export const RegistrationTokenInfoSchema = z.object({
+  allowed_client_types: z.array(OAuthClientKindSchema),
+  allowed_scopes: z.array(z.string()),
+  app_id: z.uuid(),
+  created_at: z.string(),
+  expired: z.boolean(),
+  expires_at: z.string(),
+  id: z.uuid(),
+  last_used_at: z.string().nullable().optional(),
+  max_uses: z.number().int(),
+  name: z.string(),
+  revoked_at: z.string().nullable().optional(),
+  uses_count: z.number().int()
+}).loose();
+
+export const CreatedRegistrationTokenSchema = z.object({
+  registration_token: z.string(),
+  token: RegistrationTokenInfoSchema
 }).loose();
 
 export const CreatedSessionSchema = z.object({
@@ -715,17 +757,61 @@ export const ModelManifestSchema = z.object({
 }).loose();
 
 export const OAuthAuthorizationServerMetadataSchema = z.object({
+  client_id_metadata_document_supported: z.boolean(),
   grant_types_supported: z.array(z.string()),
   issuer: z.string(),
+  registration_endpoint: z.string(),
   response_types_supported: z.array(z.string()),
   scopes_supported: z.array(z.string()),
   token_endpoint: z.string(),
   token_endpoint_auth_methods_supported: z.array(z.string())
 }).loose();
 
+export const OAuthClientMetadataRequestSchema = z.object({
+  allowed_algorithms: z.array(z.string()).nullable().optional(),
+  aws_role_arn: z.string().nullable().optional(),
+  client_id: z.string().nullable().optional(),
+  client_name: z.string().nullable().optional(),
+  client_type: OAuthClientKindSchema.nullable().optional(),
+  grant_types: z.array(z.string()).nullable().optional(),
+  jwks: z.unknown().optional(),
+  jwks_uri: z.string().nullable().optional(),
+  redirect_uris: z.array(z.string()).nullable().optional(),
+  response_types: z.array(z.string()).nullable().optional(),
+  scope: z.string().nullable().optional(),
+  token_endpoint_auth_method: z.string().nullable().optional(),
+  workload_audience: z.string().nullable().optional(),
+  workload_issuer: z.string().nullable().optional(),
+  workload_subject_patterns: z.array(z.string()).nullable().optional()
+}).loose();
+
 export const OAuthClientPageSchema = z.object({
   items: z.array(OAuthClientInfoSchema),
   next_cursor: z.uuid().nullable().optional()
+}).loose();
+
+export const OAuthClientRegistrationResponseSchema = z.object({
+  allowed_algorithms: z.array(z.string()),
+  aws_role_arn: z.string().nullable().optional(),
+  client_id: z.string(),
+  client_id_issued_at: z.number().int(),
+  client_name: z.string(),
+  client_secret: z.string().nullable().optional(),
+  client_secret_expires_at: z.number().int().nullable().optional(),
+  client_type: OAuthClientKindSchema,
+  expires_at: z.string().nullable().optional(),
+  grant_types: z.array(z.string()),
+  jwks: z.unknown().optional(),
+  jwks_uri: z.string().nullable().optional(),
+  redirect_uris: z.array(z.string()),
+  registration_access_token: z.string().nullable().optional(),
+  registration_client_uri: z.string().nullable().optional(),
+  response_types: z.array(z.string()),
+  scope: z.string(),
+  token_endpoint_auth_method: z.string(),
+  workload_audience: z.string().nullable().optional(),
+  workload_issuer: z.string().nullable().optional(),
+  workload_subject_patterns: z.array(z.string()).nullable().optional()
 }).loose();
 
 export const OAuthTokenRequestSchema = z.object({
@@ -848,6 +934,11 @@ export const RedeliveredWebhookSchema = z.object({
   id: z.uuid()
 }).loose();
 
+export const RegistrationTokenPageSchema = z.object({
+  items: z.array(RegistrationTokenInfoSchema),
+  next_cursor: z.uuid().nullable().optional()
+}).loose();
+
 export const RetryRecordingTranscriptionSchema = z.object({
   policy: TranscribePolicySchema.optional()
 }).strict();
@@ -861,6 +952,11 @@ export const RevokedKeySchema = z.object({
 }).loose();
 
 export const RevokedOAuthClientSchema = z.object({
+  revoked: z.boolean()
+}).loose();
+
+export const RevokedRegistrationTokenSchema = z.object({
+  clients_revoked: z.number().int().min(0),
   revoked: z.boolean()
 }).loose();
 

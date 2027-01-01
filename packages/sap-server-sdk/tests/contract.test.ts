@@ -33,6 +33,15 @@ type _CreateAppKeyBody = Assert<Equal<RequestBodyFor<"createAppKey">, components
 type _CreateAppOAuthClientBody = Assert<
   Equal<RequestBodyFor<"createAppOAuthClient">, components["schemas"]["CreateManagedOAuthClient"]>
 >;
+type _CreateRegistrationTokenBody = Assert<
+  Equal<RequestBodyFor<"createRegistrationToken">, components["schemas"]["CreateRegistrationToken"]>
+>;
+type _RegisterOAuthClientBody = Assert<
+  Equal<RequestBodyFor<"registerOAuthClient">, components["schemas"]["OAuthClientMetadataRequest"]>
+>;
+type _RegisterOAuthClientResponse = Assert<
+  Equal<OperationResponse<"registerOAuthClient">, components["schemas"]["OAuthClientRegistrationResponse"]>
+>;
 type _UpdateAppLimitBody = Assert<
   Equal<RequestBodyFor<"updateAppLimit">, components["schemas"]["UpdateAppLimit"]>
 >;
@@ -172,7 +181,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(78);
+    expect(expected.size).toBe(88);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -622,6 +631,11 @@ const WRAPPER_EXCLUSIONS: Record<string, string> = {
   clusterMetrics: "low-level cluster metrics endpoint",
   oauthAuthorizationServerMetadata: "OAuth metadata; token acquisition is handled by the OAuth credential helpers",
   oauthToken: "OAuth token endpoint; use the OAuth credential helpers",
+  oauthAuthorize: "Browser redirect authorization is refused by the server",
+  registerOAuthClient: "RFC 7591 registration endpoint; available through the low-level generated client",
+  getRegisteredOAuthClient: "RFC 7592 read endpoint; available through the low-level generated client",
+  updateRegisteredOAuthClient: "RFC 7592 update endpoint; available through the low-level generated client",
+  deleteRegisteredOAuthClient: "RFC 7592 delete endpoint; available through the low-level generated client",
 };
 
 describe("SDK and OpenAPI contract sync", () => {
@@ -674,9 +688,9 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(78);
-    expect(wrapped.size).toBe(68);
-    expect(excluded).toHaveLength(10);
+    expect(allOperations).toHaveLength(88);
+    expect(wrapped.size).toBe(73);
+    expect(excluded).toHaveLength(15);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);
     expect(uncovered).toEqual([...excluded].sort());

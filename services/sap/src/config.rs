@@ -22,6 +22,10 @@ pub struct Config {
     pub oauth_issuer: String,
     /// Optional override for the STS endpoint used to verify AWS role callers.
     pub oauth_aws_sts_endpoint: Option<String>,
+    pub oauth_client_metadata_enabled: bool,
+    pub oauth_max_clients_per_app: i64,
+    pub oauth_registrations_per_minute: i64,
+    pub oauth_unused_client_ttl_seconds: i64,
     pub audio_stores: AudioStoreRegistry,
     pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
@@ -623,6 +627,17 @@ impl Config {
                 );
             }
         }
+        let oauth_client_metadata_enabled =
+            parse_env_bool("SAP_OAUTH_CLIENT_METADATA_ENABLED")?.unwrap_or(false);
+        let oauth_max_clients_per_app = env_parse("SAP_OAUTH_MAX_CLIENTS_PER_APP")?
+            .unwrap_or(100_i64)
+            .max(1);
+        let oauth_registrations_per_minute = env_parse("SAP_OAUTH_REGISTRATIONS_PER_MINUTE")?
+            .unwrap_or(10_i64)
+            .max(1);
+        let oauth_unused_client_ttl_seconds = env_parse("SAP_OAUTH_UNUSED_CLIENT_TTL_SECONDS")?
+            .unwrap_or(30 * 24 * 60 * 60_i64)
+            .max(0);
         let roles = std::env::var("SAP_ROLES")
             .ok()
             .map(|roles| roles.split(',').map(str::trim).map(str::to_owned).collect())
@@ -847,6 +862,10 @@ impl Config {
             oidc,
             oauth_issuer,
             oauth_aws_sts_endpoint,
+            oauth_client_metadata_enabled,
+            oauth_max_clients_per_app,
+            oauth_registrations_per_minute,
+            oauth_unused_client_ttl_seconds,
             audio_stores: build_stores(file.audio, &network)?,
             speaker_sources,
             api,

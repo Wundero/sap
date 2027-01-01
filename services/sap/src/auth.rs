@@ -540,6 +540,16 @@ impl AuthService {
         self
     }
 
+    /// Replaces the OAuth metadata document fetcher, primarily for offline tests.
+    #[must_use]
+    pub fn with_metadata_fetcher(
+        mut self,
+        fetcher: std::sync::Arc<dyn crate::oauth::ClientMetadataFetcher>,
+    ) -> Self {
+        self.oauth = self.oauth.with_metadata_fetcher(fetcher);
+        self
+    }
+
     /// Returns the OAuth authorization server service.
     #[must_use]
     pub fn oauth_service(&self) -> &crate::oauth::OAuthService {

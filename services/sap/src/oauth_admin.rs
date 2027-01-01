@@ -5,7 +5,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use sap_domain::{AppId, OAuthClientId, OAuthClientKind, TenantId};
+use sap_domain::{AppId, OAuthClientId, OAuthClientKind, OAuthClientRegistrationSource, TenantId};
 use sap_store::{
     NewAdminAudit, NewOAuthClient, NewOAuthClientKey, OAuthClientKeyRecord, OAuthClientRecord,
 };
@@ -163,6 +163,16 @@ pub(crate) struct OAuthClientInfo {
     pub aws_role_arn: Option<String>,
     /// Active registered signing keys.
     pub keys: Vec<OAuthClientKeyInfo>,
+    /// How the client was registered.
+    pub registration_source: OAuthClientRegistrationSource,
+    /// Registration token that allowed this dynamic client, when applicable.
+    pub registration_token_id: Option<Uuid>,
+    /// Client ID metadata document URL for metadata-document clients.
+    pub metadata_document_url: Option<String>,
+    /// Expiry timestamp for dynamically registered clients.
+    pub expires_at: Option<String>,
+    /// Last authentication or token issuance timestamp.
+    pub last_used_at: Option<String>,
     /// Creation timestamp.
     pub created_at: String,
     /// Revocation timestamp.
@@ -261,6 +271,11 @@ pub(crate) fn client_info(record: OAuthClientRecord) -> OAuthClientInfo {
         workload_subject_patterns: record.workload_subject_patterns,
         aws_role_arn: record.aws_role_arn,
         keys: record.keys.into_iter().map(key_info).collect(),
+        registration_source: record.registration_source,
+        registration_token_id: record.registration_token_id,
+        metadata_document_url: record.external_client_id,
+        expires_at: record.expires_at,
+        last_used_at: record.last_used_at,
         created_at: record.created_at,
         revoked_at: record.revoked_at,
     }
@@ -276,7 +291,7 @@ pub(crate) struct PreparedOAuthClient {
     pub keys: Vec<NewOAuthClientKey>,
 }
 
-fn validate_scopes(
+pub(crate) fn validate_scopes(
     scopes: &[String],
     bound: Option<&std::collections::HashSet<String>>,
 ) -> Result<Vec<String>, ApiError> {
@@ -457,13 +472,18 @@ pub(crate) fn prepare_oauth_client(
             workload_audience,
             workload_subject_patterns,
             aws_role_arn,
+            registration_source: OAuthClientRegistrationSource::Management,
+            registration_token_id: None,
+            registration_access_token_hash: None,
+            external_client_id: None,
+            expires_at: None,
         },
         secret,
         keys,
     })
 }
 
-fn validate_algorithms(algorithms: &[String]) -> Result<Vec<String>, ApiError> {
+pub(crate) fn validate_algorithms(algorithms: &[String]) -> Result<Vec<String>, ApiError> {
     if algorithms.is_empty() {
         return Err(ApiError::BadRequest(
             "signing-key and workload clients require allowed_algorithms".into(),
@@ -483,7 +503,7 @@ fn validate_algorithms(algorithms: &[String]) -> Result<Vec<String>, ApiError> {
     Ok(validated)
 }
 
-fn validate_keys(
+pub(crate) fn validate_keys(
     keys: &[OAuthJwkInput],
     allowed_algorithms: &[String],
 ) -> Result<Vec<NewOAuthClientKey>, ApiError> {

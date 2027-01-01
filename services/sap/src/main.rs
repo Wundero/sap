@@ -572,6 +572,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             issuer: config.oauth_issuer.clone(),
             jwks_cache_ttl: std::time::Duration::from_secs(60),
             aws_sts_endpoint: config.oauth_aws_sts_endpoint.clone(),
+            client_metadata_enabled: config.oauth_client_metadata_enabled,
+            max_clients_per_app: config.oauth_max_clients_per_app,
+            registrations_per_minute: config.oauth_registrations_per_minute,
+            unused_client_ttl_seconds: config.oauth_unused_client_ttl_seconds,
         },
     );
     let auth = match config.oidc.clone() {

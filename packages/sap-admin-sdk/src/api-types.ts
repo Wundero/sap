@@ -75,10 +75,11 @@ export interface components {
     DeletedResource: { deleted: boolean; };
     DestinationInfo: { name: string; };
     DestinationList: { destinations: Array<components["schemas"]["DestinationInfo"]>; next_cursor?: string | null; };
-    OAuthClientInfo: { allowed_algorithms: Array<string>; allowed_scopes: Array<string>; app_id: string; aws_role_arn?: string | null; client_type: components["schemas"]["OAuthClientKind"]; created_at: string; id: string; jwks_url?: string | null; keys: Array<components["schemas"]["OAuthClientKeyInfo"]>; name: string; revoked_at?: string | null; tenant_id: string; workload_audience?: string | null; workload_issuer?: string | null; workload_subject_patterns: Array<string>; };
+    OAuthClientInfo: { allowed_algorithms: Array<string>; allowed_scopes: Array<string>; app_id: string; aws_role_arn?: string | null; client_type: components["schemas"]["OAuthClientKind"]; created_at: string; expires_at?: string | null; id: string; jwks_url?: string | null; keys: Array<components["schemas"]["OAuthClientKeyInfo"]>; last_used_at?: string | null; metadata_document_url?: string | null; name: string; registration_source: components["schemas"]["OAuthClientRegistrationSource"]; registration_token_id?: string | null; revoked_at?: string | null; tenant_id: string; workload_audience?: string | null; workload_issuer?: string | null; workload_subject_patterns: Array<string>; };
     OAuthClientKeyInfo: { alg: string; created_at: string; expires_at?: string | null; id: string; jwk: unknown; kid: string; revoked_at?: string | null; };
     OAuthClientKind: "secret" | "private_key_jwt" | "workload" | "aws_role";
     OAuthClientList: { clients: Array<components["schemas"]["OAuthClientInfo"]>; };
+    OAuthClientRegistrationSource: "management" | "rfc7591" | "metadata_document";
     OAuthJwkInput: { alg: string; jwk: unknown; kid: string; };
     OidcIdentityInfo: { app_id: string | null; created_at: string; disabled_at: string | null; id: string; issuer: string; principal_id: string; role: string; scopes: Array<string>; tenant_id: string | null; };
     OidcIdentityList: { identities: Array<components["schemas"]["OidcIdentityInfo"]>; next_cursor?: string | null; };

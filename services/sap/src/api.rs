@@ -97,6 +97,13 @@ fn register_public_routes(
             get: crate::oauth::authorization_server_metadata
         ],
         "/oauth/token" => [post: crate::oauth::token],
+        "/oauth/authorize" => [get: crate::oauth::authorize],
+        "/oauth/register" => [post: crate::oauth_registration::register_oauth_client],
+        "/oauth/register/{client_id}" => [
+            get: crate::oauth_registration::get_registered_oauth_client,
+            put: crate::oauth_registration::update_registered_oauth_client,
+            delete: crate::oauth_registration::delete_registered_oauth_client
+        ],
     )
 }
 
@@ -240,6 +247,17 @@ fn register_non_admin_protected_routes(
         ],
         "/v1/apps/{app_id}/oauth-clients/{client_id}/rotate" => [
             post: crate::tenant_api::rotate_app_oauth_client
+        ],
+        "/v1/apps/{app_id}/oauth-client-metadata" => [
+            post: crate::oauth_registration::approve_client_metadata_document
+        ],
+        "/v1/apps/{app_id}/registration-tokens" => [
+            get: crate::oauth_registration::list_registration_tokens,
+            post: crate::oauth_registration::create_registration_token
+        ],
+        "/v1/apps/{app_id}/registration-tokens/{token_id}" => [
+            get: crate::oauth_registration::get_registration_token,
+            delete: crate::oauth_registration::revoke_registration_token
         ],
         "/v1/apps/{app_id}/destinations" => [
             get: crate::tenant_api::list_app_destinations

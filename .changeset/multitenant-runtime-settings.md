@@ -1,6 +1,5 @@
 ---
 sap-server: minor
-"@sam-audio/admin-sdk": minor
 ---
 
 Add versioned validated runtime settings with previews, restores, TOML export, locking, conflict

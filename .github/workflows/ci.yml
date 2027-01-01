@@ -362,7 +362,9 @@ jobs:
           sudo mv "linux-${arch}/helm" /usr/local/bin/helm
           helm version --short
       - name: Lint and render chart
-        run: scripts/check-helm-chart.sh
+        run: |
+          scripts/check-helm-chart.sh
+          scripts/check-admin-chart.sh
 
   python-services:
     name: Python model services (${{ matrix.service }})

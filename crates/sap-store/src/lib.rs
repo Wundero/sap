@@ -6067,7 +6067,8 @@ mod tests {
         store: &Store,
         track: (u16, u16),
         transcript: &Transcript,
-    ) {        let assembly = store
+    ) {
+        let assembly = store
             .claim(
                 "worker",
                 &[WorkKind::AssembleSession],
@@ -6079,7 +6080,8 @@ mod tests {
         let stream = u16::try_from(assembly.input["stream_id"].as_u64().unwrap()).unwrap();
         let channel = u16::try_from(assembly.input["channel_index"].as_u64().unwrap()).unwrap();
         assert_eq!((stream, channel), track);
-        store            .complete_assembly(
+        store
+            .complete_assembly(
                 &assembly,
                 &AudioObject {
                     id: AudioObjectId::new(),
@@ -7122,5 +7124,6 @@ mod tests {
         .fetch_one(store.pool())
         .await
         .unwrap();
-        assert_eq!(echo_jobs, 0);    }
+        assert_eq!(echo_jobs, 0);
+    }
 }

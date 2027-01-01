@@ -1401,6 +1401,7 @@ mod tests {
                     .collect(),
                 file: None,
             },
+            keyterms: None,
         }
     }
 
@@ -1466,7 +1467,10 @@ mod tests {
             excluded_by_allowed_uses: Vec::new(),
             systems,
             e2e_failed_items: std::collections::BTreeSet::new(),
+            e2e_failed_conditions: BTreeMap::new(),
             diarization: BTreeMap::new(),
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         }
     }
 
@@ -1491,7 +1495,10 @@ mod tests {
             excluded_by_allowed_uses: Vec::new(),
             systems,
             e2e_failed_items: std::collections::BTreeSet::new(),
+            e2e_failed_conditions: BTreeMap::new(),
             diarization: BTreeMap::new(),
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         }
     }
 

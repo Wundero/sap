@@ -1842,6 +1842,7 @@ mod tests {
     fn live_stream_final_event_sets_utterance_language_metadata() {
         let mut track = LiveTrack {
             last_audited_removals: Default::default(),
+            cache: None,
             spool_path: std::path::PathBuf::new(),
             spool: None,
             decoder: None,
@@ -1889,6 +1890,7 @@ mod tests {
     fn live_stream_filter_removes_credit_and_prompt_echo_and_honors_off_switch() {
         let mut track = LiveTrack {
             last_audited_removals: Default::default(),
+            cache: None,
             spool_path: std::path::PathBuf::new(),
             spool: None,
             decoder: None,
@@ -1967,6 +1969,7 @@ mod tests {
         let disabled = empty_transcript();
         let mut disabled_track = LiveTrack {
             last_audited_removals: Default::default(),
+            cache: None,
             spool_path: std::path::PathBuf::new(),
             spool: None,
             decoder: None,

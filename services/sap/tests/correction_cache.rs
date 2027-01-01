@@ -121,6 +121,8 @@ async fn state(store: &Store, local: Arc<dyn AudioStore>) -> api::AppState {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        speech_second_check: Default::default(),
+        filter_invented_text: true,
         scheduling: Default::default(),
         audit: Default::default(),
     }
@@ -489,6 +491,7 @@ impl Transcriber for CapturingCorrector {
         Ok(Transcript {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            languages: Vec::new(),
             utterances: vec![Utterance {
                 id: Uuid::new_v4(),
                 start_ms: 0,
@@ -497,13 +500,23 @@ impl Transcriber for CapturingCorrector {
                 speaker: None,
                 words,
                 agreement_score: None,
+                confidence_score: None,
                 flagged_for_review: false,
+                flag_reasons: Vec::new(),
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         })
     }
 }
@@ -544,9 +557,15 @@ fn correction_turn(start_ms: u64, end_ms: u64) -> Utterance {
             },
         ],
         agreement_score: None,
+        confidence_score: None,
         flagged_for_review: false,
+        flag_reasons: Vec::new(),
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
+        echo: None,
+        language: None,
+        language_confidence: None,
+        language_source: None,
     }
 }
 
@@ -563,6 +582,7 @@ fn handler(
         store: store.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         transcriber: Arc::new(corrector.clone()),
+        filter_invented_text: true,
     }
 }
 
@@ -1009,10 +1029,15 @@ fn empty_provisional() -> Transcript {
     Transcript {
         status: TranscriptStatus::Provisional,
         language: None,
+        languages: Vec::new(),
         utterances: Vec::new(),
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
+        invented_text_removed: Default::default(),
     }
 }
 

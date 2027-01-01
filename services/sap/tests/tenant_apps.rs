@@ -826,6 +826,22 @@ async fn tenant_keys_and_oauth_clients_show_secrets_once_and_are_bounded() {
         404
     );
 
+    // Rotation is bounded by the caller's scopes: narrow apps:manage cannot mint
+    // a secret for a key carrying audio:write.
+    assert_eq!(
+        test.client
+            .post(format!(
+                "{}/v1/apps/{app_a}/keys/{key_id}/rotate",
+                test.base
+            ))
+            .bearer_auth(&narrow_apps)
+            .json(&json!({"overlap_seconds": 0}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     // Rotation shows a new secret once; revocation is scoped and audited.
     let rotated: Value = test
         .client
@@ -833,7 +849,7 @@ async fn tenant_keys_and_oauth_clients_show_secrets_once_and_are_bounded() {
             "{}/v1/apps/{app_a}/keys/{key_id}/rotate",
             test.base
         ))
-        .bearer_auth(&narrow_apps)
+        .bearer_auth(&full_key)
         .json(&json!({"overlap_seconds": 0}))
         .send()
         .await

@@ -44,6 +44,14 @@ check; changing permission means editing the corpus manifest.
 - Future ROVER/threshold tuning, evaluation gates and shadow mode, fine-tuning exports
   (including validation data), and enrolled-speaker tests must use the same check.
 
+## Test credentials and fixtures
+
+Never commit literal credentials that match a provider's recognizable format in tests,
+fixtures, docs or examples. GitHub secret scanning will flag them even when they are
+fake. Use an obvious non-format placeholder where the code allows it. If a parser or
+signer requires a provider-shaped value, build it at runtime in a clearly named test
+helper from non-credential parts so the source file contains no complete pattern.
+
 ## Tests and infrastructure
 
 ```bash

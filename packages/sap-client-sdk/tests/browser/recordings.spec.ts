@@ -274,6 +274,7 @@ test.describe("recordings end-to-end (browser)", () => {
         ws.onopen = () => resolve();
         ws.onerror = () => reject(new Error("websocket failed"));
       });
+      ws.send(JSON.stringify({ type: "authenticate", ticket: "mock-live-ticket" }));
       const until = async (predicate: () => boolean) => {
         const deadline = Date.now() + 5000;
         while (!predicate()) {

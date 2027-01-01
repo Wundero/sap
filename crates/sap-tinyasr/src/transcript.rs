@@ -14,6 +14,7 @@ pub(crate) fn transcript_from_pieces(
         .filter_map(|words| utterance_from_words(&words))
         .collect();
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: Some(language.to_owned()),
         utterances,

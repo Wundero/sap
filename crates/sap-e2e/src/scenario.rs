@@ -110,7 +110,7 @@ pub async fn run_fake_long_session(duration_seconds: u64) -> Result<SessionRepor
 ///   2-3 hour two-speaker session)
 /// - `SAP_DIARIZATION_URL`: real diarization service URL
 /// - at least one of `SAP_ASR_URL` (Whisper), `SAP_ASR_TERTIARY_URL`
-///   (Parakeet), or `SAP_ASR_PRIMARY_URL` (Qwen3)
+///   (Parakeet), or an optional legacy `SAP_ASR_PRIMARY_URL` HTTP endpoint
 ///
 /// Optional environment:
 /// - `LONG_SESSION_MEDIA_TYPE` (default `audio/webm`)
@@ -344,7 +344,11 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         models: None,
         compliance: sap_server::compliance::RuntimeCompliance::default(),
         speech_second_check: Default::default(),
+        filter_invented_text: true,
         audit: Default::default(),
+        settings: Default::default(),
+        scheduling: Default::default(),
+        email: None,
         shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -459,7 +463,11 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             transcriber,
             embedder,
             Default::default(),
-            vec!["default".into()],
+            vec![
+                sap_domain::QUEUE_RECORDINGS.to_owned(),
+                sap_domain::QUEUE_LIVE_FINAL.to_owned(),
+                "default".into(),
+            ],
             "long-session-transcribe".into(),
             Some(ModelCompliance::unknown_remote()),
             embedder_compliance,
@@ -473,7 +481,11 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             .push(tokio::spawn(sap_server::worker::run_session_assembly(
                 store.clone(),
                 audio_stores,
-                vec!["default".into()],
+                vec![
+                    sap_domain::QUEUE_RECORDINGS.to_owned(),
+                    sap_domain::QUEUE_LIVE_FINAL.to_owned(),
+                    "default".into(),
+                ],
                 "long-session-assembly".into(),
                 shutdown,
             )));

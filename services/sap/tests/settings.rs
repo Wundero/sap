@@ -86,6 +86,7 @@ fn state_with(
         },
         settings: Default::default(),
         email: None,
+        scheduling: Default::default(),
     }
 }
 
@@ -298,6 +299,9 @@ async fn managed_pipeline_config(
         confidence: Default::default(),
         speech_second_check: Default::default(),
         filter_invented_text: true,
+        asr_batch: Default::default(),
+        gpu_worker: Default::default(),
+        worker_role: false,
     };
     (config, root)
 }

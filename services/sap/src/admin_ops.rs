@@ -779,14 +779,11 @@ pub(crate) async fn promote_admin_model(
         .validate_manifest(&manifest)
         .await
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
-    let evaluation = state
+    if !state
         .store
-        .latest_admin_model_evaluation(&manifest.id, &manifest.version, &checksum)
+        .model_evaluation_gate_passed(&manifest.id, &manifest.version, &checksum)
         .await?
-        .ok_or_else(|| {
-            ApiError::Conflict("model evaluation gate has not passed for this version".into())
-        })?;
-    if !evaluation.passed {
+    {
         return Err(ApiError::Conflict(
             "latest model evaluation gate result for this version did not pass".into(),
         ));

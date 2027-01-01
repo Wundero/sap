@@ -77,11 +77,20 @@ pub(crate) async fn attach_recording_stream(
         .get_session(owner, record.session_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
-    if record.source == RecordingSource::Live {
-        crate::session::route_cluster_session(&state, session.id).await?;
-    }
+    let forward_owner = if record.source == RecordingSource::Live {
+        crate::session::cluster_session_owner(&state, session.id).await?
+    } else {
+        None
+    };
     let requirements = state.compliance.requirements_for_policy(&session.policy);
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    if forward_owner.is_some() {
+        state
+            .compliance
+            .check_profiles(&requirements)
+            .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    } else {
+        crate::compliance::validate_backends(&state, &requirements).await?;
+    }
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
@@ -96,10 +105,41 @@ pub(crate) async fn attach_recording_stream(
     )
     .await?;
     let after = query.after.unwrap_or(0);
+    if let Some(owner_node) = forward_owner {
+        let connection = crate::forward::open_forward_stream(
+            &state,
+            &owner_node,
+            crate::forward::ForwardStreamOptions {
+                kind: sap_cluster::ForwardKind::RecordingStream,
+                owner,
+                resource_id: id,
+                after,
+                expires_at,
+                user_ref,
+            },
+        )
+        .await?;
+        return Ok(upgrade
+            .on_upgrade(move |socket| async move {
+                let _reservation = reservation;
+                crate::forward::bridge_websocket(socket, connection).await;
+            })
+            .into_response());
+    }
     Ok(upgrade
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
-            serve_stream(socket, state, owner, user_ref, record, after, expires_at).await;
+            let mut socket = socket;
+            serve_stream(
+                &mut socket,
+                state,
+                owner,
+                user_ref,
+                record,
+                after,
+                expires_at,
+            )
+            .await;
         })
         .into_response())
 }
@@ -110,6 +150,8 @@ pub(crate) async fn attach_session_stream(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
     upgrade: WebSocketUpgrade,
+    expires_at: Option<tokio::time::Instant>,
+    user_ref: Option<String>,
 ) -> Result<Response, ApiError> {
     let session_id = SessionId(id);
     let Some(session) = state.store.get_session(owner, session_id).await? else {
@@ -124,14 +166,59 @@ pub(crate) async fn attach_session_stream(
     };
     let after = query.after.unwrap_or(0);
     let requirements = state.compliance.requirements_for_policy(&session.policy);
-    crate::compliance::validate_backends(&state, &requirements).await?;
-    let reservation =
-        crate::quotas::Reservation::create(&state, owner, None, "ws_connections", 1, 86_400)
-            .await?;
+    let forward_owner = crate::session::cluster_session_owner(&state, session_id).await?;
+    if forward_owner.is_some() {
+        state
+            .compliance
+            .check_profiles(&requirements)
+            .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    } else {
+        crate::compliance::validate_backends(&state, &requirements).await?;
+    }
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        "ws_connections",
+        1,
+        86_400,
+    )
+    .await?;
+    if let Some(owner_node) = forward_owner {
+        let connection = crate::forward::open_forward_stream(
+            &state,
+            &owner_node,
+            crate::forward::ForwardStreamOptions {
+                kind: sap_cluster::ForwardKind::SessionStream,
+                owner,
+                resource_id: id,
+                after,
+                expires_at,
+                user_ref,
+            },
+        )
+        .await?;
+        return Ok(upgrade
+            .on_upgrade(move |socket| async move {
+                let _reservation = reservation;
+                crate::forward::bridge_websocket(socket, connection).await;
+            })
+            .into_response());
+    }
     Ok(upgrade
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
-            serve_stream(socket, state, owner, None, record, after, None).await;
+            let mut socket = socket;
+            serve_stream(
+                &mut socket,
+                state,
+                owner,
+                user_ref,
+                record,
+                after,
+                expires_at,
+            )
+            .await;
         })
         .into_response())
 }
@@ -164,8 +251,8 @@ pub(crate) async fn attach_events_stream(
         .into_response())
 }
 
-async fn serve_stream(
-    mut socket: WebSocket,
+pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
+    socket: &mut S,
     state: AppState,
     owner: ResourceOwner,
     user_ref: Option<String>,
@@ -181,7 +268,7 @@ async fn serve_stream(
         .flatten()
     else {
         let _ = send(
-            &mut socket,
+            socket,
             json!({"type": "error", "code": "not_found", "message": "session not found"}),
         )
         .await;
@@ -193,7 +280,7 @@ async fn serve_stream(
                 Ok(live) => Some(live),
                 Err(error) => {
                     let _ = send(
-                        &mut socket,
+                        socket,
                         json!({
                             "type": "error",
                             "code": "compliance_denied",
@@ -218,7 +305,7 @@ async fn serve_stream(
         for event in events {
             cursor = cursor.max(event.id);
             let _ = send(
-                &mut socket,
+                socket,
                 json!({"type": "event", "id": event.id, "event_type": event.event_type, "data": event.payload}),
             )
             .await;
@@ -229,15 +316,11 @@ async fn serve_stream(
             if let Some(value) = snapshot["event_cursor"].as_i64() {
                 cursor = cursor.max(value);
             }
-            let _ = send(
-                &mut socket,
-                json!({"type": "snapshot", "recording": snapshot}),
-            )
-            .await;
+            let _ = send(socket, json!({"type": "snapshot", "recording": snapshot})).await;
         }
         Err(error) => {
             let _ = send(
-                &mut socket,
+                socket,
                 json!({"type": "error", "code": "snapshot_failed", "message": format!("{error:?}")}),
             )
             .await;
@@ -267,7 +350,7 @@ async fn serve_stream(
                 Ok(_) => break,
                 Err(()) => {
                     let _ = send(
-                        &mut socket,
+                        socket,
                         json!({"type": "error", "code": "credential_expired", "fatal": true}),
                     )
                     .await;
@@ -278,7 +361,7 @@ async fn serve_stream(
                 match state.store.get_recording(owner, record.id).await {
                     Ok(Some(_)) => {}
                     Ok(None) => {
-                        let _ = send(&mut socket, json!({"type": "deleted"})).await;
+                        let _ = send(socket, json!({"type": "deleted"})).await;
                         break;
                     }
                     Err(_) => continue,
@@ -291,7 +374,7 @@ async fn serve_stream(
                     for event in events {
                         cursor = cursor.max(event.id);
                         if send(
-                            &mut socket,
+                            socket,
                             json!({"type": "event", "id": event.id, "event_type": event.event_type, "data": event.payload}),
                         )
                         .await
@@ -308,7 +391,7 @@ async fn serve_stream(
             Message::Binary(bytes) => {
                 if session.status != SessionStatus::Open {
                     let _ = send(
-                        &mut socket,
+                        socket,
                         json!({"type": "error", "code": "closed", "message": "session is closed", "fatal": true}),
                     )
                     .await;
@@ -318,7 +401,7 @@ async fn serve_stream(
                     Ok(chunk) => chunk,
                     Err(error) => {
                         let _ = send(
-                            &mut socket,
+                            socket,
                             json!({
                                 "type": "error",
                                 "code": error.code,
@@ -336,7 +419,7 @@ async fn serve_stream(
                 let payload_len = parsed.payload.len();
                 match store_chunk(&state, owner, user_ref.as_deref(), session.id, &parsed).await {
                     Ok(ack) => {
-                        let _ = send(&mut socket, ack).await;
+                        let _ = send(socket, ack).await;
                         let track_key = (parsed.stream_id, parsed.channel_index);
                         if let Some(live) = &mut live
                             && let Err(error) = live
@@ -361,7 +444,7 @@ async fn serve_stream(
                                 Ok(Some(update)) => {
                                     last_live.insert(track_key, Instant::now());
                                     let _ = send(
-                                        &mut socket,
+                                        socket,
                                         json!({
                                             "type": "transcript",
                                             "stream_id": update.stream_id,
@@ -381,7 +464,7 @@ async fn serve_stream(
                     }
                     Err(error) => {
                         let _ = send(
-                            &mut socket,
+                            socket,
                             json!({
                                 "type": "error",
                                 "code": error.code,
@@ -412,7 +495,7 @@ async fn serve_stream(
                                     .await;
                             }
                             let _ = send(
-                                &mut socket,
+                                socket,
                                 json!({
                                     "type": "draft_ack",
                                     "draft_id": draft.draft_id,
@@ -424,7 +507,7 @@ async fn serve_stream(
                         }
                         Err(error) => {
                             let _ = send(
-                                &mut socket,
+                                socket,
                                 json!({"type": "error", "code": "invalid_draft", "message": error}),
                             )
                             .await;
@@ -437,12 +520,12 @@ async fn serve_stream(
                         .await
                     {
                         Ok(_) => {
-                            let _ = send(&mut socket, json!({"type": "closed"})).await;
+                            let _ = send(socket, json!({"type": "closed"})).await;
                             break;
                         }
                         Err(error) => {
                             let _ = send(
-                                &mut socket,
+                                socket,
                                 json!({"type": "error", "code": "finalize_failed", "message": error.to_string()}),
                             )
                             .await;
@@ -466,7 +549,7 @@ async fn serve_stream(
                             }
                             Err(error) => {
                                 let _ = send(
-                                    &mut socket,
+                                    socket,
                                     json!({
                                         "type": "error",
                                         "code": "compliance_denied",
@@ -479,7 +562,7 @@ async fn serve_stream(
                         };
                     }
                     let _ = send(
-                        &mut socket,
+                        socket,
                         json!({
                             "type": "transcription_source",
                             "source": if live.is_some() { "server" } else { "unavailable" },
@@ -489,7 +572,7 @@ async fn serve_stream(
                 }
                 Err(error) => {
                     let _ = send(
-                        &mut socket,
+                        socket,
                         json!({"type": "error", "code": "invalid_message", "message": format!("invalid message: {error}")}),
                     )
                     .await;
@@ -503,7 +586,7 @@ async fn serve_stream(
         }
     }
     if reconnecting {
-        crate::session::send_reconnect(&mut socket).await;
+        crate::session::send_reconnect(socket).await;
     }
 }
 

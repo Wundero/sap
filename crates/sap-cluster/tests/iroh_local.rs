@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_cluster::{
-    AdmissionPolicy, ClusterError, ClusterOptions, ClusterRelayMode, Hardware, LocalUpdate,
-    ModelHost, ModelKey, ModelPolicy, ModelRequirements, PeerDiscovery, StaticDiscovery,
-    start_cluster,
+    AdmissionPolicy, ClusterError, ClusterOptions, ClusterRelayMode, DiscoveryResolver,
+    DnsDiscovery, Hardware, LocalUpdate, ModelHost, ModelKey, ModelPolicy, ModelRequirements,
+    PeerDiscovery, ServiceTarget, StaticDiscovery, start_cluster,
 };
 
 struct RecordingHost {
@@ -638,4 +638,154 @@ async fn slow_model_load_does_not_block_heartbeats_timeout_or_shutdown() {
         .expect("shutdown must cancel an in-flight model load")
         .unwrap();
     observer_node.shutdown().await.unwrap();
+}
+
+#[derive(Default)]
+struct FakeDns {
+    txt: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
+    addrs: Mutex<std::collections::BTreeMap<String, Vec<std::net::IpAddr>>>,
+}
+
+#[async_trait]
+impl DiscoveryResolver for FakeDns {
+    async fn txt(&self, name: &str) -> Result<Vec<String>, ClusterError> {
+        Ok(self
+            .txt
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn srv(&self, _name: &str) -> Result<Vec<ServiceTarget>, ClusterError> {
+        Ok(Vec::new())
+    }
+
+    async fn addrs(&self, host: &str) -> Result<Vec<std::net::IpAddr>, ClusterError> {
+        Ok(self
+            .addrs
+            .lock()
+            .unwrap()
+            .get(host)
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn node_joins_through_stable_name_hostname_record_without_fixed_seed() {
+    let model = ModelKey::new("asr", "1");
+    let desired = BTreeMap::from([(
+        model,
+        ModelRequirements {
+            memory_mb: 256,
+            gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
+        },
+    )]);
+    let seed_node = start_cluster(options(
+        "cluster-secret",
+        Vec::new(),
+        desired.clone(),
+        Arc::new(RecordingHost {
+            loaded: Arc::new(Mutex::new(BTreeSet::new())),
+        }),
+    ))
+    .await
+    .unwrap();
+    let seed = seed_node.direct_seed().unwrap();
+    let (id, address) = seed.split_once('@').unwrap();
+    let socket: std::net::SocketAddr = address.parse().unwrap();
+    let dns = Arc::new(FakeDns::default());
+    dns.txt.lock().unwrap().insert(
+        "_sap._tcp.cluster.internal".into(),
+        vec![format!("{id}@gateway-a.cluster.internal:{}", socket.port())],
+    );
+    dns.addrs
+        .lock()
+        .unwrap()
+        .insert("gateway-a.cluster.internal".into(), vec![socket.ip()]);
+    let discovery: Arc<dyn PeerDiscovery> = Arc::new(DnsDiscovery::new(
+        vec!["_sap._tcp.cluster.internal".into()],
+        dns,
+    ));
+    let mut joining = ClusterOptions::new(
+        "sap-local-test",
+        AdmissionPolicy::new(Vec::new(), Some("cluster-secret".into())).unwrap(),
+        discovery,
+    );
+    joining.hardware = Hardware {
+        cpu_cores: 4,
+        memory_mb: 4_096,
+        gpus: Vec::new(),
+    };
+    joining.desired_models = desired;
+    joining.heartbeat_interval = Duration::from_millis(50);
+    joining.discovery_interval = Duration::from_millis(100);
+    joining.peer_timeout = Duration::from_millis(600);
+    joining.relay_mode = ClusterRelayMode::Disabled;
+    joining.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+    joining.model_host = Some(Arc::new(RecordingHost {
+        loaded: Arc::new(Mutex::new(BTreeSet::new())),
+    }));
+    let follower = start_cluster(joining).await.unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            follower.state().healthy_nodes(sap_cluster::unix_ms()).len() == 2
+        })
+        .await,
+        "stable-name discovery did not join the mesh"
+    );
+    follower.shutdown().await.unwrap();
+    seed_node.shutdown().await.unwrap();
+}
+
+struct MutableDiscovery {
+    peers: Mutex<Vec<sap_cluster::PeerSeed>>,
+}
+
+#[async_trait]
+impl PeerDiscovery for MutableDiscovery {
+    async fn discover(&self) -> Result<Vec<sap_cluster::PeerSeed>, ClusterError> {
+        Ok(self.peers.lock().unwrap().clone())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_discovered_peer_is_cleaned_up_when_record_disappears() {
+    let dead_key = iroh::SecretKey::from_bytes(&[77; 32]);
+    let dead_id = sap_cluster::NodeId::from_endpoint_id(dead_key.public());
+    let dead_addr =
+        iroh::EndpointAddr::new(dead_key.public()).with_ip_addr("127.0.0.1:9".parse().unwrap());
+    let discovery = Arc::new(MutableDiscovery {
+        peers: Mutex::new(vec![sap_cluster::PeerSeed::new(
+            dead_id.clone(),
+            Some(dead_addr),
+            false,
+        )]),
+    });
+    let mut joining = ClusterOptions::new(
+        "sap-local-test",
+        AdmissionPolicy::new(Vec::new(), Some("cluster-secret".into())).unwrap(),
+        discovery.clone(),
+    );
+    joining.hardware = Hardware {
+        cpu_cores: 4,
+        memory_mb: 4_096,
+        gpus: Vec::new(),
+    };
+    joining.heartbeat_interval = Duration::from_millis(50);
+    joining.discovery_interval = Duration::from_millis(80);
+    joining.peer_timeout = Duration::from_millis(300);
+    joining.relay_mode = ClusterRelayMode::Disabled;
+    joining.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+    let node = start_cluster(joining).await.unwrap();
+    assert!(node.has_peer_address(&dead_id));
+    discovery.peers.lock().unwrap().clear();
+    assert!(
+        wait_for(Duration::from_secs(2), || !node.has_peer_address(&dead_id)).await,
+        "initial discovered peer address was not cleaned after its record disappeared"
+    );
+    node.shutdown().await.unwrap();
 }

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -882,9 +882,16 @@ pub(crate) async fn attach_stream(
         .get_session(owner, conversation.session_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
-    crate::session::route_cluster_session(&state, session.id).await?;
+    let forward_owner = crate::session::cluster_session_owner(&state, session.id).await?;
     let requirements = state.compliance.requirements_for_policy(&session.policy);
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    if forward_owner.is_some() {
+        state
+            .compliance
+            .check_profiles(&requirements)
+            .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    } else {
+        crate::compliance::validate_backends(&state, &requirements).await?;
+    }
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
@@ -898,17 +905,46 @@ pub(crate) async fn attach_stream(
         86_400,
     )
     .await?;
+    if let Some(owner_node) = forward_owner {
+        let connection = crate::forward::open_forward_stream(
+            &state,
+            &owner_node,
+            crate::forward::ForwardStreamOptions {
+                kind: sap_cluster::ForwardKind::ConversationStream,
+                owner,
+                resource_id: conversation_id,
+                after: 0,
+                expires_at,
+                user_ref,
+            },
+        )
+        .await?;
+        return Ok(upgrade
+            .on_upgrade(move |socket| async move {
+                let _reservation = reservation;
+                crate::forward::bridge_websocket(socket, connection).await;
+            })
+            .into_response());
+    }
     Ok(upgrade
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
-            handle_conversation_socket(socket, state, owner, conversation, expires_at, user_ref)
-                .await;
+            let mut socket = socket;
+            handle_conversation_socket(
+                &mut socket,
+                state,
+                owner,
+                conversation,
+                expires_at,
+                user_ref,
+            )
+            .await;
         })
         .into_response())
 }
 
-async fn handle_conversation_socket(
-    mut socket: WebSocket,
+pub(crate) async fn handle_conversation_socket<S: crate::forward::LiveSocket>(
+    socket: &mut S,
     state: AppState,
     owner: ResourceOwner,
     conversation: sap_store::ConversationRecord,
@@ -965,7 +1001,7 @@ async fn handle_conversation_socket(
         Ok(live) => Some(live),
         Err(error) => {
             let _ = crate::session::send(
-                &mut socket,
+                socket,
                 json!({
                     "type": "error",
                     "code": "compliance_denied",
@@ -986,12 +1022,12 @@ async fn handle_conversation_socket(
 
     loop {
         if state.shutdown.is_draining() {
-            crate::session::send_reconnect(&mut socket).await;
+            crate::session::send_reconnect(socket).await;
             break;
         }
         if expires_at.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             let _ = crate::session::send(
-                &mut socket,
+                socket,
                 json!({"type": "error", "code": "credential_expired", "fatal": true}),
             )
             .await;
@@ -1012,7 +1048,7 @@ async fn handle_conversation_socket(
                     Ok(chunk) => chunk,
                     Err(error) => {
                         let _ = crate::session::send(
-                            &mut socket,
+                            socket,
                             json!({
                                 "type": "error",
                                 "code": error.code,
@@ -1037,11 +1073,11 @@ async fn handle_conversation_socket(
                 .await
                 {
                     Ok(ack) => {
-                        let _ = crate::session::send(&mut socket, ack).await;
+                        let _ = crate::session::send(socket, ack).await;
                     }
                     Err(error) => {
                         let _ = crate::session::send(
-                            &mut socket,
+                            socket,
                             json!({
                                 "type": "error",
                                 "code": error.code,
@@ -1098,7 +1134,7 @@ async fn handle_conversation_socket(
                     last_live.insert((stream_id, channel_index), Instant::now());
                     let text = transcript_text(&transcript);
                     let _ = crate::session::send(
-                        &mut socket,
+                        socket,
                         json!({
                             "type": "transcript",
                             "stream_id": stream_id,
@@ -1116,7 +1152,7 @@ async fn handle_conversation_socket(
                     {
                         active = true;
                         let _ = crate::session::send(
-                            &mut socket,
+                            socket,
                             json!({"type": "wake_detected", "matched_phrase": matched}),
                         )
                         .await;
@@ -1133,8 +1169,7 @@ async fn handle_conversation_socket(
                     match control {
                         Control::Stop => {
                             let _ = state.store.stop_conversation(owner, conversation.id).await;
-                            let _ =
-                                crate::session::send(&mut socket, json!({"type": "stopped"})).await;
+                            let _ = crate::session::send(socket, json!({"type": "stopped"})).await;
                             break;
                         }
                     }
@@ -1150,7 +1185,7 @@ async fn handle_conversation_socket(
                     && let Some(text) = last_transcript.take()
                 {
                     pending = run_agent_turn(
-                        &mut socket,
+                        socket,
                         &state,
                         owner,
                         &conversation,
@@ -1219,8 +1254,8 @@ fn transcript_text(transcript: &sap_domain::Transcript) -> String {
         .join(" ")
 }
 
-async fn run_agent_turn(
-    socket: &mut WebSocket,
+async fn run_agent_turn<S: crate::forward::LiveSocket>(
+    socket: &mut S,
     state: &AppState,
     owner: ResourceOwner,
     conversation: &sap_store::ConversationRecord,

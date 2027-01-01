@@ -65,7 +65,7 @@ enum ServerControl {
     Completed { completion: RemoteCompletion },
 }
 
-async fn write_frame<W: AsyncWrite + Unpin>(
+pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     kind: u8,
     payload: &[u8],
@@ -96,7 +96,7 @@ async fn write_frame<W: AsyncWrite + Unpin>(
         .map_err(|error| ClusterError::Runtime(error.to_string()))
 }
 
-async fn read_frame<R: AsyncRead + Unpin>(
+pub(crate) async fn read_frame<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_payload: usize,
 ) -> Result<Option<(u8, Vec<u8>)>, ClusterError> {
@@ -126,7 +126,7 @@ async fn read_frame<R: AsyncRead + Unpin>(
     Ok(Some((kind[0], payload)))
 }
 
-async fn finish_stream(send: &mut SendStream) {
+pub(crate) async fn finish_stream(send: &mut SendStream) {
     let _ = send.finish();
     let _ = tokio::time::timeout(FINISH_GRACE, send.stopped()).await;
 }

@@ -1,5 +1,6 @@
 //! Errors produced by clustering, admission, placement, and routing.
 
+use crate::forward::ForwardRefusal;
 use crate::id::NodeId;
 use crate::remote::{RemoteFailure, RemoteRefusal};
 
@@ -85,4 +86,20 @@ pub enum ClusterError {
     /// A remote request was cancelled or its input stream was truncated.
     #[error("remote request was cancelled")]
     RemoteCancelled,
+    /// A forwarding owner refused the stream before it was accepted.
+    #[error("node '{node}' refused forward request: {refusal:?}")]
+    ForwardRefused {
+        /// Node that refused the stream.
+        node: NodeId,
+        /// Structured refusal reason.
+        refusal: ForwardRefusal,
+    },
+    /// A forwarding connection could not be established or was unavailable.
+    #[error("forward connection to '{node}' unavailable: {reason}")]
+    ForwardUnavailable {
+        /// Target owner node.
+        node: NodeId,
+        /// Explanation.
+        reason: String,
+    },
 }

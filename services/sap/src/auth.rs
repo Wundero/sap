@@ -61,6 +61,8 @@ pub enum Action {
     ComplianceOverride,
     /// Manage platform configuration.
     Admin,
+    /// Read cluster capacity metrics.
+    MetricsRead,
 }
 
 impl Action {
@@ -77,6 +79,7 @@ impl Action {
             Self::TtsUse => Some("tts:use"),
             Self::ConversationUse | Self::ConversationRead => Some("conversation:use"),
             Self::WebhooksManage => Some("webhooks:manage"),
+            Self::MetricsRead => Some("metrics:read"),
         }
     }
 

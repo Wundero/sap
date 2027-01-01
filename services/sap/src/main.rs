@@ -556,6 +556,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
     };
+    let forward_state = sap_server::cluster::ForwardState::new();
     let cluster_handle = match config.cluster.as_ref() {
         Some(cluster_config) => {
             let pipeline = config
@@ -570,11 +571,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::new(sap_server::cluster::RuntimeModelHost::new(runtime.clone()))
                     as Arc<dyn sap_cluster::ModelHost>
             });
-            match sap_server::cluster::start_with_host(
+            match sap_server::cluster::start_with_host_and_forward(
                 cluster_config,
                 pipeline.as_ref(),
                 model_host,
                 loaded_models,
+                forward_state.clone(),
             )
             .await
             {
@@ -710,6 +712,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         shadow_models: Vec::new(),
     };
     let mut drain_tasks = tokio::task::JoinSet::new();
+    if !config.api && cluster_handle.is_some() {
+        forward_state.install(api::AppState {
+            store: store.clone(),
+            auth: auth.clone(),
+            audio_stores: config.audio_stores.clone(),
+            speaker_sources: config.speaker_sources.clone(),
+            embedder: embedder.clone(),
+            live_transcriber: live_transcriber.clone(),
+            pipeline: model_runtime.clone(),
+            cluster: cluster_handle.clone(),
+            tts: tts.clone(),
+            agent: agent.clone(),
+            acoustic_wake: acoustic_wake.clone(),
+            models: None,
+            compliance: runtime_compliance.clone(),
+            audit: config.audit.clone(),
+            shutdown: shutdown.clone(),
+        });
+    }
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {
@@ -729,6 +750,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),
         };
+        forward_state.install(state.clone());
         let bind = config.bind;
         let app = api::router(state);
         let mut api_drain = shutdown.subscribe();

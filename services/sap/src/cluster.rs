@@ -9,82 +9,89 @@ use async_trait::async_trait;
 use sap_cluster::{
     AdmissionPolicy, ClusterError, ClusterHandle, ClusterOptions, ClusterRelayMode, Hardware,
     LocalUpdate, ModelHost, ModelKey, ModelPolicy, ModelRequirements, NodeId, NodeLoad,
-    PeerDiscovery, PeerSeed, StaticDiscovery, start_cluster,
+    PeerDiscovery, StaticDiscovery, start_cluster,
 };
 use sap_processing::{
     AudioInput, BackendKind, TranscribeError, TranscribePolicy, Transcriber, ValidatedPipeline,
 };
 
 use crate::config::ClusterConfig;
+pub use crate::forward::ForwardState;
 use crate::model_pipeline::ModelPipelineRuntime;
 
-/// DNS TXT platform discovery.
-///
-/// Each configured TXT record name resolves to one or more seed entries formatted as
-/// `node_id` or `node_id@addr[,addr...]`, matching `SAP_CLUSTER_SEEDS` entries.
-#[derive(Debug, Clone)]
-pub struct DnsTxtDiscovery {
-    names: Vec<String>,
+/// Hickory-backed resolver for stable-name cluster discovery.
+struct HickoryDiscoveryResolver {
+    resolver: hickory_resolver::TokioResolver,
 }
 
-impl DnsTxtDiscovery {
-    /// Creates discovery for the configured DNS TXT record names.
-    #[must_use]
-    pub fn new(names: Vec<String>) -> Self {
-        Self { names }
-    }
-}
-
-#[async_trait]
-impl PeerDiscovery for DnsTxtDiscovery {
-    async fn discover(&self) -> Result<Vec<PeerSeed>, ClusterError> {
-        if self.names.is_empty() {
-            return Ok(Vec::new());
-        }
+impl HickoryDiscoveryResolver {
+    fn new() -> Result<Self, ClusterError> {
         let resolver = hickory_resolver::TokioResolver::builder_tokio()
             .map_err(|error| ClusterError::Runtime(format!("DNS resolver setup failed: {error}")))?
             .build()
             .map_err(|error| {
                 ClusterError::Runtime(format!("DNS resolver setup failed: {error}"))
             })?;
-        let mut peers = Vec::new();
-        for name in &self.names {
-            let records = match resolver.txt_lookup(name.trim()).await {
-                Ok(records) => records,
-                Err(error) => {
-                    tracing::warn!(%error, name = %name, "cluster DNS TXT lookup failed; continuing");
-                    continue;
-                }
-            };
-            for record in records.answers() {
+        Ok(Self { resolver })
+    }
+}
+
+#[async_trait]
+impl sap_cluster::DiscoveryResolver for HickoryDiscoveryResolver {
+    async fn txt(&self, name: &str) -> Result<Vec<String>, ClusterError> {
+        let records = self
+            .resolver
+            .txt_lookup(name.trim())
+            .await
+            .map_err(|error| ClusterError::Runtime(format!("DNS TXT lookup failed: {error}")))?;
+        Ok(records
+            .answers()
+            .iter()
+            .filter_map(|record| {
                 let hickory_resolver::proto::rr::RData::TXT(txt) = &record.data else {
-                    continue;
+                    return None;
                 };
                 let value: Vec<u8> = txt
                     .txt_data
                     .iter()
                     .flat_map(|part| part.iter().copied())
                     .collect();
-                let text = String::from_utf8_lossy(&value);
-                peers.extend(parse_txt_peers(&text));
-            }
-        }
-        Ok(peers)
+                Some(String::from_utf8_lossy(&value).into_owned())
+            })
+            .collect())
     }
-}
 
-fn parse_txt_peers(text: &str) -> Vec<PeerSeed> {
-    text.split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .filter_map(|entry| match PeerSeed::parse(entry, false) {
-            Ok(peer) => Some(peer),
-            Err(error) => {
-                tracing::warn!(%error, entry = %entry, "ignoring malformed cluster DNS TXT peer entry");
-                None
-            }
-        })
-        .collect()
+    async fn srv(&self, name: &str) -> Result<Vec<sap_cluster::ServiceTarget>, ClusterError> {
+        let records = self
+            .resolver
+            .srv_lookup(name.trim())
+            .await
+            .map_err(|error| ClusterError::Runtime(format!("DNS SRV lookup failed: {error}")))?;
+        Ok(records
+            .answers()
+            .iter()
+            .filter_map(|record| {
+                let hickory_resolver::proto::rr::RData::SRV(srv) = &record.data else {
+                    return None;
+                };
+                Some(sap_cluster::ServiceTarget {
+                    host: srv.target.to_string().trim_end_matches('.').to_owned(),
+                    port: srv.port,
+                })
+            })
+            .collect())
+    }
+
+    async fn addrs(&self, host: &str) -> Result<Vec<std::net::IpAddr>, ClusterError> {
+        let lookup = self
+            .resolver
+            .lookup_ip(host.trim())
+            .await
+            .map_err(|error| {
+                ClusterError::Runtime(format!("DNS address lookup failed: {error}"))
+            })?;
+        Ok(lookup.iter().collect())
+    }
 }
 
 /// Starts the cluster runtime without a local model host or preloaded models.
@@ -102,6 +109,24 @@ pub async fn start_with_host(
     model_host: Option<Arc<dyn ModelHost>>,
     loaded_models: BTreeSet<ModelKey>,
 ) -> Result<ClusterHandle, ClusterError> {
+    start_with_host_and_forward(
+        config,
+        pipeline,
+        model_host,
+        loaded_models,
+        ForwardState::new(),
+    )
+    .await
+}
+
+/// Starts the cluster runtime wired for any-gateway WebSocket forwarding.
+pub async fn start_with_host_and_forward(
+    config: &ClusterConfig,
+    pipeline: Option<&ValidatedPipeline>,
+    model_host: Option<Arc<dyn ModelHost>>,
+    loaded_models: BTreeSet<ModelKey>,
+    forward_state: ForwardState,
+) -> Result<ClusterHandle, ClusterError> {
     let allowed_peers = config
         .allowed_peers
         .iter()
@@ -115,7 +140,10 @@ pub async fn start_with_host(
     let discovery: Arc<dyn PeerDiscovery> = if config.discovery_dns.is_empty() {
         Arc::new(StaticDiscovery::default())
     } else {
-        Arc::new(DnsTxtDiscovery::new(config.discovery_dns.clone()))
+        Arc::new(sap_cluster::DnsDiscovery::new(
+            config.discovery_dns.clone(),
+            Arc::new(HickoryDiscoveryResolver::new()?),
+        ))
     };
     let mut desired_models = pipeline.map(model_requirements).unwrap_or_default();
     apply_model_copies(&mut desired_models, &config.model_copies)?;
@@ -136,6 +164,7 @@ pub async fn start_with_host(
         ClusterRelayMode::Default
     };
     options.bind_addr = config.bind;
+    options.forward = Some(forward_state.runtime());
     start_cluster(options).await
 }
 
@@ -502,18 +531,5 @@ size_bytes = 1048576
         let unknown = BTreeMap::from([("missing".to_owned(), ModelPolicy::fixed(2))]);
         let error = apply_model_copies(&mut desired, &unknown).unwrap_err();
         assert!(error.to_string().contains("unknown model"));
-    }
-
-    #[test]
-    fn dns_txt_entries_skip_malformed_seeds_and_keep_valid_ones() {
-        let id = sap_cluster::node_identity(None)
-            .unwrap()
-            .1
-            .as_str()
-            .to_owned();
-        let text = format!("{id}@127.0.0.1:4000, not a peer, {id}@10.0.0.2:4000");
-        let peers = parse_txt_peers(&text);
-        assert_eq!(peers.len(), 2);
-        assert!(peers.iter().all(|peer| peer.node_id.as_str() == id));
     }
 }

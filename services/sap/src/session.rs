@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -356,30 +356,49 @@ pub(crate) async fn attach_stream(
             record.destination
         )));
     }
-    route_cluster_session(&state, id).await?;
-    crate::recording_stream::attach_session_stream(state, owner, path, query, upgrade).await
+    let expires_at = caller
+        .grant()
+        .map(|grant| tokio::time::Instant::now() + grant.expires_in);
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    crate::recording_stream::attach_session_stream(
+        state, owner, path, query, upgrade, expires_at, user_ref,
+    )
+    .await
 }
 
-/// Routes a live session to its sticky healthy node and requires this node to own it.
-pub(crate) async fn route_cluster_session(
+/// Returns the remote owner node when this gateway must forward `session_id`, or
+/// `None` when this node owns the session or clustering is inactive.
+pub(crate) async fn cluster_session_owner(
     state: &AppState,
     session_id: SessionId,
-) -> Result<(), ApiError> {
+) -> Result<Option<sap_cluster::NodeId>, ApiError> {
     let Some(cluster) = &state.cluster else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(pipeline) = &state.pipeline else {
-        return Ok(());
+        return Ok(None);
     };
     let required = pipeline.required_models().await;
     if required.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let required: Vec<_> = required.into_iter().collect();
     let route = cluster
         .route_session(&session_id.to_string(), &required, sap_cluster::unix_ms())
         .map_err(|error| ApiError::Unavailable(error.to_string()))?;
-    if route.primary() != Some(&cluster.node_id()) {
+    let primary = route.primary().cloned();
+    if primary.as_ref() != Some(&cluster.node_id()) {
+        return Ok(primary);
+    }
+    Ok(None)
+}
+
+/// Requires this node to be the cluster owner for `session_id` (used on forwarded owners).
+pub(crate) async fn require_local_cluster_owner(
+    state: &AppState,
+    session_id: SessionId,
+) -> Result<(), ApiError> {
+    if cluster_session_owner(state, session_id).await?.is_some() {
         return Err(ApiError::Unavailable(format!(
             "session {session_id} is routed to another cluster node"
         )));
@@ -387,11 +406,14 @@ pub(crate) async fn route_cluster_session(
     Ok(())
 }
 
-pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
+pub(crate) async fn send<S: crate::forward::LiveSocket>(
+    socket: &mut S,
+    value: Value,
+) -> Result<(), ()> {
     socket.send(Message::Text(value.to_string().into())).await
 }
 
-pub(crate) async fn send_reconnect(socket: &mut WebSocket) {
+pub(crate) async fn send_reconnect<S: crate::forward::LiveSocket>(socket: &mut S) {
     if send(socket, crate::shutdown::reconnect_message())
         .await
         .is_ok()

@@ -173,6 +173,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
         "/v1/admin/worker-keys" => [post: crate::admin::create_worker_key],
         "/v1/admin/quotas" => [post: crate::admin::set_quota],
+        "/v1/cluster/metrics" => [get: cluster_metrics],
     );
     let protected =
         protected.route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
@@ -374,6 +375,29 @@ async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
     } else {
         (StatusCode::OK, "ready")
     }
+}
+
+#[utoipa::path(
+    get,
+    path = "/v1/cluster/metrics",
+    operation_id = "clusterMetrics",
+    tag = "system",
+    summary = "Read per-model cluster metrics",
+    responses((status = 200, description = "Successful response"))
+)]
+async fn cluster_metrics(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::MetricsRead)?;
+    let metrics = state
+        .cluster
+        .as_ref()
+        .map(sap_cluster::ClusterHandle::metrics)
+        .unwrap_or_default();
+    let value =
+        serde_json::to_value(metrics).map_err(|error| ApiError::Internal(error.to_string()))?;
+    Ok(Json(value))
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]

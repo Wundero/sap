@@ -1014,6 +1014,10 @@ pub(crate) async fn create_app_key(
             .await?;
     }
     let request: CreateAppKey = parse_body(&headers, &body)?;
+    if let Some(expires_at) = request.expires_at.as_deref() {
+        chrono::DateTime::parse_from_rfc3339(expires_at)
+            .map_err(|_| ApiError::BadRequest("expires_at must be RFC 3339".into()))?;
+    }
     let role = request.role.as_str();
     let scopes = validate_tenant_key_request(role, &request.scopes, &caller.scopes)?;
     let actor = AuditActor::from_caller(&caller);
@@ -1106,14 +1110,12 @@ pub(crate) async fn rotate_app_key(
             "overlap_seconds must be between 0 and 31536000".into(),
         ));
     }
-    if state
+    let metadata = state
         .store
         .get_app_api_key(app.id, ApiKeyId(key_id))
         .await?
-        .is_none()
-    {
-        return Err(ApiError::NotFound("key not found".into()));
-    }
+        .ok_or_else(|| ApiError::NotFound("key not found".into()))?;
+    let _ = validate_tenant_key_request(&metadata.role, &metadata.scopes, &caller.scopes)?;
     let new_key_id = ApiKeyId::new();
     let secret = generate_api_key("sapk_");
     let rotated = state
@@ -1368,6 +1370,13 @@ pub(crate) async fn rotate_app_oauth_client(
     let record = require_app_oauth_client(&state, tenant_id, app_id, client_id.0).await?;
     if record.revoked_at.is_some() {
         return Err(ApiError::Conflict("oauth client is revoked".into()));
+    }
+    if record
+        .allowed_scopes
+        .iter()
+        .any(|scope| !caller.scopes.contains(scope))
+    {
+        return Err(ApiError::Forbidden);
     }
     let mut secret = None;
     let mut new_key = None;

@@ -189,6 +189,22 @@ fn require_admin(caller: &Caller, access: AdminAccess) -> Result<(), ApiError> {
     caller.require_admin(access).map_err(Into::into)
 }
 
+fn generic_key_access(key: &AdminKeyRecord, write: bool) -> AdminAccess {
+    if key.principal_kind == "sysadmin" {
+        AdminAccess::Credentials
+    } else if key.role == "worker" || key.principal_kind == "service" {
+        if write {
+            AdminAccess::SettingsWrite
+        } else {
+            AdminAccess::SettingsRead
+        }
+    } else if write {
+        AdminAccess::TenantsWrite
+    } else {
+        AdminAccess::TenantsRead
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn audit_change(
     state: &AppState,
@@ -1004,6 +1020,11 @@ pub(crate) async fn list_keys(
             ..AdminKeyFilter::default()
         })
         .await?;
+    let can_read_settings = caller.require_admin(AdminAccess::SettingsRead).is_ok();
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|key| can_read_settings || key.role != "worker")
+        .collect();
     let (rows, next_cursor) = paginate(rows, limit, |key| key.id.0);
     Ok(Json(ApiKeyList {
         keys: rows.into_iter().map(key_info).collect(),
@@ -1067,11 +1088,7 @@ pub(crate) async fn get_key(
         .get_admin_key(ApiKeyId(key_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("key not found".into()))?;
-    let access = if key.principal_kind == "sysadmin" {
-        AdminAccess::Credentials
-    } else {
-        AdminAccess::TenantsRead
-    };
+    let access = generic_key_access(&key, false);
     require_admin(&caller, access)?;
     Ok(Json(key_info(key)))
 }
@@ -1098,11 +1115,7 @@ pub(crate) async fn update_key(
         .get_admin_key(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("key not found".into()))?;
-    let access = if before.principal_kind == "sysadmin" {
-        AdminAccess::Credentials
-    } else {
-        AdminAccess::TenantsWrite
-    };
+    let access = generic_key_access(&before, true);
     require_admin(&caller, access)?;
     if let Some(scopes) = &request.scopes {
         validate_key_update(&before.role, scopes)?;
@@ -1235,11 +1248,7 @@ pub(crate) async fn revoke_key(
         .get_admin_key(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("key not found".into()))?;
-    let access = if before.principal_kind == "sysadmin" {
-        AdminAccess::Credentials
-    } else {
-        AdminAccess::TenantsWrite
-    };
+    let access = generic_key_access(&before, true);
     require_admin(&caller, access)?;
     let revoked = state.store.revoke_api_key(id).await?;
     if !revoked {
@@ -1290,11 +1299,7 @@ pub(crate) async fn rotate_key(
         .get_admin_key(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("key not found".into()))?;
-    let access = if before.principal_kind == "sysadmin" {
-        AdminAccess::Credentials
-    } else {
-        AdminAccess::TenantsWrite
-    };
+    let access = generic_key_access(&before, true);
     require_admin(&caller, access)?;
     rotate_key_inner(&state, &caller, before, request.overlap_seconds).await
 }

@@ -147,13 +147,43 @@ pub async fn run_queue_sampler(store: Store, telemetry: Telemetry, shutdown: Shu
     let mut receiver = shutdown.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.tick().await;
+    let mut previous: std::collections::BTreeSet<(String, String)> =
+        std::collections::BTreeSet::new();
     loop {
         tokio::select! {
             biased;
             () = wait_for_drain(&mut receiver) => return,
             _ = tick.tick() => {
                 match store.queue_depths().await {
-                    Ok(depths) => sap_store::record_queue_depths(&telemetry, &depths),
+                    Ok(depths) => {
+                        let current: std::collections::BTreeSet<(String, String)> = depths
+                            .iter()
+                            .map(|depth| (depth.queue.clone(), depth.work_kind.clone()))
+                            .collect();
+                        for (queue, work_kind) in previous.difference(&current) {
+                            for state in ["pending", "leased"] {
+                                telemetry.record_gauge(
+                                    sap_telemetry::spec::SAP_JOBS_QUEUE_DEPTH,
+                                    &[
+                                        ("queue", queue.as_str()),
+                                        ("work_kind", work_kind.as_str()),
+                                        ("state", state),
+                                    ],
+                                    0.0,
+                                );
+                            }
+                            telemetry.record_gauge(
+                                sap_telemetry::spec::SAP_JOBS_QUEUE_OLDEST_AGE,
+                                &[
+                                    ("queue", queue.as_str()),
+                                    ("work_kind", work_kind.as_str()),
+                                ],
+                                0.0,
+                            );
+                        }
+                        sap_store::record_queue_depths(&telemetry, &depths);
+                        previous = current;
+                    }
                     Err(error) => tracing::warn!(%error, "queue depth sampling failed"),
                 }
             }

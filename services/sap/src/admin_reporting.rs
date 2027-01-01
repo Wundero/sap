@@ -520,6 +520,11 @@ pub(crate) async fn list_admin_usage(
     let indicators_store = state.store.admin_usage_indicators(&filter).await?;
     let indicators = usage_indicators(indicators_store.estimated, query.to.as_deref());
     let (rows, next_cursor) = if csv {
+        if rows.len() as i64 > CSV_LIMIT {
+            return Err(ApiError::BadRequest(
+                "CSV export exceeds 100000 rows; narrow the range".into(),
+            ));
+        }
         (rows, None)
     } else {
         let has_more = rows.len() > usize::try_from(limit).unwrap_or(100);
@@ -648,6 +653,11 @@ pub(crate) async fn list_admin_costs(
     let totals = state.store.admin_cost_totals(&filter).await?;
     let indicators = cost_indicators(&totals, query.to.as_deref());
     let (rows, next_cursor) = if csv {
+        if rows.len() as i64 > CSV_LIMIT {
+            return Err(ApiError::BadRequest(
+                "CSV export exceeds 100000 rows; narrow the range".into(),
+            ));
+        }
         (rows, None)
     } else {
         let has_more = rows.len() > usize::try_from(limit).unwrap_or(100);
@@ -801,6 +811,11 @@ pub(crate) async fn list_admin_machine_costs(
     let totals = state.store.admin_machine_cost_totals(&filter).await?;
     let indicators = cost_indicators(&totals, query.to.as_deref());
     let (rows, next_cursor) = if csv {
+        if rows.len() as i64 > CSV_LIMIT {
+            return Err(ApiError::BadRequest(
+                "CSV export exceeds 100000 rows; narrow the range".into(),
+            ));
+        }
         (rows, None)
     } else {
         let mut rows = rows;
@@ -921,6 +936,11 @@ pub(crate) async fn list_admin_overhead(
     let totals = state.store.admin_overhead_totals(&filter).await?;
     let indicators = cost_indicators(&totals, query.to.as_deref());
     let (rows, next_cursor) = if csv {
+        if rows.len() as i64 > CSV_LIMIT {
+            return Err(ApiError::BadRequest(
+                "CSV export exceeds 100000 rows; narrow the range".into(),
+            ));
+        }
         (rows, None)
     } else {
         let has_more = rows.len() > usize::try_from(limit).unwrap_or(100);

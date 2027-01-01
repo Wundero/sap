@@ -432,15 +432,6 @@ impl Store {
         to: Option<&str>,
     ) -> Result<UsageRollupRebuild, StoreError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "DELETE FROM usage_rollups \
-             WHERE ($1::timestamptz IS NULL OR bucket_start >= $1::timestamptz) \
-               AND ($2::timestamptz IS NULL OR bucket_start < $2::timestamptz)",
-        )
-        .bind(from)
-        .bind(to)
-        .execute(&mut *tx)
-        .await?;
         let hourly = rebuild_for_granularity(&mut tx, "hour", from, to).await?;
         let daily = rebuild_for_granularity(&mut tx, "day", from, to).await?;
         tx.commit().await?;
@@ -539,6 +530,19 @@ async fn rebuild_for_granularity(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<u64, StoreError> {
+    sqlx::query(
+        "DELETE FROM usage_rollups \
+         WHERE granularity = $1 \
+           AND ($2::timestamptz IS NULL OR bucket_start >= \
+                date_trunc($1, $2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') \
+           AND ($3::timestamptz IS NULL OR bucket_start <= \
+                date_trunc($1, $3::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')",
+    )
+    .bind(granularity)
+    .bind(from)
+    .bind(to)
+    .execute(&mut **tx)
+    .await?;
     let result = sqlx::query(
         "INSERT INTO usage_rollups \
          (granularity, bucket_start, tenant_id, app_id, app_user_id, recording_id, \
@@ -554,8 +558,11 @@ async fn rebuild_for_granularity(
                 quality, billable, overhead_cause, destination, network_class, request_type, \
                 direction, resource_kind, model, machine, SUM(amount), COUNT(*) \
          FROM usage_records \
-         WHERE ($2::timestamptz IS NULL OR occurred_at >= $2::timestamptz) \
-           AND ($3::timestamptz IS NULL OR occurred_at < $3::timestamptz) \
+         WHERE ($2::timestamptz IS NULL OR occurred_at >= \
+                date_trunc($1, $2::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') \
+           AND ($3::timestamptz IS NULL OR occurred_at < \
+                date_trunc($1, $3::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
+                + CASE WHEN $1 = 'hour' THEN interval '1 hour' ELSE interval '1 day' END) \
          GROUP BY tenant_id, app_id, app_user_id, recording_id, operation, dimension, \
                   quality, billable, overhead_cause, destination, network_class, \
                   request_type, direction, resource_kind, model, machine, \

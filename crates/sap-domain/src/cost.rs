@@ -1824,9 +1824,6 @@ impl PricingEngine {
             "tokens" => {
                 let configured = self.external_service_price(input);
                 let price = configured.and_then(|service| service.usd_per_token);
-                if configured.is_none() && !estimate {
-                    return Ok(Vec::new());
-                }
                 let snapshot = serde_json::json!({
                     "service": input.external_service_key(),
                     "usd_per_token": price.map(|value| value.to_string()),
@@ -1979,28 +1976,24 @@ impl PricingEngine {
                 Ok(lines)
             }
             _ => {
-                if estimate {
-                    let category = operation_category(&input.operation);
-                    let snapshot = serde_json::json!({
-                        "operation": input.operation,
-                        "dimension": dimension,
-                        "configured": false,
-                    });
-                    Ok(vec![self.unpriced_line(
-                        input,
-                        category,
-                        dimension,
-                        operation_unit(dimension),
-                        input.amount,
-                        format!(
-                            "no price configured for operation '{}' dimension '{dimension}'",
-                            input.operation
-                        ),
-                        snapshot,
-                    )])
-                } else {
-                    Ok(Vec::new())
-                }
+                let category = operation_category(&input.operation);
+                let snapshot = serde_json::json!({
+                    "operation": input.operation,
+                    "dimension": dimension,
+                    "configured": false,
+                });
+                Ok(vec![self.unpriced_line(
+                    input,
+                    category,
+                    dimension,
+                    operation_unit(dimension),
+                    input.amount,
+                    format!(
+                        "no price configured for operation '{}' dimension '{dimension}'",
+                        input.operation
+                    ),
+                    snapshot,
+                )])
             }
         }
     }

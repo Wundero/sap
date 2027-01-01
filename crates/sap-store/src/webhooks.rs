@@ -19,6 +19,8 @@ pub const EVENT_TYPES: &[&str] = &[
     "transcript.ready",
     "spend.limit.updated",
     "spend.period.updated",
+    "spend.alerts.updated",
+    "spend.alert.triggered",
 ];
 
 /// A destination configured by an app.
@@ -76,8 +78,8 @@ pub struct ClaimedDelivery {
     pub attempts: i32,
     /// Owning tenant.
     pub tenant_id: Uuid,
-    /// Owning app.
-    pub app_id: Uuid,
+    /// Owning app, when the event is app-scoped.
+    pub app_id: Option<Uuid>,
 }
 
 /// A pending HTTP endpoint verification.

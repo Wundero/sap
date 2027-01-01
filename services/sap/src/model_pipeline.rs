@@ -416,7 +416,7 @@ impl ModelPipelineRuntime {
             let previous = self.current.read().await.clone();
             let weights_before = self.weights.read().await.clone();
             let health_before = self.gpu_factory.supervisor().health_snapshot();
-            let built = match {
+            let built = {
                 let _lifecycle = self.acquire_gpu_build_lock().await;
                 pipeline
                     .build_with_weights_and_settings_and_filter_and_batch(
@@ -430,7 +430,8 @@ impl ModelPipelineRuntime {
                         &self.config.asr_batch,
                     )
                     .await
-            } {
+            };
+            let built = match built {
                 Ok(built) => built,
                 Err(error) => {
                     self.rollback_failed_gpu_build(

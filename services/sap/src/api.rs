@@ -903,12 +903,21 @@ async fn upload_audio(
         .into_data_stream()
         .map_err(|error| io::Error::other(error.to_string()));
     let mut reader = StreamReader::new(stream);
-    let stored = audio_store
-        .put(&key, &mut reader)
-        .await
-        .map_err(|error| ApiError::Internal(error.to_string()))?;
-    let size_bytes = i64::try_from(stored.size)
-        .map_err(|_| ApiError::Internal("audio object is too large".into()))?;
+    let stored = match audio_store.put(&key, &mut reader).await {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = state.store.abort_storage_object(&destination, &key).await;
+            return Err(ApiError::Internal(error.to_string()));
+        }
+    };
+    let size_bytes = match i64::try_from(stored.size) {
+        Ok(size_bytes) => size_bytes,
+        Err(_) => {
+            let _ = audio_store.delete(&key).await;
+            let _ = state.store.abort_storage_object(&destination, &key).await;
+            return Err(ApiError::Internal("audio object is too large".into()));
+        }
+    };
     let audio = AudioObject {
         id,
         destination: destination.clone(),

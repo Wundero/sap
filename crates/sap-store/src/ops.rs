@@ -466,6 +466,7 @@ impl Store {
         evaluation: &NewAdminModelEvaluation,
     ) -> Result<Uuid, StoreError> {
         let id = Uuid::now_v7();
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO model_evaluations \
                 (id, model_id, model_version, checksum, golden_version, golden_commit, \
@@ -486,8 +487,22 @@ impl Store {
         .bind(evaluation.missing_items)
         .bind(evaluation.failed_metrics)
         .bind(&evaluation.metrics)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "INSERT INTO model_evaluation_gates \
+                (model_id, version, checksum, golden_commit, passed, summary) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&evaluation.model_id)
+        .bind(&evaluation.model_version)
+        .bind(evaluation.checksum.to_ascii_lowercase())
+        .bind(&evaluation.golden_commit)
+        .bind(evaluation.passed)
+        .bind(&evaluation.metrics)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(id)
     }
 

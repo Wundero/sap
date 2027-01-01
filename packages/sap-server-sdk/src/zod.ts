@@ -159,6 +159,7 @@ export const TranscribePolicySchema = z.object({
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
+  expected_languages: z.array(z.string().max(32)).min(1).max(100).nullable().optional(),
   filter_filler_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
@@ -376,6 +377,7 @@ export const PolicySchema = z.object({
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicySchema.optional(),
   draft_hints: z.boolean().optional(),
+  expected_languages: z.array(z.string().max(32)).min(1).max(100).nullable().optional(),
   filter_filler_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
@@ -396,6 +398,12 @@ export const PolicySchema = z.object({
 export const InventedTextRemovalsSchema = z.object({
   prompt_echo: z.number().int().min(0).optional(),
   subtitle_credit: z.number().int().min(0).optional()
+}).loose();
+
+export const LanguageEvidenceSchema = z.object({
+  allowed_mass: z.number().nullable(),
+  fallback_used: z.boolean(),
+  low_score: z.boolean()
 }).loose();
 
 export const ModelPurposeSchema = z.enum(["asr","diarization","embedding","alignment"]);
@@ -483,6 +491,7 @@ export const TranscriptUtteranceSchema = z.object({
 export const TranscriptSchema = z.object({
   invented_text_removed: InventedTextRemovalsSchema.optional(),
   language: z.string().nullable(),
+  language_evidence: LanguageEvidenceSchema.nullable().optional(),
   languages: z.array(z.string()).optional(),
   model_provenance: z.array(ModelProvenanceSchema),
   second_check_model_ms: z.number().int().min(0).nullable().optional(),
@@ -838,6 +847,7 @@ export const PolicyInputSchema = z.object({
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
+  expected_languages: z.array(z.string().max(32)).min(1).max(100).nullable().optional(),
   filter_filler_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),

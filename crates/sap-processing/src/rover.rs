@@ -9,7 +9,9 @@ use crate::qa::{
     ConfidenceConfig, DEFAULT_QA_FLAG_THRESHOLD, QaScore, compute_three_way_from_margins,
     score_single_model_utterance, should_flag, two_way_score,
 };
-use crate::{TranscribeError, merge_model_provenance};
+use crate::{
+    TranscribeError, apply_language_review_flag, merge_language_evidence, merge_model_provenance,
+};
 
 /// Language codes supported by Qwen3-ASR.
 pub const QWEN3_LANGUAGES: &[&str] = &[
@@ -264,8 +266,13 @@ pub fn rover_vote_hypotheses_with_review(
     }
     let mut preserved_reasons: Vec<sap_domain::FlagReason> = Vec::new();
     let mut provenance = Vec::new();
+    let mut language_evidence = None;
     let mut inputs = Vec::with_capacity(hypotheses.len());
     for hypothesis in hypotheses {
+        merge_language_evidence(
+            &mut language_evidence,
+            hypothesis.transcript.language_evidence.clone(),
+        );
         if words(&hypothesis.transcript).is_empty() {
             merge_model_provenance(
                 &mut provenance,
@@ -298,11 +305,12 @@ pub fn rover_vote_hypotheses_with_review(
                 "no ASR hypothesis supported the detected language",
             ));
         }
-        return Ok(Transcript {
+        let mut transcript = Transcript {
             invented_text_removed: invented,
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence,
             status: TranscriptStatus::Final,
             language: fallback_language.clone(),
             utterances: Vec::new(),
@@ -310,7 +318,9 @@ pub fn rover_vote_hypotheses_with_review(
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: fallback_language.into_iter().collect(),
-        });
+        };
+        apply_language_review_flag(&mut transcript);
+        return Ok(transcript);
     }
     let language = weighted_language(&inputs);
     let target = language.as_deref().and_then(normalize_language);
@@ -562,6 +572,7 @@ pub fn rover_vote_hypotheses_with_review(
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
+        language_evidence,
         status: TranscriptStatus::Final,
         language: language.clone(),
         utterances: vec![utterance],
@@ -570,6 +581,7 @@ pub fn rover_vote_hypotheses_with_review(
         warnings: Vec::new(),
         languages: Vec::new(),
     };
+    apply_language_review_flag(&mut transcript);
     transcript.update_language_summary();
     Ok(transcript)
 }
@@ -1066,6 +1078,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: language.map(str::to_owned),
                 utterances: vec![Utterance {
@@ -1108,6 +1121,7 @@ mod tests {
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
+                    language_evidence: None,
                     status: TranscriptStatus::Final,
                     language: language.map(str::to_owned),
                     utterances: Vec::new(),
@@ -1307,6 +1321,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -1626,6 +1641,28 @@ mod tests {
         .unwrap();
         assert_eq!(merged.language.as_deref(), Some("fr"));
         assert_eq!(merged.utterances[0].text, "bonjour monde");
+    }
+
+    #[test]
+    fn merges_language_evidence_and_preserves_low_score_review_flag() {
+        let mut first = weighted_hypothesis(&["hello"], 1.0, Some("en"), None);
+        first.transcript.language_evidence = Some(sap_domain::LanguageEvidence {
+            allowed_mass: Some(0.95),
+            fallback_used: false,
+            low_score: false,
+        });
+        let mut second = weighted_hypothesis(&["hello"], 1.0, Some("en"), None);
+        second.transcript.language_evidence = Some(sap_domain::LanguageEvidence {
+            allowed_mass: Some(0.4),
+            fallback_used: true,
+            low_score: true,
+        });
+        let merged = rover_vote_hypotheses_with_threshold(vec![first, second], 0.7).unwrap();
+        let evidence = merged.language_evidence.expect("evidence must be retained");
+        assert_eq!(evidence.allowed_mass, Some(0.4));
+        assert!(evidence.fallback_used);
+        assert!(evidence.low_score);
+        assert!(merged.utterances[0].flagged_for_review);
     }
 
     #[test]

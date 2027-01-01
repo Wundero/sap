@@ -33,6 +33,7 @@ fn transcript(mut utterances: Vec<Utterance>) -> Transcript {
         utterance.echo = None;
     }
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: Some("en".into()),
         utterances,

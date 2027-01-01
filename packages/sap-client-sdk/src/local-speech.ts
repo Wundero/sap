@@ -1,6 +1,6 @@
 /** Local speech synthesis registry, lazy loaders, prefetch, and Phonon engine registration. */
 
-import type { LocalModelAssetResolver, ModelDownloadProgress } from "./local";
+import type { LocalModelAssetResolver, ModelDownloadProgress } from "./local-engine";
 import { catalogModel, MODEL_CATALOG, type ModelCatalogEntry } from "./model-catalog";
 import {
   loadPhononSynthesizer,

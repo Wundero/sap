@@ -20,11 +20,7 @@
       "types": "./src/zod.ts",
       "import": "./dist/zod.js"
     },
-    "./api-types": "./src/api-types.ts",
-    "./local": {
-      "types": "./src/local-entry.ts",
-      "import": "./dist/local-entry.js"
-    }
+    "./api-types": "./src/api-types.ts"
   },
   "scripts": {
     "build": "bun build ./src/index.ts ./src/sw.ts ./src/zod.ts ./src/local-entry.ts ./src/tinyasr-worker.ts --outdir ./dist --target browser",

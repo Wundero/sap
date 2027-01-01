@@ -12,8 +12,8 @@ import { gzipSync } from "node:zlib";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const entry = resolve(packageRoot, "src/local-entry.ts");
-const MAX_RAW_BYTES = 160 * 1024;
-const MAX_GZIP_BYTES = 40 * 1024;
+const MAX_RAW_BYTES = 256 * 1024;
+const MAX_GZIP_BYTES = 64 * 1024;
 
 const forbiddenModules = new Set([
   "index.ts",

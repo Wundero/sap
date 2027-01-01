@@ -2,7 +2,7 @@
 
 Status: **built-in loaders pinned and implemented; direct public-host downloads are catalog-driven; real inference is tested in Chromium and measured across Chromium, Firefox, and WebKit, including a CPU-throttled older-phone proxy. Physical mobile hardware is still unmeasured.**
 
-The SDK has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, direct public-host and server-proxied model assets, and three built-in runtime adapters pinned to published browser packages. The shipped manifests are `config/on-device-models.json` and `config/tinyasr-models.json`.
+The SDK has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, direct public-host and server-proxied model assets, and three built-in transcription runtime adapters pinned to published browser packages. On-device speech synthesis adds a fourth pinned runtime (`phonon-tts@0.10.2`). The shipped manifests are `config/on-device-models.json`, `config/tinyasr-models.json`, and `config/tts-models.json` (speech synthesis; see [local-tts.md](local-tts.md)).
 
 ## Pinned packages and runtime APIs
 
@@ -30,7 +30,7 @@ The SDK has capture-to-draft wiring, committed-range gating, automatic server fa
 
 ## Pinned model manifests
 
-`config/on-device-models.json` is a ready-to-use `SAP_MODEL_MANIFEST` containing Cactus Whistle, Moonshine Tiny/Small Streaming, and Parakeet v3. Every file uses an immutable pinned URL, declared byte size, and SHA-256 digest; every model declares `license`, `attribution`, and a pinned `version`.
+`config/on-device-models.json` is a ready-to-use `SAP_MODEL_MANIFEST` containing Cactus Whistle, Moonshine Tiny/Small Streaming, and Parakeet v3. Every file uses an immutable pinned URL, declared byte size, and SHA-256 digest; every model declares `license`, `attribution`, and a pinned `version`. `config/tts-models.json` uses the same file pinning plus per-model speech `voices`, `default_voice`, `provisional`, and voice `license`/`attribution` metadata; the SDK catalog generator merges it into `MODEL_CATALOG` (not the server ASR manifest).
 
 Manifest schema:
 
@@ -58,7 +58,7 @@ Manifest schema:
 
 Start the server with `SAP_MODEL_MANIFEST=config/on-device-models.json SAP_MODEL_CACHE_DIR=/var/cache/sap-models`. The manifest is data-only, so updating a model revision does not require a server code change. The server downloads each upstream file once, verifies SHA-256 and size, caches it, and serves range requests with ETags.
 
-The SDK model catalog is generated from both JSON configs into `packages/sap-client-sdk/src/model-catalog.generated.ts`; do not edit it by hand. After changing either config, run `bun run generate:models` in `packages/sap-client-sdk`. `PINNED_MODEL_FILES` and built-in model metadata in `local.ts` are derived from that generated catalog, and the unit tests fail if the generated file or metadata drifts from the JSON configs. The tinyasr catalog pins Hugging Face commit `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`, includes `tinylid.bin`, and records both compressed archive and unpacked runtime SHA-256/sizes. Hugging Face's gzip bytes differ from GitHub's for 16 of the older tinyasr archives; both sides' runtime hashes were verified equal and the catalog stores the verified HF download values.
+The SDK model catalog is generated from all three JSON configs into `packages/sap-client-sdk/src/model-catalog.generated.ts`; do not edit it by hand. After changing any config, run `bun run generate:models` in `packages/sap-client-sdk`. `PINNED_MODEL_FILES` and built-in model metadata in `local.ts` are derived from that generated catalog, and the unit tests fail if the generated file or metadata drifts from the JSON configs. The tinyasr catalog pins Hugging Face commit `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`, includes `tinylid.bin`, and records both compressed archive and unpacked runtime SHA-256/sizes. Hugging Face's gzip bytes differ from GitHub's for 16 of the older tinyasr archives; both sides' runtime hashes were verified equal and the catalog stores the verified HF download values.
 
 ## Download, cache, and load UX
 

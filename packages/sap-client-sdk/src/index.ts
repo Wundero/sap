@@ -129,6 +129,77 @@ export type {
   StreamTranscriberFn,
 } from "./local";
 export {
+  SpeechPlayer,
+  SpeechSynthesisError,
+  cleanSpeechText,
+  decodeWavPcm,
+  encodeWavPcm,
+  licenseAllowsCommercialUse,
+  resolveSpeechCleanup,
+  splitSpeechSentences,
+  streamSpeechSentences,
+} from "./speech";
+export type {
+  AudioBufferLike,
+  AudioBufferSourceLike,
+  AudioContextLike,
+  AudioParamLike,
+  DecodedWav,
+  GainNodeLike,
+  PlaybackState,
+  SpeechChunk,
+  SpeechCleanupConfig,
+  SpeechCleanupOptions,
+  SpeechErrorCode,
+  SpeechPlayerOptions,
+  SpeechPlayerSnapshot,
+  SpeechPlayOptions,
+  SpeechStreamOptions,
+  SpeechSynthesisErrorInit,
+  SpeechSynthesizer,
+  VoiceInfo,
+} from "./speech";
+export {
+  PHONON_MODEL_ID,
+  loadPhononSynthesizer,
+  normalizeSpeechLanguage,
+  phononAssetLicenses,
+  prefetchPhonon,
+} from "./phonon";
+export type {
+  PhononLoaderOptions,
+  PhononRuntime,
+  PhononTtsHandle,
+} from "./phonon";
+export {
+  SpeechRegistry,
+  builtInSpeechEngines,
+  createSpeechRegistry,
+  speechModelMetadata,
+} from "./local-speech";
+export type {
+  SpeechEngineDescriptor,
+  SpeechLoadContext,
+  SpeechPrefetchContext,
+  SpeechPrefetchOptions,
+  SpeechRegistryOptions,
+  SpeechSelection,
+  SpeechSelectOptions,
+} from "./local-speech";
+export {
+  BROWSER_SPEECH_PRIVACY_CAVEAT,
+  createBrowserSpeechSynthesizer,
+} from "./browser-speech";
+export type {
+  BrowserSpeechOptions,
+  BrowserSpeechSynthesisLike,
+  BrowserSpeechVoiceLike,
+  BrowserUtteranceConstructor,
+  BrowserUtteranceLike,
+} from "./browser-speech";
+export { SERVER_SPEECH_LICENSE, createServerSynthesizer } from "./server-speech";
+export type { ServerSpeechOptions } from "./server-speech";
+export {
   MODEL_CATALOG,
   catalogAsset,
   catalogAssetLicense,
@@ -138,6 +209,7 @@ export type {
   ModelCatalogAsset,
   ModelCatalogEntry,
   ModelCatalogLicense,
+  ModelCatalogVoice,
 } from "./model-catalog";
 export type {
   AudioCodec,

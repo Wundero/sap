@@ -1,0 +1,35 @@
+import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import * as schema from "./schema";
+
+export type AdminDatabase = PostgresJsDatabase<typeof schema>;
+
+let client: ReturnType<typeof postgres> | null = null;
+let database: AdminDatabase | null = null;
+let databaseUrlUsed: string | null = null;
+
+export function adminDatabaseUrl(): string {
+  return (
+    process.env.ADMIN_DATABASE_URL ??
+    "postgres://admin:admin@localhost:55434/admin"
+  );
+}
+
+export function getDb(): AdminDatabase {
+  const url = adminDatabaseUrl();
+  if (database !== null && databaseUrlUsed === url) return database;
+  if (client !== null) void client.end({ timeout: 1 });
+  client = postgres(url, { max: 5, onnotice: () => undefined });
+  database = drizzle(client, { schema });
+  databaseUrlUsed = url;
+  return database;
+}
+
+export async function closeDb(): Promise<void> {
+  if (client !== null) await client.end({ timeout: 5 });
+  client = null;
+  database = null;
+  databaseUrlUsed = null;
+}
+
+export { schema };

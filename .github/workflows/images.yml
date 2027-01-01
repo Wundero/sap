@@ -70,6 +70,16 @@ jobs:
             arch: arm64
             image: onnx-diarization
             dockerfile: services/onnx-diarization/Dockerfile
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            image: admin-panel
+            dockerfile: apps/admin/Dockerfile
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            image: admin-panel
+            dockerfile: apps/admin/Dockerfile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,6 +110,7 @@ jobs:
           - onnx-whisper
           - onnx-parakeet
           - onnx-diarization
+          - admin-panel
     steps:
       - name: Set image namespace
         run: echo "IMAGE_NAMESPACE=$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"

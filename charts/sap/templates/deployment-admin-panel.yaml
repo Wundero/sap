@@ -1,0 +1,151 @@
+{{- if .Values.adminPanel.enabled }}
+{{- $secretName := required "adminPanel.existingSecret is required when adminPanel.enabled=true" .Values.adminPanel.existingSecret }}
+{{- $keys := .Values.adminPanel.secrets.keys }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sap.fullname" . }}-admin-panel
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: admin-panel
+spec:
+  replicas: {{ .Values.adminPanel.replicaCount }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "sap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: admin-panel
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: admin-panel
+        {{- with .Values.adminPanel.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if .Values.adminPanel.podAnnotations }}
+      annotations:
+        {{- toYaml .Values.adminPanel.podAnnotations | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.adminPanel.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with .Values.adminPanel.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.adminPanel.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.adminPanel.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.adminPanel.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.adminPanel.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.adminPanel.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: admin-panel
+          image: {{ .Values.adminPanel.image.repository }}:{{ .Values.adminPanel.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.adminPanel.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.adminPanel.port }}
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: {{ .Values.adminPanel.port | toString | quote }}
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: ADMIN_BASE_URL
+              value: {{ .Values.adminPanel.baseUrl | quote }}
+            - name: ADMIN_COOKIE_SECURE
+              value: {{ .Values.adminPanel.cookieSecure | toString | quote }}
+            - name: ADMIN_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "databaseUrl" | quote }}
+            - name: ADMIN_BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "betterAuthSecret" | quote }}
+            - name: SAP_ADMIN_CREDENTIAL_VIEWER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "adminCredentialViewer" | quote }}
+                  optional: true
+            - name: SAP_ADMIN_CREDENTIAL_BILLING
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "adminCredentialBilling" | quote }}
+                  optional: true
+            - name: SAP_ADMIN_CREDENTIAL_OPERATOR
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "adminCredentialOperator" | quote }}
+                  optional: true
+            - name: SAP_ADMIN_CREDENTIAL_OWNER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "adminCredentialOwner" | quote }}
+                  optional: true
+            {{- range $name := keys (.Values.adminPanel.env | default dict) | sortAlpha }}
+            - name: {{ $name }}
+              value: {{ index $.Values.adminPanel.env $name | toString | quote }}
+            {{- end }}
+            {{- with .Values.adminPanel.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.adminPanel.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.adminPanel.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.adminPanel.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.adminPanel.resources | nindent 12 }}
+          {{- with .Values.adminPanel.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.adminPanel.volumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.adminPanel.volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

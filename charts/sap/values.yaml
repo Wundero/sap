@@ -824,3 +824,95 @@ modelServices:
       periodSeconds: 5
       timeoutSeconds: 5
       failureThreshold: 60
+
+# Opt-in admin control panel (issue #119). Disabled by default; when enabled it
+# is only a ClusterIP Service unless adminPanel.ingress.enabled is explicitly set.
+# Store ADMIN_DATABASE_URL, ADMIN_BETTER_AUTH_SECRET, and the role-scoped SAP admin
+# credentials in an existing Secret referenced by adminPanel.existingSecret.
+adminPanel:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: sap/admin-panel
+    tag: latest
+    pullPolicy: IfNotPresent
+  port: 3000
+  # Public URL of the panel (used for Better Auth callbacks and IdP redirects).
+  baseUrl: "http://localhost:3000"
+  # Keep true when served over HTTPS (the default for an Ingress deployment).
+  cookieSecure: true
+  service:
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  # Required when adminPanel.enabled=true. Must contain the keys below.
+  existingSecret: ""
+  secrets:
+    keys:
+      databaseUrl: database-url
+      betterAuthSecret: better-auth-secret
+      adminCredentialViewer: admin-credential-viewer
+      adminCredentialBilling: admin-credential-billing
+      adminCredentialOperator: admin-credential-operator
+      adminCredentialOwner: admin-credential-owner
+  # Non-secret settings, for example ADMIN_OIDC_ISSUER, ADMIN_SAML_METADATA_URL,
+  # ADMIN_ALLOWED_GROUPS, ADMIN_GROUP_CLAIM, SAP_BASE_URL.
+  env: {}
+  extraEnv: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector:
+    kubernetes.io/arch: arm64
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  terminationGracePeriodSeconds: 30
+  volumes: []
+  volumeMounts: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "500m"
+      memory: 512Mi
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  livenessProbe:
+    httpGet:
+      path: /api/health
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /api/health
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts:
+      - host: admin.example.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls: []

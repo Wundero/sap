@@ -235,7 +235,74 @@ services:
     depends_on:
       - otel-collector
 
+  # Opt-in admin control panel (issue #119). Enable with --profile admin;
+  # the panel and its database bind to loopback only.
+  admin-postgres:
+    profiles: ["admin"]
+    image: postgres:16
+    environment:
+      POSTGRES_DB: admin
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    ports:
+      - "127.0.0.1:55434:5432"
+    volumes:
+      - admin_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d admin"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  admin-idp:
+    profiles: ["admin-idp"]
+    build:
+      context: ../apps/admin-test-idp
+      dockerfile: Dockerfile
+    environment:
+      IDP_PORT: 8090
+      IDP_PUBLIC_URL: http://localhost:8090
+      IDP_INTERNAL_URL: http://admin-idp:8090
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:-http://localhost:3001}
+      IDP_OIDC_CLIENT_ID: ${ADMIN_OIDC_CLIENT_ID:-sap-admin}
+      IDP_OIDC_CLIENT_SECRET: ${ADMIN_OIDC_CLIENT_SECRET:-test-secret}
+    ports:
+      - "127.0.0.1:8090:8090"
+
+  admin:
+    profiles: ["admin"]
+    build:
+      context: ..
+      dockerfile: apps/admin/Dockerfile
+    environment:
+      ADMIN_DATABASE_URL: ${ADMIN_DATABASE_URL:-postgres://admin:admin@admin-postgres:5432/admin}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:-http://localhost:3001}
+      ADMIN_BETTER_AUTH_SECRET: ${ADMIN_BETTER_AUTH_SECRET:-local-admin-dev-secret-change-me-32}
+      ADMIN_COOKIE_SECURE: ${ADMIN_COOKIE_SECURE:-false}
+      ADMIN_OIDC_ISSUER: ${ADMIN_OIDC_ISSUER:-http://localhost:8090}
+      ADMIN_OIDC_CLIENT_ID: ${ADMIN_OIDC_CLIENT_ID:-sap-admin}
+      ADMIN_OIDC_CLIENT_SECRET: ${ADMIN_OIDC_CLIENT_SECRET:-test-secret}
+      ADMIN_OIDC_DISCOVERY_URL: ${ADMIN_OIDC_DISCOVERY_URL:-http://admin-idp:8090/.well-known/openid-configuration}
+      ADMIN_SAML_METADATA_URL: ${ADMIN_SAML_METADATA_URL:-http://admin-idp:8090/metadata}
+      ADMIN_SAML_SP_ENTITY_ID: ${ADMIN_SAML_SP_ENTITY_ID:-http://localhost:3001/saml/metadata}
+      ADMIN_SAML_ENTRY_POINT: ${ADMIN_SAML_ENTRY_POINT:-http://localhost:8090/saml/sso}
+      ADMIN_ALLOWED_GROUPS: ${ADMIN_ALLOWED_GROUPS:-sap-admins:owner,sap-billing:billing,sap-ops:operator,sap-viewers:viewer}
+      ADMIN_GROUP_CLAIM: ${ADMIN_GROUP_CLAIM:-groups}
+      ADMIN_TRUSTED_IDP_ORIGINS: ${ADMIN_TRUSTED_IDP_ORIGINS:-http://localhost:8090,http://admin-idp:8090}
+      ADMIN_REQUIRE_MFA: ${ADMIN_REQUIRE_MFA:-false}
+      SAP_BASE_URL: ${SAP_BASE_URL:-http://sap-server:8080}
+      SAP_ADMIN_CREDENTIAL_VIEWER: ${SAP_ADMIN_CREDENTIAL_VIEWER:-}
+      SAP_ADMIN_CREDENTIAL_BILLING: ${SAP_ADMIN_CREDENTIAL_BILLING:-}
+      SAP_ADMIN_CREDENTIAL_OPERATOR: ${SAP_ADMIN_CREDENTIAL_OPERATOR:-}
+      SAP_ADMIN_CREDENTIAL_OWNER: ${SAP_ADMIN_CREDENTIAL_OWNER:-}
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      admin-postgres:
+        condition: service_healthy
+
 volumes:
   platform_pg_data:
   platform_s3_data:
   platform_audio_data:
+  admin_pg_data:

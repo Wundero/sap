@@ -121,6 +121,7 @@ async fn setup() -> (
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,
@@ -188,6 +189,45 @@ async fn connect(
             }
         }
     }
+}
+
+#[tokio::test]
+async fn streaming_reports_expected_languages_ignored() {
+    let (store, base, server, root, _lock) = setup().await;
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({
+                "expected_languages": ["en", "es"],
+                "keyterms": ["secret-stream-term"],
+                "prompt": "secret prompt"
+            }),
+        )
+        .await
+        .unwrap();
+    let mut socket = connect(&base, session).await;
+    let wav = wav_bytes(16_000);
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
+    socket.send(Message::binary(frame)).await.unwrap();
+    let update = next_transcript(&mut socket).await;
+    let warnings = update["transcript"]["warnings"].as_array().unwrap();
+    let expected = [
+        "live streaming does not support expected_languages; expected_languages ignored",
+        "live streaming does not support keyterm biasing; keyterms ignored",
+        "live streaming does not support prompts; prompt ignored",
+    ];
+    for warning in expected {
+        assert!(
+            warnings.iter().any(|value| value.as_str() == Some(warning)),
+            "{update}"
+        );
+    }
+    assert!(!update.to_string().contains("secret"));
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
 }
 
 #[tokio::test]
@@ -319,6 +359,71 @@ async fn reconnect_neither_repeats_nor_loses_text() {
 }
 
 #[tokio::test]
+async fn compressed_reconnect_keeps_streaming_without_loss() {
+    let (store, base, server, root, _lock) = setup().await;
+    let compressed =
+        include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
+    let expected = sap_processing::decode_pcm16k(compressed, "audio/webm")
+        .await
+        .unwrap();
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/webm",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let split = compressed.len() / 2;
+    let mut socket = connect(&base, session).await;
+    let frame0 = sap_server::upload::encode_chunk(0, 0, 0, &compressed[..split]);
+    socket.send(Message::binary(frame0)).await.unwrap();
+    let first = next_transcript(&mut socket).await;
+    assert!(
+        first["transcript"]["utterances"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("session 1 samples ")),
+        "{first}"
+    );
+    drop(socket);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut reconnected = connect(&base, session).await;
+    let frame1 = sap_server::upload::encode_chunk(0, 0, 1, &compressed[split..]);
+    reconnected.send(Message::binary(frame1)).await.unwrap();
+    let second = next_transcript(&mut reconnected).await;
+    let utterances = second["transcript"]["utterances"].as_array().unwrap();
+    assert!(
+        utterances.iter().any(|utterance| utterance["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("session 2 samples "))),
+        "{second}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let tracks = store
+            .get_session_provisional_transcripts(sap_server::auth::LOCAL_OWNER, session)
+            .await
+            .unwrap();
+        if tracks.first().and_then(|track| track.processed_samples)
+            == Some(u64::try_from(expected.len()).unwrap())
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for processed samples {:?}",
+            tracks.first().map(|track| track.processed_samples)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
 async fn reconnect_past_old_cap_keeps_absolute_offset() {
     let (store, base, server, root, _lock) = setup().await;
     let session = create_session(&store).await;
@@ -335,6 +440,7 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: vec![Utterance {
@@ -387,6 +493,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
+        language_evidence: None,
         status: TranscriptStatus::Provisional,
         language: None,
         utterances: vec![Utterance {
@@ -421,6 +528,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
+        language_evidence: None,
         status: TranscriptStatus::Provisional,
         language: Some("en".into()),
         utterances: vec![Utterance {

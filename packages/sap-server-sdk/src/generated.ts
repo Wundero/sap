@@ -1135,6 +1135,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  metrics: {
+    operationId: "metrics",
+    method: "GET",
+    path: "/metrics",
+    summary: "Prometheus metrics including GPU worker model health",
+    tag: "system",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "text/plain",
+    successStatus: 200,
+    websocket: false,
+  },
   oauthAuthorizationServerMetadata: {
     operationId: "oauthAuthorizationServerMetadata",
     method: "GET",
@@ -1682,6 +1697,7 @@ export interface GeneratedClient {
   listTranscriptRevisions(...args: OperationArgs<"listTranscriptRevisions">): Promise<OperationResponse<"listTranscriptRevisions">>;
   listWebhookDeliveries(...args: OperationArgs<"listWebhookDeliveries">): Promise<OperationResponse<"listWebhookDeliveries">>;
   listWebhookEndpoints(...args: OperationArgs<"listWebhookEndpoints">): Promise<OperationResponse<"listWebhookEndpoints">>;
+  metrics(...args: OperationArgs<"metrics">): Promise<OperationResponse<"metrics">>;
   oauthAuthorizationServerMetadata(...args: OperationArgs<"oauthAuthorizationServerMetadata">): Promise<OperationResponse<"oauthAuthorizationServerMetadata">>;
   oauthAuthorize(...args: OperationArgs<"oauthAuthorize">): Promise<OperationResponse<"oauthAuthorize">>;
   oauthToken(...args: OperationArgs<"oauthToken">): Promise<OperationResponse<"oauthToken">>;
@@ -1866,6 +1882,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listTranscriptRevisions: (...args) => executeOperation(options, "listTranscriptRevisions", ...args),
     listWebhookDeliveries: (...args) => executeOperation(options, "listWebhookDeliveries", ...args),
     listWebhookEndpoints: (...args) => executeOperation(options, "listWebhookEndpoints", ...args),
+    metrics: (...args) => executeOperation(options, "metrics", ...args),
     oauthAuthorizationServerMetadata: (...args) => executeOperation(options, "oauthAuthorizationServerMetadata", ...args),
     oauthAuthorize: (...args) => executeOperation(options, "oauthAuthorize", ...args),
     oauthToken: (...args) => executeOperation(options, "oauthToken", ...args),

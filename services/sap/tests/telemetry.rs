@@ -58,6 +58,7 @@ async fn state(store: &Store, auth: AuthService) -> api::AppState {
         audit: Default::default(),
         settings: Default::default(),
         email: None,
+        scheduling: Default::default(),
     }
 }
 

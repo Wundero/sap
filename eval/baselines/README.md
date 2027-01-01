@@ -48,14 +48,12 @@ WER, timestamp accuracy, and the ROVER comparison against the best single model.
    ```bash
    target/debug/sap-asr-eval run \
      --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
-     --models eval/models.docker.json --output /srv/sap-eval/runs/qwen3-whisper-parakeet.json \
+     --models eval/models.docker.json --output /srv/sap-eval/runs/parakeet-whisper.json \
      --hardware "NVIDIA RTX 4090 24GB, driver <version>, CUDA <version>"
 
-   target/debug/sap-asr-eval run \
-     --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
-     --models eval/models.docker.json --model qwen3 \
-     --output /srv/sap-eval/runs/qwen3.json \
-     --hardware "NVIDIA RTX 4090 24GB, driver <version>, CUDA <version>"
+   # Qwen3 runs inside the Rust GPU worker (transcribe_cpp) and no longer exposes the
+   # removed Python qwen_chat HTTP sidecar. For direct runner comparison, supply your own
+   # compatible HTTP bridge; otherwise evaluate Qwen3 end-to-end through the server API.
 
    target/debug/sap-asr-eval run \
      --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
@@ -72,7 +70,7 @@ WER, timestamp accuracy, and the ROVER comparison against the best single model.
    ```bash
    target/debug/sap-asr-eval report \
      --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
-     --run /srv/sap-eval/runs/qwen3-whisper-parakeet.json \
+     --run /srv/sap-eval/runs/parakeet-whisper.json \
      --split test --json > /srv/sap-eval/runs/baseline-report.json
 
    python3 eval/tools/aggregate_baseline.py \

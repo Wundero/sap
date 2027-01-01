@@ -2,9 +2,9 @@
 
 use super::{Claim, SessionChunk, Store, StoreError};
 use sap_domain::{
-    AudioObject, AudioObjectId, DraftAnnotation, JobId, RecordingId, RecordingSource,
-    ResourceOwner, SessionId, TrackRef, TrackRelationship, Transcript, TranscriptId, WorkId,
-    WorkKind,
+    AudioObject, AudioObjectId, DraftAnnotation, JobId, QUEUE_LIVE_FINAL, QUEUE_RECORDINGS,
+    RecordingId, RecordingSource, ResourceOwner, SessionId, TrackRef, TrackRelationship,
+    Transcript, TranscriptId, WorkId, WorkKind,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
@@ -90,6 +90,15 @@ pub struct RecordingDeletion {
     pub audio: Vec<AudioObject>,
     /// Staged input chunks by destination.
     pub chunk_keys: Vec<(String, String)>,
+}
+
+/// Objects that must be removed from audio stores after deleting a session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionDeletion {
+    /// Audio destination owning the objects.
+    pub destination: String,
+    /// Staged input chunks and cached derived audio keys.
+    pub object_keys: Vec<String>,
 }
 
 /// Objects that must be removed from audio stores after retention pruning.
@@ -1275,14 +1284,40 @@ pub async fn create_session_transcription_jobs_tx(
         86_400,
     )
     .await?;
+    let source: Option<String> = sqlx::query_scalar(
+        "SELECT source FROM recordings \
+         WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (default_queue, default_priority) = match source.as_deref() {
+        Some("live") => (QUEUE_LIVE_FINAL, 2),
+        Some("upload") => (QUEUE_RECORDINGS, 0),
+        _ => ("default", 0),
+    };
     let queue = policy
         .get("queue")
         .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_owned();
-    let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
-        .unwrap_or(0)
-        .clamp(0, 2);
+        .map_or_else(|| default_queue.to_owned(), str::to_owned);
+    if queue.is_empty()
+        || queue.len() > 64
+        || !queue
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(StoreError::Validation(
+            "queue must be 1-64 characters from letters, digits, '.', '_', or '-'".into(),
+        ));
+    }
+    let priority = policy
+        .get("priority")
+        .and_then(Value::as_i64)
+        .map_or(default_priority, |value| {
+            i16::try_from(value).unwrap_or(0).clamp(0, 2)
+        });
     let mut jobs = Vec::with_capacity(rows.len());
     for row in rows {
         let audio_id: Option<Uuid> = row.try_get("audio_id")?;
@@ -1413,7 +1448,7 @@ pub(crate) async fn delete_recording_in_tx(
     let app_id: Uuid = row.try_get("app_id")?;
     let destination: String = sqlx::query_scalar(
         "SELECT destination FROM sessions \
-         WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
     )
     .bind(session_id)
     .bind(tenant_id)
@@ -1429,7 +1464,7 @@ pub(crate) async fn delete_recording_in_tx(
     .bind(app_id)
     .fetch_one(&mut **tx)
     .await?;
-    let chunk_keys: Vec<String> = sqlx::query_scalar(
+    let mut chunk_keys: Vec<String> = sqlx::query_scalar(
         "SELECT object_key FROM session_chunks \
          WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
     )
@@ -1438,6 +1473,16 @@ pub(crate) async fn delete_recording_in_tx(
     .bind(app_id)
     .fetch_all(&mut **tx)
     .await?;
+    let cache_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT object_key FROM session_audio_cache \
+         WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+    )
+    .bind(session_id)
+    .bind(tenant_id)
+    .bind(app_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    chunk_keys.extend(cache_keys);
     let audio_rows = sqlx::query(
         "SELECT DISTINCT a.id, a.destination, a.object_key, a.media_type, a.size_bytes \
          FROM audio_objects a \

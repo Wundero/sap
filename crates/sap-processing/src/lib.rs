@@ -6283,6 +6283,7 @@ mod tests {
                     language: Some("en".into()),
                     language_confidence: Some(1.0),
                     language_source: Some(LanguageSource::Detected),
+                    echo: None,
                 }],
                 model_provenance: vec![ModelProvenance {
                     model: "qwen3-asr".into(),

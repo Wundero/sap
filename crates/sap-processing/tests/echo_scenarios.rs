@@ -23,6 +23,8 @@ fn utterance(id: u128, text: &str, start_ms: u64, end_ms: u64) -> Utterance {
         language: None,
         language_confidence: None,
         language_source: None,
+        confidence_score: None,
+        flag_reasons: Vec::new(),
     }
 }
 

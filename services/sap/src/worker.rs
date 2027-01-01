@@ -1161,6 +1161,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                         session_token: None,
                     },
                     window_ms: 30_000,
+                    confidence: Default::default(),
                 },
                 None,
                 sap_processing::DeploymentCompliance::default(),
@@ -2925,6 +2926,8 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             language: None,
             language_confidence: None,
             language_source: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
         }
     }
 

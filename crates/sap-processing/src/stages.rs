@@ -160,14 +160,6 @@ impl Transcriber for BoundAsr {
         Ok(transcript)
     }
 
-    fn model_identity(&self) -> serde_json::Value {
-        self.inner.model_identity()
-    }
-
-    fn models(&self) -> Vec<crate::ModelInfo> {
-        self.inner.models()
-    }
-
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
         self.inner.supported_languages()
     }

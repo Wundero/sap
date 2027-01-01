@@ -1269,6 +1269,7 @@ mod tests {
             language: language.map(str::to_owned),
             language_confidence,
             language_source: language.map(|_| sap_domain::LanguageSource::Detected),
+            echo: None,
         }
     }
 }

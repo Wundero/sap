@@ -1389,6 +1389,7 @@ clustering = { model = "native-cluster" }
                     language: Some("en".into()),
                     language_confidence: Some(1.0),
                     language_source: Some(sap_domain::LanguageSource::Detected),
+                    echo: None,
                 }],
                 model_provenance: vec![sap_domain::ModelProvenance {
                     model: "whisper-large-v3".into(),

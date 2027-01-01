@@ -1827,6 +1827,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap()
         .unwrap();

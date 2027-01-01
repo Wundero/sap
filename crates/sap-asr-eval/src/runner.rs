@@ -1503,6 +1503,10 @@ pub fn rescore_with_config_strict(
                             transcript: transcript_from_chunk(chunk),
                             weight: spec.weight,
                             supported_languages: model_languages(&spec.kind),
+                            word_confidence_available: matches!(
+                                spec.kind,
+                                ModelKind::Primary | ModelKind::Tertiary
+                            ),
                         });
                 }
             }
@@ -2212,6 +2216,7 @@ mod tests {
                     language: Some("en".into()),
                     language_confidence: Some(1.0),
                     language_source: Some(sap_domain::LanguageSource::Detected),
+                    echo: None,
                 }],
                 model_provenance: vec![sap_domain::ModelProvenance {
                     model: "qwen3-asr".into(),
@@ -3435,6 +3440,8 @@ mod tests {
                     language: None,
                     language_confidence: None,
                     language_source: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),

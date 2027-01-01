@@ -76,6 +76,8 @@ fn utterance_from_words(words: &[tinyasr::Word]) -> Option<Utterance> {
         language: None,
         language_confidence: None,
         language_source: None,
+        confidence_score: None,
+        flag_reasons: Vec::new(),
     })
 }
 

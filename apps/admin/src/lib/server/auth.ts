@@ -138,6 +138,11 @@ async function createAuthImpl() {
         "SAML requires ADMIN_SAML_METADATA_URL, ADMIN_SAML_METADATA_XML, or both ADMIN_SAML_IDP_ENTITY_ID and ADMIN_SAML_IDP_CERT",
       );
     }
+    if (!metadata && !saml.entryPoint) {
+      throw new Error(
+        "ADMIN_SAML_ENTRY_POINT is required for manual SAML configuration",
+      );
+    }
     const extraFields: Record<string, string> = {
       [env.groupClaim]: env.groupClaim,
       mfa: "mfa",
@@ -256,11 +261,12 @@ async function createAuthImpl() {
         resolveUser: async (input) => {
           const claims =
             input.protocol === "oidc"
-              ? {
-                  ...input.providerClaims,
-                  ...input.verifiedIdTokenClaims,
-                }
+              ? input.verifiedIdTokenClaims
               : input.providerAttributes;
+          const emailVerified =
+            input.protocol === "saml"
+              ? true
+              : input.providerUser.emailVerified === true;
           const groups = extractGroups(
             claims as Record<string, unknown>,
             env.groupClaim,
@@ -273,6 +279,7 @@ async function createAuthImpl() {
             issuer: input.accountKey.issuer,
             subject: input.accountKey.accountId,
             email: input.providerUser.email,
+            emailVerified,
             groups,
             mfa,
             requireMfa: env.requireMfa,
@@ -290,12 +297,14 @@ async function createAuthImpl() {
                     : "This account is not authorized for the admin panel",
             };
           }
-          const linkUserId = await findLinkableUserId(
-            getDb(),
-            input.providerUser.email,
-          );
-          if (linkUserId) {
-            return { action: "link", userId: linkUserId, profile: "update" };
+          if (emailVerified) {
+            const linkUserId = await findLinkableUserId(
+              getDb(),
+              input.providerUser.email,
+            );
+            if (linkUserId) {
+              return { action: "link", userId: linkUserId, profile: "update" };
+            }
           }
           return { action: "continue" };
         },

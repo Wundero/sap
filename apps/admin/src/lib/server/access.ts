@@ -34,6 +34,7 @@ export interface AuthorizationContext {
   issuer: string;
   subject: string;
   email: string;
+  emailVerified?: boolean;
   groups: string[];
   mfa: boolean;
   requireMfa: boolean;
@@ -79,13 +80,14 @@ async function pendingInvites(
     .where(
       and(isNull(panelInvite.acceptedAt), isNull(panelInvite.revokedAt)),
     );
-  return all.filter((invite) =>
-    inviteMatches(toInvitePolicy(invite), {
+  return all.filter((invite) => {
+    if (invite.email && identity.emailVerified === false) return false;
+    return inviteMatches(toInvitePolicy(invite), {
       issuer: identity.issuer,
       subject: identity.subject,
       email: identity.email,
-    }),
-  );
+    });
+  });
 }
 
 function bestInvite(invites: PanelInvite[]): PanelInvite | null {
@@ -130,7 +132,11 @@ export async function authorizeSignIn(
   const existing = existingRows[0];
 
   if (existing) {
-    if (existing.status !== "active") {
+    const existingInvite =
+      existing.status === "revoked"
+        ? bestInvite(await pendingInvites(db, identity))
+        : null;
+    if (existing.status !== "active" && !existingInvite) {
       return { allowed: false, code: "access_revoked" };
     }
     if (identity.requireMfa && !identity.mfa) {
@@ -139,8 +145,11 @@ export async function authorizeSignIn(
 
     let source = existing.source;
     let storedRole = existing.role;
-    let consumed: PanelInvite | null = null;
-    if (existing.source === "group") {
+    let consumed: PanelInvite | null = existingInvite;
+    if (existingInvite && isPanelRole(existingInvite.role)) {
+      source = "invite";
+      storedRole = existingInvite.role;
+    } else if (existing.source === "group") {
       const invite = bestInvite(await pendingInvites(db, identity));
       if (invite && isPanelRole(invite.role)) {
         source = "invite";
@@ -161,6 +170,7 @@ export async function authorizeSignIn(
         groups: identity.groups,
         role: storedRole,
         source,
+        status: existing.status === "revoked" && consumed ? "active" : existing.status,
         mfaVerified: identity.mfa,
         mfaVerifiedAt: identity.mfa ? now : null,
         updatedAt: now,
@@ -182,22 +192,23 @@ export async function authorizeSignIn(
     return { allowed: true, member, role };
   }
 
-  const revokedByEmail = await db
-    .select({ id: panelMember.id })
-    .from(panelMember)
-    .where(
-      and(
-        sql`lower(${panelMember.email}) = ${email}`,
-        eq(panelMember.status, "revoked"),
-      ),
-    )
-    .limit(1);
-  if (revokedByEmail.length > 0) {
-    return { allowed: false, code: "access_revoked" };
-  }
-
   const invites = await pendingInvites(db, identity);
   const invite = bestInvite(invites);
+  if (!invite) {
+    const revokedByEmail = await db
+      .select({ id: panelMember.id })
+      .from(panelMember)
+      .where(
+        and(
+          sql`lower(${panelMember.email}) = ${email}`,
+          eq(panelMember.status, "revoked"),
+        ),
+      )
+      .limit(1);
+    if (revokedByEmail.length > 0) {
+      return { allowed: false, code: "access_revoked" };
+    }
+  }
   let source: "invite" | "group";
   let role: PanelRole;
   if (invite && isPanelRole(invite.role)) {
@@ -248,7 +259,12 @@ export async function createFirstOwner(
     const existingFirstOwners = await tx
       .select({ id: panelMember.id })
       .from(panelMember)
-      .where(eq(panelMember.source, "first_owner"))
+      .where(
+        and(
+          eq(panelMember.source, "first_owner"),
+          eq(panelMember.status, "active"),
+        ),
+      )
       .limit(1);
     if (existingFirstOwners.length > 0) {
       throw new FirstOwnerAlreadyExistsError();

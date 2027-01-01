@@ -57,6 +57,7 @@ size_bytes = 123456789
 - `backend = "transcribe_cpp"` selects the crash-isolated shared GPU worker. These
   manifests must declare `precision`, `gpu_memory_mb > 0`, and a `.gguf` weight filename;
   weights are still pinned by the manifest SHA-256 and cached by the existing verifier.
+  `config/models/` has a ready-made Qwen3-ASR manifest.
   The loaded model architecture (`Model::arch()` from the GGUF, not the manifest label)
   selects how clips are batched: `qwen3_asr`, `parakeet`, `granite_speech`, `voxtral`,
   `canary` and `moonshine` use the full batched path; `cohere_asr`/`cohere_v2` and

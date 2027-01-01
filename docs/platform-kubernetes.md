@@ -5,8 +5,15 @@ workloads on any Kubernetes cluster, with EKS/Karpenter examples included. It de
 
 - `api` — the public HTTP/WebSocket `sap-server` process (`SAP_ROLES=api`).
 - `worker` — the asynchronous `sap-server` process (`SAP_ROLES=worker`).
-- Six independent model services (`onnx-whisper`, `onnx-parakeet`,
-  `onnx-diarization`, `vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`).
+- `gpu-worker` — one shared Rust GPU speech worker per machine
+  (`sap-server-gpu`, x86-only, GPU request 1), disabled by default and enabled only
+  after configuring `gpuWorker.config`/`sapConfig` `[pipeline]` and mounting model
+  manifests/GGUF weights. When enabled it runs every configured `transcribe_cpp` model
+  in a crash-isolated child process with `/ready` and `/metrics` probes on its health
+  port; jobs for it use the `gpu` queue by default. Enabling it without a config fails
+  chart rendering with a clear error.
+- Five independent model services (`onnx-whisper`, `onnx-parakeet`,
+  `onnx-diarization`, `vllm-qwen3-tts`, `torch-chatterbox`).
 
 Each component has its own Deployment, replica count, resources, image, env, probes,
 and optional HorizontalPodAutoscaler. Model services are only exposed through
@@ -141,31 +148,34 @@ api:
     httpGet: {path: /health, port: http}
   readinessProbe:
     httpGet: {path: /ready, port: http}
-modelServices:
-  vllm-qwen3-asr:
-    startupProbe:
-      httpGet: {path: /health, port: http}
-      periodSeconds: 5
-      failureThreshold: 60
+gpuWorker:
+  startupProbe:
+    httpGet: {path: /ready, port: health}
+    periodSeconds: 5
+    failureThreshold: 60
 ```
 
 API readiness uses `/ready`, which becomes `503` immediately on SIGTERM while liveness
 stays `/health`; `shutdown.timeoutSeconds` (default 25) matches the server drain grace
 and `terminationGracePeriodSeconds` defaults to 45 to cover drain plus release work.
 Worker pods have no HTTP listener and therefore no HTTP probes; they drain on SIGTERM.
+The GPU worker enables `SAP_HEALTH_BIND`/`gpuWorker.healthPort` so `/health` liveness
+and `/ready` readiness reflect the GPU child circuit breaker; `/metrics` exposes per-model
+readiness plus restart/crash counters. When clustering is enabled an open circuit sets
+the node draining so placement and session routing move to healthy nodes.
 
 ## CPU and GPU scheduling with Karpenter on EKS
 
-The chart defaults CPU workloads to ARM/Graviton and GPU model services to x86:
+The chart defaults CPU workloads to ARM/Graviton and GPU workloads to x86:
 
 - `api`, `worker`, the migration hook, and the CPU model services (`onnx-whisper`,
   `onnx-parakeet`, `onnx-diarization`) set
   `nodeSelector: {kubernetes.io/arch: arm64}`.
-- GPU model services (`vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`) set
-  `nodeSelector: {kubernetes.io/arch: amd64}`. They also request `nvidia.com/gpu` in
-  both requests and limits (`gpu.enabled: true`, `gpu.count: 1`) and tolerate the common
-  `nvidia.com/gpu:NoSchedule` taint. They support `nodeSelector`, `affinity`,
-  `topologySpreadConstraints`, `runtimeClassName`, and `priorityClassName`.
+- The GPU worker (`gpuWorker`) and GPU TTS model services (`vllm-qwen3-tts`,
+  `torch-chatterbox`) set `nodeSelector: {kubernetes.io/arch: amd64}`. They also request
+  `nvidia.com/gpu` in both requests and limits (`gpu.enabled: true`, `gpu.count: 1`) and
+  tolerate the common `nvidia.com/gpu:NoSchedule` taint. They support `nodeSelector`,
+  `affinity`, `topologySpreadConstraints`, `runtimeClassName`, and `priorityClassName`.
 
 All selectors are overridable per component; on an x86-only cluster set the CPU
 components' `nodeSelector` to `kubernetes.io/arch: amd64` (or `nodeSelector: null` to
@@ -262,13 +272,42 @@ spec:
 Define a matching `sap-cpu` `EC2NodeClass` like `sap-gpu` (use a standard AL2023 AMI,
 not an NVIDIA one). Adjust subnet/security-group discovery tags, IAM role, AMI family,
 and instance families for your account. GPU pods tolerate the taint by default; if your
-NodePool uses a different taint, set `tolerations` on each GPU model service. Model
-images do not bake weights in; mount a shared
+NodePool uses a different taint, set `tolerations` on each GPU model service and
+`gpuWorker`. Model images do not bake weights in; mount a shared
 `modelServiceDefaults.volumes`/`volumeMounts` PVC (EFS or an initialized EBS volume) at
-`/models`, with the same layout as `docker/models`:
+`/models`, with the same layout as `docker/models`, on both model service pods and the
+GPU worker. Give the GPU worker its own manifest/pipeline config (`gpuWorker.config`,
+mounted as `gpu-worker.toml`) so CPU API/worker pods do not load GPU models:
 
 ```yaml
 modelServiceDefaults:
+  volumeMounts:
+    - name: models
+      mountPath: /models
+      readOnly: true
+  volumes:
+    - name: models
+      persistentVolumeClaim:
+        claimName: sap-models
+gpuWorker:
+  enabled: true
+  image:
+    repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/sap-server-gpu
+  config:
+    create: true
+    toml: |
+      [gpu_worker]
+      backend = "cuda"
+      gpu_memory_mb = 24576
+      [models]
+      manifest_dir = "/models/manifests"
+      cache_dir = "/var/lib/sap/models"
+      [models.s3]
+      endpoint = "https://s3.us-east-1.amazonaws.com"
+      bucket = "sap-models-123456789012-us-east-1"
+      region = "us-east-1"
+      [pipeline]
+      asr = [{ model = "qwen3-asr", weight = 1.0 }]
   volumeMounts:
     - name: models
       mountPath: /models

@@ -26,13 +26,49 @@ for component in api worker; do
   grep -q "app.kubernetes.io/component: $component" "$TMP/default.yaml" \
     || fail "missing $component component"
 done
+if grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/default.yaml"; then
+  fail "default chart must not deploy gpuWorker without GPU pipeline config"
+fi
+if "$HELM" template sap "$CHART" --set gpuWorker.enabled=true >"$TMP/gpu-misconfigured.yaml" 2>"$TMP/gpu-misconfigured.err"; then
+  fail "enabling gpuWorker without config must fail render clearly"
+fi
+grep -q 'requires gpuWorker.config' "$TMP/gpu-misconfigured.err" \
+  || fail "gpuWorker misconfiguration error is not clear"
+grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/eks.yaml" \
+  || fail "EKS example gpuWorker deployment missing"
 
-for model in onnx-whisper onnx-parakeet onnx-diarization vllm-qwen3-asr vllm-qwen3-tts torch-chatterbox; do
+cat >"$TMP/shared-sap-config.yaml" <<'YAML'
+gpuWorker:
+  enabled: true
+sapConfig:
+  create: true
+  mountPath: /etc/sap-shared
+  toml: |
+    [models]
+    manifest_dir = "/models/manifests"
+    cache_dir = "/var/lib/sap/models"
+
+    [pipeline]
+    asr = [{ model = "qwen3-asr", weight = 1.0 }]
+YAML
+"$HELM" template sap "$CHART" -f "$TMP/shared-sap-config.yaml" >"$TMP/shared-sap-config.out.yaml"
+awk 'BEGIN { RS = "---" } /kind: Deployment/ && /app.kubernetes.io\/component: gpu-worker/ { print }' \
+  "$TMP/shared-sap-config.out.yaml" >"$TMP/shared-gpu-worker.yaml"
+grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker should deploy when sharing sapConfig"
+grep -q 'value: "/etc/sap-shared/sap.toml"' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker shared sapConfig SAP_CONFIG path missing"
+grep -q 'mountPath: "/etc/sap-shared"' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker shared sapConfig mount path missing"
+grep -q 'name: sap-config$' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker shared sapConfig volume/configmap missing"
+
+for model in onnx-whisper onnx-parakeet onnx-diarization vllm-qwen3-tts torch-chatterbox; do
   grep -q "sap/model: $model" "$TMP/default.yaml" || fail "missing model $model"
   grep -q "name: sap-$model" "$TMP/default.yaml" || fail "missing resources for model $model"
 done
 
-[ "$(grep -c '^kind: NetworkPolicy' "$TMP/default.yaml")" -eq 6 ] \
+[ "$(grep -c '^kind: NetworkPolicy' "$TMP/default.yaml")" -eq 5 ] \
   || fail "expected one NetworkPolicy per model service"
 grep -q 'app.kubernetes.io/component: model' "$TMP/default.yaml" \
   || fail "model network policy selector missing"
@@ -42,24 +78,27 @@ grep -q 'args:' "$TMP/default.yaml" || fail "migration job missing args"
 grep -q -- '- migrate' "$TMP/default.yaml" || fail "migration job missing migrate command"
 grep -q 'pre-install,pre-upgrade' "$TMP/default.yaml" \
   || fail "migration job missing pre-install/pre-upgrade hook"
-[ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/default.yaml")" -ge 6 ] \
-  || fail "expected GPU resource requests/limits for GPU model services"
+[ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/default.yaml")" -ge 4 ] \
+  || fail "expected GPU resource requests/limits for default GPU TTS services"
+[ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/eks.yaml")" -ge 6 ] \
+  || fail "expected GPU resource requests/limits for GPU worker and GPU model services"
+grep -q 'SAP_HEALTH_BIND' "$TMP/eks.yaml" || fail "GPU worker health bind missing"
 [ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/default.yaml")" -eq 6 ] \
   || fail "expected CPU workloads to default to arm64 (API, worker, migration, 3 CPU models)"
-[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/default.yaml")" -eq 3 ] \
+[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/default.yaml")" -eq 2 ] \
   || fail "expected GPU model services to default to amd64"
 [ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/eks.yaml")" -eq 6 ] \
   || fail "expected EKS example CPU workloads to keep arm64 placement"
 [ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/eks.yaml")" -eq 3 ] \
-  || fail "expected EKS example GPU model services to keep amd64 placement"
+  || fail "expected EKS example GPU workloads to keep amd64 placement"
 [ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/onnx-gpu.yaml")" -eq 5 ] \
   || fail "expected GPU-enabled onnx-whisper to leave only 5 arm64 workloads"
-[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/onnx-gpu.yaml")" -eq 4 ] \
+[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/onnx-gpu.yaml")" -eq 3 ] \
   || fail "expected GPU-enabled onnx-whisper to select amd64"
 awk 'BEGIN { RS="---" } /kind: Deployment/ && /name: sap-onnx-whisper/ { print }' "$TMP/onnx-gpu.yaml" \
   | grep -q 'kubernetes.io/arch: amd64' \
   || fail "GPU-enabled onnx-whisper must select amd64"
-[ "$(grep -c 'type: ClusterIP' "$TMP/default.yaml")" -ge 7 ] \
+[ "$(grep -c 'type: ClusterIP' "$TMP/default.yaml")" -ge 6 ] \
   || fail "expected ClusterIP services for API and model services"
 if grep -q 'type: LoadBalancer' "$TMP/default.yaml"; then
   fail "model/API services must not default to LoadBalancer"
@@ -69,9 +108,11 @@ grep -q 'claimName: sap-models' "$TMP/eks.yaml" || fail "EKS example missing sha
 grep -q 'alb.ingress.kubernetes.io/healthcheck-path: /ready' "$TMP/eks.yaml" \
   || fail "EKS example ALB healthcheck path missing"
 grep -q 'name: sap-config$' "$TMP/eks.yaml" || fail "EKS example ConfigMap missing"
+grep -q 'name: sap-gpu-worker-config$' "$TMP/eks.yaml" || fail "EKS example GPU worker ConfigMap missing"
+grep -q 'gpu-worker.toml' "$TMP/eks.yaml" || fail "GPU worker TOML config not rendered"
 grep -q 'value: "/etc/sap/sap.toml"' "$TMP/eks.yaml" || fail "SAP_CONFIG not wired to mounted config"
-[ "$(grep -c -- '- name: SAP_CONFIG$' "$TMP/eks.yaml")" -eq 2 ] \
-  || fail "SAP_CONFIG must be set on both API and worker"
+[ "$(grep -c -- '- name: SAP_CONFIG$' "$TMP/eks.yaml")" -eq 3 ] \
+  || fail "SAP_CONFIG must be set on API, worker, and GPU worker"
 if grep -q -- '- name: SAP_CONFIG$' "$TMP/default.yaml"; then
   fail "SAP_CONFIG should be unset when no ConfigMap is configured"
 fi

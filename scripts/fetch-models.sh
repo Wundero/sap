@@ -175,47 +175,10 @@ else
     echo "LID model already present at $LID_DIR"
 fi
 
-# --- Qwen3-ASR (vllm-qwen3-asr) ---
-# Native Transformers uses the official HF-format checkpoint (top-level audio_config/text_config).
-QWEN_DIR="$MODELS_DIR/qwen3-asr-1.7b"
-QWEN_REPO="Qwen/Qwen3-ASR-1.7B-hf"
-QWEN_REVISION="bcd2b5b7f32b480ab5790554cfa8347f246a14f3"
-QWEN_FILES=(
-    chat_template.jinja config.json generation_config.json model.safetensors
-    processor_config.json tokenizer.json tokenizer_config.json
-)
-qwen_complete() {
-    local file
-    for file in "${QWEN_FILES[@]}"; do
-        [ -s "$QWEN_DIR/$file" ] || return 1
-    done
-}
-if ! qwen_complete; then
-    echo "Downloading Qwen3-ASR-1.7B from Hugging Face..."
-    TMP="$(mktemp -d "$MODELS_DIR/.qwen3-asr.XXXXXX")"
-    download_ok=1
-    for file in "${QWEN_FILES[@]}"; do
-        if ! curl -fSL --retry 3 -o "$TMP/$file" \
-            "https://huggingface.co/$QWEN_REPO/resolve/$QWEN_REVISION/$file"; then
-            download_ok=0
-            break
-        fi
-        if [ ! -s "$TMP/$file" ]; then
-            download_ok=0
-            break
-        fi
-    done
-    if [ "$download_ok" -ne 1 ]; then
-        rm -rf "$TMP"
-        echo "ERROR: Qwen3-ASR download failed; existing directory left untouched" >&2
-        exit 1
-    fi
-    rm -rf "$QWEN_DIR"
-    mv "$TMP" "$QWEN_DIR"
-    echo "Qwen3-ASR → $QWEN_DIR"
-else
-    echo "Qwen3-ASR already present at $QWEN_DIR"
-fi
+# --- GPU speech models (sap GPU worker) ---
+# GPU ASR GGUF weights (Qwen3-ASR, Cohere Transcribe, ...) are pinned by model
+# manifests with SHA-256 checksums and fetched through the model registry/S3
+# weight cache (see docs/model-registry.md), not by this host-side script.
 
 # --- TTS model services (Phase 20) ---
 TTS_QWEN_DIR="$MODELS_DIR/qwen3-tts-1.7b"
@@ -255,8 +218,7 @@ for dir in \
     "$FUNASR_DIR" \
     "$ZIPF_DIR" \
     "$VAD_DIR" \
-    "$LID_DIR" \
-    "$QWEN_DIR"; do
+    "$LID_DIR"; do
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
         file_count=$(find "$dir" -type f | wc -l)
         echo "  OK: $dir ($file_count files)"

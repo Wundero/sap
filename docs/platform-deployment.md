@@ -1,7 +1,8 @@
 # Platform container deployment
 
-The platform ships one `sap-server` image for both runtime roles and a Compose
-stack that includes the server, Postgres, SeaweedFS, and every model service.
+The platform ships one `sap-server` image for both runtime roles, an x86-only GPU
+variant with the `transcribe-cpp` CUDA backend, and a Compose stack that includes the
+server, GPU worker, Postgres, SeaweedFS, and every model service.
 For Kubernetes and EKS (including Karpenter GPU scheduling, workload identity,
 migration hooks, and model NetworkPolicies), see
 [platform-kubernetes.md](platform-kubernetes.md) and the chart in `charts/sap`.
@@ -12,6 +13,7 @@ Build the image from the repository root:
 
 ```bash
 docker build -f services/sap/Dockerfile -t sap-server .
+docker build -f services/sap/Dockerfile.gpu -t sap-server-gpu .
 ```
 
 The image is built with `cargo-chef` and runs on Debian `trixie-slim` as the non-root
@@ -25,8 +27,11 @@ The same binary and image select roles with `SAP_ROLES`:
 - `SAP_ROLES=api` — public HTTP/WebSocket API and live processing, listening on
   `SAP_BIND` (default `0.0.0.0:8080`).
 - `SAP_ROLES=worker` — claims and executes asynchronous work. Requires an active worker
-  credential in `SAP_WORKER_KEY` and at least one ASR URL (`SAP_ASR_URL`,
-  `SAP_ASR_PRIMARY_URL`, or `SAP_ASR_TERTIARY_URL`).
+  credential in `SAP_WORKER_KEY` and either a model pipeline or at least one ASR URL
+  (`SAP_ASR_URL`, `SAP_ASR_PRIMARY_URL`, or `SAP_ASR_TERTIARY_URL`). GPU speech models
+  (`backend = "transcribe_cpp"`) run inside a child process (`sap gpu-child`) started by
+  the same worker binary; GPU images are x86-only, and `SAP_HEALTH_BIND` exposes
+  `/health`, `/ready`, and `/metrics` for worker-only deployments.
 - `SAP_ROLES=api,worker` — both roles in one process.
 
 ## Image architectures
@@ -88,13 +93,17 @@ The Compose bootstrap flow below sets both variables automatically.
 | `onnx-whisper` | `asr` | `127.0.0.1:8081` | CPU Whisper ONNX model |
 | `onnx-parakeet` | `asr` | `127.0.0.1:8084` | CPU Parakeet ONNX model |
 | `onnx-diarization` | `diarization` | `127.0.0.1:8082` | CPU diarization and embeddings |
-| `vllm-qwen3-asr` | `asr`, `gpu` | `127.0.0.1:8085` | NVIDIA GPU ASR model |
+| `gpu-worker` | `gpu-worker` | `127.0.0.1:8088` | Shared Rust NVIDIA GPU ASR worker (opt-in, requires config) |
 | `vllm-qwen3-tts` | `tts`, `gpu` | `127.0.0.1:8086` | NVIDIA GPU TTS model |
 | `torch-chatterbox` | `tts`, `gpu` | `127.0.0.1:8087` | NVIDIA GPU fallback TTS model |
 
 GPU services are never started by a plain `docker compose up`; select them with the
-`asr`/`tts` profiles or the `gpu` profile. Model weights are mounted read-only from
-`docker/models` into the containers. Fetch them before using model profiles:
+`tts` profile or the `gpu` profile. Model weights are mounted read-only from
+`docker/models` into the containers. The GPU worker reads `[pipeline]` and
+`[gpu_worker]` from `SAP_GPU_CONFIG` (default `docker/gpu-worker.example.toml`, a minimal
+fallback; copy/edit it or point at your config and add `transcribe_cpp` GGUF
+manifests/weights before selecting `--profile gpu-worker`). Fetch ONNX
+weights before using model profiles:
 
 ```bash
 scripts/fetch-models.sh
@@ -112,11 +121,11 @@ never points `sap-server` at containers that were not started:
 
 | File | Model endpoints |
 |---|---|
-| `docker/env/full.env` | All ASR, diarization/embedding, and TTS services |
-| `docker/env/asr.env` | CPU and GPU ASR services |
+| `docker/env/full.env` | CPU ASR, diarization/embedding, and TTS services |
+| `docker/env/asr.env` | CPU ASR services |
 | `docker/env/diarization.env` | Diarization and embedding service |
 | `docker/env/tts.env` | GPU TTS and fallback services |
-| `docker/env/gpu.env` | GPU ASR and TTS services |
+| `docker/env/gpu.env` | GPU TTS services (GPU ASR uses `gpu-worker` config) |
 
 When combining profiles, pass every matching file (for example, add
 `--env-file docker/env/diarization.env` to enable diarization and speaker matching on a
@@ -136,12 +145,18 @@ docker compose -f docker/platform-compose.yml \
   --profile asr --profile diarization --profile tts up -d --build
 ```
 
-Start only the GPU model services alongside the API:
+Start the GPU TTS services alongside the API with `--profile gpu`. The GPU worker is an
+opt-in `gpu-worker` profile because it needs a pipeline config and worker key:
 
 ```bash
-docker compose -f docker/platform-compose.yml \
-  --env-file docker/env/gpu.env --profile gpu up -d --build
+SAP_WORKER_KEY="$WORKER_KEY" SAP_GPU_CONFIG=./docker/gpu-worker.toml \
+  docker compose -f docker/platform-compose.yml \
+  --env-file docker/env/gpu.env --profile gpu --profile gpu-worker up -d --build
 ```
+
+Jobs using the GPU pipeline are submitted to the `gpu` queue
+(`POST /v1/jobs` with `"queue": "gpu"`); the worker's `SAP_WORKER_QUEUES` defaults to
+`gpu` in both Compose and Helm.
 
 The default `SAP_ROLES=api` keeps the core stack startable before a worker credential
 exists. After creating a worker key as shown below, enable the worker role with the same
@@ -164,9 +179,10 @@ docker info --format '{{json .Runtimes}}'
 nvidia-smi
 ```
 
-Download the model weights into `docker/models` on the internet-connected build host, then
-start the full stack from the repository root. The GPU services request one NVIDIA device
-each via Compose device reservations:
+Download the ONNX/TTS model weights into `docker/models` on the internet-connected build
+host, stage the GPU worker GGUF manifests/weights, then start the full stack from the
+repository root. The GPU worker and GPU TTS services request one NVIDIA device each via
+Compose device reservations:
 
 ```bash
 scripts/fetch-models.sh
@@ -184,14 +200,16 @@ curl -fsS http://localhost:8080/health
 curl -fsS http://localhost:8081/health   # onnx-whisper
 curl -fsS http://localhost:8084/health   # onnx-parakeet
 curl -fsS http://localhost:8082/health   # onnx-diarization
-curl -fsS http://localhost:8085/health   # vllm-qwen3-asr
+curl -fsS http://localhost:8088/ready    # gpu-worker
+curl -fsS http://localhost:8088/metrics  # gpu-worker metrics
 curl -fsS http://localhost:8086/health   # vllm-qwen3-tts
 curl -fsS http://localhost:8087/health   # torch-chatterbox
 ```
 
-`vllm-qwen3-asr` loads its model during startup; TTS models load lazily on the first
-request. If VRAM is tight, start only the profiles you need; for transcription without
-TTS (including diarization and speaker matching):
+The GPU worker loads all configured GGUF models during startup and fails fast if they do
+not fit detected GPU memory; TTS models load lazily on the first request. If VRAM is
+tight, start only the profiles you need; for CPU transcription without TTS (including
+diarization and speaker matching):
 
 ```bash
 docker compose -f docker/platform-compose.yml \
@@ -201,8 +219,8 @@ docker compose -f docker/platform-compose.yml \
 
 Use `docker compose -f docker/platform-compose.yml logs -f sap-server` to inspect server
 logs. The `docker/env/*.env` files point at the in-network service names
-(`onnx-whisper:8080`, `onnx-parakeet:8080`, `vllm-qwen3-asr:8000`,
-`onnx-diarization:8080`, `vllm-qwen3-tts:8000`, `torch-chatterbox:8000`), while the
+(`onnx-whisper:8080`, `onnx-parakeet:8080`, `onnx-diarization:8080`,
+`vllm-qwen3-tts:8000`, `torch-chatterbox:8000`), while the
 host-side test and eval tools use the published `127.0.0.1` ports above.
 
 ## First-time credential setup

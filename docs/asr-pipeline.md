@@ -7,7 +7,7 @@ with weighted ROVER voting.
 
 | Model | Service | Default weight | Languages | Role |
 |---|---|---:|---|---|
-| Qwen3-ASR | `services/vllm-qwen3-asr` | `1.0` | 30 languages, including `en`, `zh`, `hi`, `ko` | Multilingual primary |
+| Qwen3-ASR | shared Rust GPU worker (`transcribe_cpp`) | `1.0` | 30 languages, including `en`, `zh`, `hi`, `ko` | Multilingual primary |
 | Parakeet-TDT | `services/onnx-parakeet` | `1.0` | 25 European languages; no `zh`, `hi`, or `ko` | Fast European tertiary |
 | Whisper large-v3 | `services/onnx-whisper` | `0.8` | 99 languages | Lowest-weight secondary |
 
@@ -17,11 +17,17 @@ Each HTTP transcriber declares its model's supported language codes through
 `WHISPER_LANGUAGES`). When the request names a language the model does not support, the
 multi-model transcriber skips that call instead of sending audio it cannot transcribe.
 
-Configure URLs with `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, and `SAP_ASR_URL`
-(secondary). Weights use `SAP_ASR_PRIMARY_WEIGHT`, `SAP_ASR_TERTIARY_WEIGHT`, and
-`SAP_ASR_SECONDARY_WEIGHT`. If only one model is configured it is used directly.
+Legacy HTTP sidecar slots configure URLs with `SAP_ASR_PRIMARY_URL`,
+`SAP_ASR_TERTIARY_URL`, and `SAP_ASR_URL` (secondary), with weights
+`SAP_ASR_PRIMARY_WEIGHT`, `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT`.
+Model manifests and `[pipeline]` replace this fixed wiring; GPU speech models use
+`backend = "transcribe_cpp"` in the shared Rust GPU worker (see
+[model-registry.md](model-registry.md)). If only one model is configured it is used
+directly.
 
-Qwen3-ASR and Parakeet-TDT have comparable public benchmark results: Qwen3-1.7B reports
+The older `vllm-qwen3-asr` Python service is removed; Qwen3-ASR GGUF files are hosted
+through the model registry with checksum verification. Qwen3-ASR and Parakeet-TDT have
+comparable public benchmark results: Qwen3-1.7B reports
 4.90 FLEURS and 8.55 MLS (Qwen model card), while Parakeet v3 reports 4.48 average FLEURS
 across English/Spanish/French and 1.93 LibriSpeech-clean (NVIDIA model card). Whisper
 large-v3 reports 5.27 FLEURS, 8.62 MLS, and 10.77 CommonVoice in the Qwen comparison table,
@@ -53,8 +59,9 @@ A processing policy (on jobs, sessions, recordings, and retry requests) may incl
 `prompt` is a short scene-setting description (at most 512 characters). `keyterms`
 are correct spellings, optionally grouped as alternate spellings of one term: at most
 128 entries, 128 characters per spelling, and 2048 characters total. Qwen3-ASR
-receives the prompt and expanded keyterm guidance as chat context; it is the only
-configured model with contextual biasing. Whisper and Parakeet ignore both fields and
+(via the GPU worker or a sidecar manifest) receives the prompt and expanded keyterm
+guidance as context; it is the only configured model with contextual biasing. Whisper
+and Parakeet ignore both fields and
 report that in the transcript's `warnings` array (for example `secondary ASR does not
 support prompts; prompt ignored`). Every detected keyterm spelling is returned per
 utterance in `keyterms[]` with canonical `key`, `value`, character `start_index` /

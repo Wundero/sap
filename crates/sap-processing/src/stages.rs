@@ -144,10 +144,8 @@ impl Transcriber for BoundAsr {
         policy: &TranscribePolicy,
     ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
         let mut results = self.inner.transcribe_batch(clips, policy).await;
-        for result in &mut results {
-            if let Ok(transcript) = result {
-                self.stamp_provenance(transcript);
-            }
+        for transcript in results.iter_mut().flatten() {
+            self.stamp_provenance(transcript);
         }
         results
     }

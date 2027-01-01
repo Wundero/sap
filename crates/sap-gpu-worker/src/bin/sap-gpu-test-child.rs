@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use sap_domain::{Transcript, TranscriptStatus, Utterance};
+use sap_domain::{InventedTextRemovals, Transcript, TranscriptStatus, Utterance};
 use sap_gpu_worker::child::{CancelHandle, Engine, run_child_loop};
 use sap_gpu_worker::protocol::{Clip, LoadedModel, ModelSpec};
 
@@ -232,7 +232,7 @@ fn transcript(text: &str, clip: &Clip) -> Transcript {
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
-        invented_text_removed: Default::default(),
+        invented_text_removed: InventedTextRemovals::default(),
     }
 }
 

@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(test, feature = "engine"))]
 use crate::protocol::ClipPolicy;
 #[cfg(any(test, feature = "engine"))]
-use sap_domain::{LanguageEvidence, Speaker, Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{
+    InventedTextRemovals, LanguageEvidence, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+};
 #[cfg(any(test, feature = "engine"))]
 use sap_processing::ExpectedLanguagesMode;
 #[cfg(any(test, feature = "engine"))]
@@ -595,7 +597,7 @@ pub(crate) fn build_transcript(
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
-        invented_text_removed: Default::default(),
+        invented_text_removed: InventedTextRemovals::default(),
     }
 }
 
@@ -1976,7 +1978,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(too_short.language_evidence, None);
-        assert!(too_short.utterances.is_empty());
+        assert_eq!(too_short.utterances.len(), 0);
 
         let fallback_data = EngineTranscript {
             text: "hello".into(),

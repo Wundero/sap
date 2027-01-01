@@ -655,6 +655,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getBudgetAlerts: {
+    operationId: "getBudgetAlerts",
+    method: "GET",
+    path: "/v1/budget-alerts",
+    summary: "Get tenant budget alert settings, active state, and current spend",
+    tag: "billing",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getContactPreferences: {
     operationId: "getContactPreferences",
     method: "GET",
@@ -1008,6 +1023,21 @@ export const operations = {
     tag: "audit",
     pathParams: [],
     queryParams: ["session_id", "model", "checksum", "override", "override_reason", "purpose", "limit"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listBudgetAlertHistory: {
+    operationId: "listBudgetAlertHistory",
+    method: "GET",
+    path: "/v1/budget-alerts/history",
+    summary: "List tenant budget alert history",
+    tag: "billing",
+    pathParams: [],
+    queryParams: [],
     headerParams: ["Sap-User-Reference"],
     hasRequestBody: false,
     requestContentType: null,
@@ -1420,6 +1450,21 @@ export const operations = {
     successStatus: 202,
     websocket: false,
   },
+  setBudgetAlerts: {
+    operationId: "setBudgetAlerts",
+    method: "PUT",
+    path: "/v1/budget-alerts",
+    summary: "Set tenant budget alert amounts",
+    tag: "billing",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   setSpendLimit: {
     operationId: "setSpendLimit",
     method: "PUT",
@@ -1695,6 +1740,7 @@ export interface GeneratedClient {
   getAppDeletionImpact(...args: OperationArgs<"getAppDeletionImpact">): Promise<OperationResponse<"getAppDeletionImpact">>;
   getAppKey(...args: OperationArgs<"getAppKey">): Promise<OperationResponse<"getAppKey">>;
   getAppOAuthClient(...args: OperationArgs<"getAppOAuthClient">): Promise<OperationResponse<"getAppOAuthClient">>;
+  getBudgetAlerts(...args: OperationArgs<"getBudgetAlerts">): Promise<OperationResponse<"getBudgetAlerts">>;
   getContactPreferences(...args: OperationArgs<"getContactPreferences">): Promise<OperationResponse<"getContactPreferences">>;
   getConversation(...args: OperationArgs<"getConversation">): Promise<OperationResponse<"getConversation">>;
   getCosts(...args: OperationArgs<"getCosts">): Promise<OperationResponse<"getCosts">>;
@@ -1719,6 +1765,7 @@ export interface GeneratedClient {
   listApps(...args: OperationArgs<"listApps">): Promise<OperationResponse<"listApps">>;
   listAppSpeakerSources(...args: OperationArgs<"listAppSpeakerSources">): Promise<OperationResponse<"listAppSpeakerSources">>;
   listAuditRecords(...args: OperationArgs<"listAuditRecords">): Promise<OperationResponse<"listAuditRecords">>;
+  listBudgetAlertHistory(...args: OperationArgs<"listBudgetAlertHistory">): Promise<OperationResponse<"listBudgetAlertHistory">>;
   listEmailContacts(...args: OperationArgs<"listEmailContacts">): Promise<OperationResponse<"listEmailContacts">>;
   listManagementHistory(...args: OperationArgs<"listManagementHistory">): Promise<OperationResponse<"listManagementHistory">>;
   listModels(...args: OperationArgs<"listModels">): Promise<OperationResponse<"listModels">>;
@@ -1746,6 +1793,7 @@ export interface GeneratedClient {
   rotateAppOAuthClient(...args: OperationArgs<"rotateAppOAuthClient">): Promise<OperationResponse<"rotateAppOAuthClient">>;
   rotateWebhookSecret(...args: OperationArgs<"rotateWebhookSecret">): Promise<OperationResponse<"rotateWebhookSecret">>;
   sendPanelEmailMessage(...args: OperationArgs<"sendPanelEmailMessage">): Promise<OperationResponse<"sendPanelEmailMessage">>;
+  setBudgetAlerts(...args: OperationArgs<"setBudgetAlerts">): Promise<OperationResponse<"setBudgetAlerts">>;
   setSpendLimit(...args: OperationArgs<"setSpendLimit">): Promise<OperationResponse<"setSpendLimit">>;
   stopConversation(...args: OperationArgs<"stopConversation">): Promise<OperationResponse<"stopConversation">>;
   streamExistingTts(...args: OperationArgs<"streamExistingTts">): Promise<OperationResponse<"streamExistingTts">>;
@@ -1882,6 +1930,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getAppDeletionImpact: (...args) => executeOperation(options, "getAppDeletionImpact", ...args),
     getAppKey: (...args) => executeOperation(options, "getAppKey", ...args),
     getAppOAuthClient: (...args) => executeOperation(options, "getAppOAuthClient", ...args),
+    getBudgetAlerts: (...args) => executeOperation(options, "getBudgetAlerts", ...args),
     getContactPreferences: (...args) => executeOperation(options, "getContactPreferences", ...args),
     getConversation: (...args) => executeOperation(options, "getConversation", ...args),
     getCosts: (...args) => executeOperation(options, "getCosts", ...args),
@@ -1906,6 +1955,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listApps: (...args) => executeOperation(options, "listApps", ...args),
     listAppSpeakerSources: (...args) => executeOperation(options, "listAppSpeakerSources", ...args),
     listAuditRecords: (...args) => executeOperation(options, "listAuditRecords", ...args),
+    listBudgetAlertHistory: (...args) => executeOperation(options, "listBudgetAlertHistory", ...args),
     listEmailContacts: (...args) => executeOperation(options, "listEmailContacts", ...args),
     listManagementHistory: (...args) => executeOperation(options, "listManagementHistory", ...args),
     listModels: (...args) => executeOperation(options, "listModels", ...args),
@@ -1933,6 +1983,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     rotateAppOAuthClient: (...args) => executeOperation(options, "rotateAppOAuthClient", ...args),
     rotateWebhookSecret: (...args) => executeOperation(options, "rotateWebhookSecret", ...args),
     sendPanelEmailMessage: (...args) => executeOperation(options, "sendPanelEmailMessage", ...args),
+    setBudgetAlerts: (...args) => executeOperation(options, "setBudgetAlerts", ...args),
     setSpendLimit: (...args) => executeOperation(options, "setSpendLimit", ...args),
     stopConversation: (...args) => executeOperation(options, "stopConversation", ...args),
     streamExistingTts: (...args) => executeOperation(options, "streamExistingTts", ...args),

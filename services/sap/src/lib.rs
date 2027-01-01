@@ -12,6 +12,7 @@ pub mod api;
 pub mod audit;
 pub mod auth;
 pub mod backends;
+pub mod budget_alerts;
 pub mod cluster;
 pub mod compliance;
 pub mod config;

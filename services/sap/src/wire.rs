@@ -494,6 +494,10 @@ pub(crate) enum WebhookEventType {
     SpendLimitUpdated,
     #[serde(rename = "spend.period.updated")]
     SpendPeriodUpdated,
+    #[serde(rename = "spend.alerts.updated")]
+    SpendAlertsUpdated,
+    #[serde(rename = "spend.alert.triggered")]
+    SpendAlertTriggered,
 }
 
 impl WebhookEventType {
@@ -508,6 +512,8 @@ impl WebhookEventType {
             Self::TranscriptReady => "transcript.ready",
             Self::SpendLimitUpdated => "spend.limit.updated",
             Self::SpendPeriodUpdated => "spend.period.updated",
+            Self::SpendAlertsUpdated => "spend.alerts.updated",
+            Self::SpendAlertTriggered => "spend.alert.triggered",
         }
     }
 }
@@ -619,6 +625,47 @@ pub(crate) struct SpendPeriodUpdatedEventData {
     #[schema(min_length = 1)]
     pub next_reset_at: String,
     pub start_new_period_now: bool,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BudgetAlertAmountEventData {
+    #[schema(min_length = 1)]
+    pub amount_usd: String,
+    pub active: bool,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpendAlertsUpdatedEventData {
+    #[schema(min_length = 1)]
+    pub tenant_id: String,
+    #[schema(required = true)]
+    pub effective_limit_usd: Option<String>,
+    #[schema(min_length = 1)]
+    pub current_spend_usd: String,
+    #[schema(min_length = 1)]
+    pub next_reset_at: String,
+    pub alerts: Vec<BudgetAlertAmountEventData>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpendAlertTriggeredEventData {
+    #[schema(min_length = 1)]
+    pub tenant_id: String,
+    #[schema(min_length = 1)]
+    pub batch_id: String,
+    #[schema(min_length = 1)]
+    pub period_start: String,
+    #[schema(min_length = 1)]
+    pub next_reset_at: String,
+    #[schema(min_length = 1)]
+    pub current_spend_usd: String,
+    #[schema(required = true)]
+    pub effective_limit_usd: Option<String>,
+    pub thresholds_usd: Vec<String>,
+    pub limit_reached: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1797,6 +1844,7 @@ pub(crate) struct SpendDefaultsInfo {
     pub period_unit: sap_domain::ResetUnit,
     pub period_length: u32,
     pub period_start_date: String,
+    pub alert_amounts_usd: Vec<String>,
     pub updated_at: String,
 }
 
@@ -1817,10 +1865,63 @@ pub(crate) struct UpdateSpendDefaultsRequest {
     #[schema(nullable = false)]
     pub period_start_date: Option<String>,
     #[serde(default)]
+    pub alert_amounts_usd: Option<Vec<String>>,
+    #[serde(default)]
     pub apply_to_existing: bool,
     #[serde(default)]
     #[schema(nullable = false)]
     pub reason: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct BudgetAlertAmountInfo {
+    pub amount_usd: String,
+    pub active: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct BudgetAlertsInfo {
+    pub tenant_id: Uuid,
+    #[schema(required = true)]
+    pub admin_limit_usd: Option<String>,
+    #[schema(required = true)]
+    pub tenant_limit_usd: Option<String>,
+    #[schema(required = true)]
+    pub effective_limit_usd: Option<String>,
+    pub current_spend_usd: String,
+    pub reserved_spend_usd: String,
+    pub period: SpendPeriodInfo,
+    pub alerts: Vec<BudgetAlertAmountInfo>,
+    pub updated_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetBudgetAlertsRequest {
+    pub alert_amounts_usd: Vec<String>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct BudgetAlertHistoryItem {
+    pub id: Uuid,
+    pub batch_id: Uuid,
+    pub tenant_id: Uuid,
+    pub kind: String,
+    #[schema(required = true)]
+    pub threshold_usd: Option<String>,
+    pub current_spend_usd: String,
+    #[schema(required = true)]
+    pub limit_usd: Option<String>,
+    pub period_start: String,
+    pub triggered_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct BudgetAlertHistory {
+    pub items: Vec<BudgetAlertHistoryItem>,
 }
 
 pub(crate) struct BinaryBody;

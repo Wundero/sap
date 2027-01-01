@@ -204,6 +204,160 @@
         ],
         "type": "object"
       },
+      "BudgetAlertAmountEventData": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "amount_usd": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount_usd",
+          "active"
+        ],
+        "type": "object"
+      },
+      "BudgetAlertAmountInfo": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "amount_usd": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount_usd",
+          "active"
+        ],
+        "type": "object"
+      },
+      "BudgetAlertHistory": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAlertHistoryItem"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "BudgetAlertHistoryItem": {
+        "properties": {
+          "batch_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "current_spend_usd": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period_start": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "threshold_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "triggered_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "batch_id",
+          "tenant_id",
+          "kind",
+          "threshold_usd",
+          "current_spend_usd",
+          "limit_usd",
+          "period_start",
+          "triggered_at"
+        ],
+        "type": "object"
+      },
+      "BudgetAlertsInfo": {
+        "properties": {
+          "admin_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAlertAmountInfo"
+            },
+            "type": "array"
+          },
+          "current_spend_usd": {
+            "type": "string"
+          },
+          "effective_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period": {
+            "$ref": "#/components/schemas/SpendPeriodInfo"
+          },
+          "reserved_spend_usd": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "admin_limit_usd",
+          "tenant_limit_usd",
+          "effective_limit_usd",
+          "current_spend_usd",
+          "reserved_spend_usd",
+          "period",
+          "alerts",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "CandidateNames": {
         "items": {
           "maxLength": 128,
@@ -5039,6 +5193,24 @@
         ],
         "type": "object"
       },
+      "SetBudgetAlertsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "alert_amounts_usd": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alert_amounts_usd"
+        ],
+        "type": "object"
+      },
       "SetSpendLimitRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5128,6 +5300,94 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "SpendAlertTriggeredEventData": {
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "current_spend_usd": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "effective_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit_reached": {
+            "type": "boolean"
+          },
+          "next_reset_at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "period_start": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "tenant_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "thresholds_usd": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "batch_id",
+          "period_start",
+          "next_reset_at",
+          "current_spend_usd",
+          "effective_limit_usd",
+          "thresholds_usd",
+          "limit_reached"
+        ],
+        "type": "object"
+      },
+      "SpendAlertsUpdatedEventData": {
+        "additionalProperties": false,
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAlertAmountEventData"
+            },
+            "type": "array"
+          },
+          "current_spend_usd": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "effective_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_reset_at": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "tenant_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "effective_limit_usd",
+          "current_spend_usd",
+          "next_reset_at",
+          "alerts"
         ],
         "type": "object"
       },
@@ -6408,7 +6668,9 @@
           "session.closed",
           "transcript.ready",
           "spend.limit.updated",
-          "spend.period.updated"
+          "spend.period.updated",
+          "spend.alerts.updated",
+          "spend.alert.triggered"
         ],
         "type": "string"
       }
@@ -8641,6 +8903,143 @@
         "summary": "List model audit records",
         "tags": [
           "audit"
+        ]
+      }
+    },
+    "/v1/budget-alerts": {
+      "get": {
+        "operationId": "getBudgetAlerts",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAlertsInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Get tenant budget alert settings, active state, and current spend",
+        "tags": [
+          "billing"
+        ]
+      },
+      "put": {
+        "operationId": "setBudgetAlerts",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetBudgetAlertsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAlertsInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Set tenant budget alert amounts",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/v1/budget-alerts/history": {
+      "get": {
+        "operationId": "listBudgetAlertHistory",
+        "parameters": [
+          {
+            "description": "Optional app-local end user reference for app credentials; ignored for delegated grants and never logged.",
+            "in": "header",
+            "name": "Sap-User-Reference",
+            "required": false,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAlertHistory"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List tenant budget alert history",
+        "tags": [
+          "billing"
         ]
       }
     },

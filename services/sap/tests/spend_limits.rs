@@ -174,6 +174,7 @@ async fn reset_spend_defaults(store: &Store) {
                 period_unit: sap_domain::ResetUnit::Month,
                 period_length: 1,
                 period_start_date: chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
+                alert_amounts_usd: None,
                 apply_to_existing: false,
             },
             chrono::Utc::now(),

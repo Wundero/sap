@@ -3,6 +3,7 @@
 mod admin;
 mod audit;
 mod auth;
+mod budget_alerts;
 mod corrections;
 mod costs;
 mod email;
@@ -37,6 +38,10 @@ pub use audit::{
     NewModelAuditRecord, append_model_audit_tx,
 };
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
+pub use budget_alerts::{
+    BudgetAlertEventRecord, BudgetAlertTransition, TenantBudgetAlertAmount,
+    TenantBudgetAlertsStatus,
+};
 pub use corrections::CorrectionWindowRecord;
 pub use costs::{
     CostGeneration, CostMarkupRecord, CostRecalculation, MachineCostReconciliationResult,

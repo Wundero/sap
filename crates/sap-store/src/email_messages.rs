@@ -465,6 +465,71 @@ impl Store {
         rows.iter().map(|row| self.contact_from_row(row)).collect()
     }
 
+    /// Returns verified contacts for a purpose within an existing transaction.
+    pub async fn list_verified_email_contacts_for_purpose_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        tenant_id: TenantId,
+        purpose: EmailContactPurpose,
+    ) -> Result<Vec<EmailContactRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, tenant_id, purpose, address_ciphertext, address_hash, \
+               to_char(verified_at AT TIME ZONE 'UTC', \
+                 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS verified_at, \
+               to_char(created_at AT TIME ZONE 'UTC', \
+                 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at, \
+               to_char(updated_at AT TIME ZONE 'UTC', \
+                 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS updated_at \
+             FROM email_contacts WHERE tenant_id = $1 AND purpose = $2 \
+               AND verified_at IS NOT NULL \
+             ORDER BY created_at, id",
+        )
+        .bind(tenant_id.0)
+        .bind(purpose.as_str())
+        .fetch_all(&mut **tx)
+        .await?;
+        rows.iter().map(|row| self.contact_from_row(row)).collect()
+    }
+
+    /// Returns whether an optional message is enabled within an existing transaction.
+    pub async fn email_preference_enabled_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        tenant_id: Option<TenantId>,
+        address_hash: &str,
+        kind: EmailMessageKind,
+    ) -> Result<bool, StoreError> {
+        if !kind.optional() {
+            return Ok(true);
+        }
+        let enabled: Option<bool> = sqlx::query_scalar(
+            "SELECT enabled FROM email_message_preferences \
+             WHERE scope_key = $1 AND address_hash = $2 AND message_type = $3",
+        )
+        .bind(scope_key(tenant_id))
+        .bind(address_hash)
+        .bind(kind.as_str())
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok(enabled.unwrap_or(true))
+    }
+
+    /// Returns whether an address hash is actively suppressed within a transaction.
+    pub async fn email_hash_is_suppressed_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        address_hash: &str,
+    ) -> Result<bool, StoreError> {
+        let suppressed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM email_suppressions \
+             WHERE address_hash = $1 AND cleared_at IS NULL)",
+        )
+        .bind(address_hash)
+        .fetch_one(&mut **tx)
+        .await?;
+        Ok(suppressed)
+    }
+
     /// Returns whether an address exists as an unverified tenant contact and has
     /// no verified contact for the same tenant.
     pub async fn email_address_is_unverified_contact(

@@ -46,6 +46,52 @@ export const ApproveMetadataDocumentSchema = z.object({
   url: z.string()
 }).strict();
 
+export const BudgetAlertAmountEventDataSchema = z.object({
+  active: z.boolean(),
+  amount_usd: z.string().min(1)
+}).strict();
+
+export const BudgetAlertAmountInfoSchema = z.object({
+  active: z.boolean(),
+  amount_usd: z.string()
+}).loose();
+
+export const BudgetAlertHistoryItemSchema = z.object({
+  batch_id: z.uuid(),
+  current_spend_usd: z.string(),
+  id: z.uuid(),
+  kind: z.string(),
+  limit_usd: z.string().nullable(),
+  period_start: z.string(),
+  tenant_id: z.uuid(),
+  threshold_usd: z.string().nullable(),
+  triggered_at: z.string()
+}).loose();
+
+export const BudgetAlertHistorySchema = z.object({
+  items: z.array(BudgetAlertHistoryItemSchema)
+}).loose();
+
+export const SpendPeriodInfoSchema = z.object({
+  length: z.number().int().min(0),
+  next_reset_at: z.string(),
+  period_start: z.string(),
+  start_date: z.string(),
+  unit: z.enum(["day","week","month"])
+}).loose();
+
+export const BudgetAlertsInfoSchema = z.object({
+  admin_limit_usd: z.string().nullable(),
+  alerts: z.array(BudgetAlertAmountInfoSchema),
+  current_spend_usd: z.string(),
+  effective_limit_usd: z.string().nullable(),
+  period: SpendPeriodInfoSchema,
+  reserved_spend_usd: z.string(),
+  tenant_id: z.uuid(),
+  tenant_limit_usd: z.string().nullable(),
+  updated_at: z.string()
+}).loose();
+
 export const CandidateNamesSchema = z.array(z.string().max(128)).max(128);
 
 export const ChannelSpeakersSchema = z.object({
@@ -324,7 +370,7 @@ export const CreateTurnSchema = z.object({
   text: z.string().min(1).regex(new RegExp("\\S"))
 }).strict();
 
-export const WebhookEventTypeSchema = z.enum(["job.created","job.started","job.succeeded","job.failed","session.closed","transcript.ready","spend.limit.updated","spend.period.updated"]);
+export const WebhookEventTypeSchema = z.enum(["job.created","job.started","job.succeeded","job.failed","session.closed","transcript.ready","spend.limit.updated","spend.period.updated","spend.alerts.updated","spend.alert.triggered"]);
 
 export const CreateWebhookEndpointSchema = z.object({
   event_types: z.array(WebhookEventTypeSchema).min(1),
@@ -1131,6 +1177,11 @@ export const SessionTranscriptSchema = z.object({
   transcripts: z.array(SessionTranscriptEntrySchema)
 }).loose();
 
+export const SetBudgetAlertsRequestSchema = z.object({
+  alert_amounts_usd: z.array(z.string()),
+  reason: z.string().optional()
+}).strict();
+
 export const SetSpendLimitRequestSchema = z.object({
   limit_usd: z.string().nullable(),
   reason: z.string().optional()
@@ -1149,13 +1200,24 @@ export const SpeakerSchema = z.object({
   }).loose())
 }).loose();
 
-export const SpendPeriodInfoSchema = z.object({
-  length: z.number().int().min(0),
-  next_reset_at: z.string(),
-  period_start: z.string(),
-  start_date: z.string(),
-  unit: z.enum(["day","week","month"])
-}).loose();
+export const SpendAlertTriggeredEventDataSchema = z.object({
+  batch_id: z.string().min(1),
+  current_spend_usd: z.string().min(1),
+  effective_limit_usd: z.string().nullable(),
+  limit_reached: z.boolean(),
+  next_reset_at: z.string().min(1),
+  period_start: z.string().min(1),
+  tenant_id: z.string().min(1),
+  thresholds_usd: z.array(z.string())
+}).strict();
+
+export const SpendAlertsUpdatedEventDataSchema = z.object({
+  alerts: z.array(BudgetAlertAmountEventDataSchema),
+  current_spend_usd: z.string().min(1),
+  effective_limit_usd: z.string().nullable(),
+  next_reset_at: z.string().min(1),
+  tenant_id: z.string().min(1)
+}).strict();
 
 export const SpendLimitInfoSchema = z.object({
   admin_limit_usd: z.string().nullable(),

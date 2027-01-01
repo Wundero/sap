@@ -306,6 +306,13 @@ fn register_non_admin_protected_routes(
             put: crate::spend::set_spend_limit,
             delete: crate::spend::delete_spend_limit
         ],
+        "/v1/budget-alerts" => [
+            get: crate::budget_alerts::get_budget_alerts,
+            put: crate::budget_alerts::set_budget_alerts
+        ],
+        "/v1/budget-alerts/history" => [
+            get: crate::budget_alerts::list_budget_alert_history
+        ],
     )
 }
 
@@ -456,6 +463,13 @@ fn register_admin_protected_routes(
         "/v1/admin/spend-defaults" => [
             get: crate::spend::get_admin_spend_defaults,
             put: crate::spend::update_admin_spend_defaults
+        ],
+        "/v1/admin/tenants/{tenant_id}/budget-alerts" => [
+            get: crate::budget_alerts::get_admin_budget_alerts,
+            put: crate::budget_alerts::set_admin_budget_alerts
+        ],
+        "/v1/admin/tenants/{tenant_id}/budget-alerts/history" => [
+            get: crate::budget_alerts::list_admin_budget_alert_history
         ],
         "/v1/admin/settings" => [
             get: crate::admin_settings::get_settings,

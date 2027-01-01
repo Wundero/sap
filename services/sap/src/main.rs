@@ -376,9 +376,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "gpu-transcribe")]
         {
             let engine = sap_gpu_worker::TranscribeCppEngine::new();
-            let stdin = std::io::stdin();
+            // `run_child_loop` reads on its own thread to accept cancellations, and a
+            // `StdinLock` can't move between threads.
+            let mut reader = std::io::BufReader::new(std::io::stdin());
             let stdout = std::io::stdout();
-            let mut reader = stdin.lock();
             let mut writer = stdout.lock();
             sap_gpu_worker::run_child_loop(&engine, &mut reader, &mut writer)?;
             return Ok(());

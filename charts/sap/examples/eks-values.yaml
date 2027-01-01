@@ -83,15 +83,44 @@ modelServiceDefaults:
       persistentVolumeClaim:
         claimName: sap-models
 
-# CPU workloads inherit the chart's arm64 nodeSelector; GPU model services inherit
-# amd64. Karpenter GPU nodes are tainted nvidia.com/gpu:NoSchedule and the GPU model
+# CPU workloads inherit the chart's arm64 nodeSelector; GPU workloads inherit
+# amd64. Karpenter GPU nodes are tainted nvidia.com/gpu:NoSchedule and the GPU
 # values already tolerate that taint. The amd64 selector matches the GPU NodePool.
+gpuWorker:
+  enabled: true
+  image:
+    repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/sap-server-gpu
+    tag: "0.1.0"
+  replicaCount: 1
+  config:
+    create: true
+    toml: |
+      [gpu_worker]
+      backend = "cuda"
+      isolation = "shared"
+      gpu_memory_mb = 24576
+
+      [models]
+      manifest_dir = "/models/manifests"
+      cache_dir = "/var/lib/sap/models"
+
+      [models.s3]
+      endpoint = "https://s3.us-east-1.amazonaws.com"
+      bucket = "sap-models-123456789012-us-east-1"
+      region = "us-east-1"
+
+      [pipeline]
+      asr = [{ model = "qwen3-asr", weight = 1.0 }]
+  volumeMounts:
+    - name: models
+      mountPath: /models
+      readOnly: true
+  volumes:
+    - name: models
+      persistentVolumeClaim:
+        claimName: sap-models
+
 modelServices:
-  vllm-qwen3-asr:
-    image:
-      repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/vllm-qwen3-asr
-      tag: "0.1.0"
-    replicaCount: 1
   vllm-qwen3-tts:
     image:
       repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/vllm-qwen3-tts

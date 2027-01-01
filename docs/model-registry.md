@@ -14,7 +14,8 @@ id = "qwen3-asr"
 version = "1.0.0"
 name = "Qwen3-ASR 1.7B"
 architecture = "qwen3_asr"
-backend = "sidecar" # native | onnx | sidecar | vendor
+precision = "q4_k_m" # quantization/precision label recorded in audit entries
+backend = "sidecar" # native | onnx | sidecar | transcribe_cpp | vendor
 protocol = "qwen_chat" # sidecar only: qwen_chat | onnx_asr | onnx_diarization
 # memory_mb = 4096 # optional cluster placement runtime RAM requirement
 # gpu_memory_mb = 8192 # optional accelerator requirement; absent/0 means CPU-capable
@@ -50,6 +51,24 @@ size_bytes = 123456789
   memory requirements for cluster placement. Without `memory_mb`, placement estimates
   runtime host memory from the weight artifact size with runtime overhead; without
   `gpu_memory_mb`, a model is CPU-capable unless the node explicitly targets a GPU device.
+- `precision` records the quantization/precision actually deployed (for example
+  `bf16`, `f16`, `q8_0`, `q4_k_m`). It is included in model audit parameters; manifests
+  without it remain valid for existing backends.
+- `backend = "transcribe_cpp"` selects the crash-isolated shared GPU worker. These
+  manifests must declare `precision`, `gpu_memory_mb > 0`, and a `.gguf` weight filename;
+  weights are still pinned by the manifest SHA-256 and cached by the existing verifier.
+  `config/models/` has a ready-made Qwen3-ASR manifest.
+  The loaded model architecture (`Model::arch()` from the GGUF, not the manifest label)
+  selects how clips are batched: `qwen3_asr`, `parakeet`, `granite_speech`, `voxtral`,
+  `canary` and `moonshine` use the full batched path; `cohere_asr`/`cohere_v2` and
+  `whisper` batch the decoder while running the encoder per utterance/clip; unknown
+  architectures run clips serially in the child. Truncated/repetition-stopped decodes keep
+  their partial transcript plus warning in both single and batch paths instead of failing
+  the job. Configure all
+  models hosted on one machine in that machine's pipeline. At worker
+  startup SAP checks the summed `gpu_memory_mb` against detected GPU memory (or
+  `[gpu_worker] gpu_memory_mb` / `SAP_GPU_MEMORY_MB`) and refuses to start with the model
+  list and required/available MiB when they do not fit.
 - Checksums are 64 hexadecimal SHA-256 characters. A manifest missing a checksum,
   capability stage, licence, or safe weight path fails validation. `capabilities.source_url`
   is descriptive metadata for discovery/audit; the server's pipeline stages currently
@@ -108,9 +127,19 @@ Add a `[pipeline]` table to `SAP_CONFIG`:
 ```toml
 [pipeline]
 asr = [
-  { model = "qwen3-asr", weight = 1.0, url = "http://vllm-qwen3-asr:8000" },
+  { model = "qwen3-asr", weight = 1.0 }, # backend = "transcribe_cpp"
   { model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084" },
 ]
+
+[gpu_worker]
+backend = "cuda"
+device = "cuda:0" # optional exact device selector
+isolation = "shared" # shared (one child for all models) or per_model
+transcribe_timeout_seconds = 120
+max_consecutive_crashes = 3
+max_clip_crashes = 2
+restart_backoff_ms = 100
+# gpu_memory_mb = 24576 # optional override for startup fit validation
 
 # Either one combined diarization model:
 [pipeline.diarization]
@@ -164,13 +193,14 @@ fields remain supported when `[pipeline]` is omitted.
   are not included on this branch.
 - `DiarizationStage` sits on `Diarizer`; a diarization pipeline may also be composed from
   `SegmentationStage`, `SpeakerEmbeddingStage`, and `ClusteringStage`.
-- `native`, `onnx`, `sidecar`, and `vendor` are `BackendKind` values created through the
-  common `BackendFactory` trait. The built-in server supplies the `sidecar` adapter and
-  the in-process Candle `native` adapter (`architecture = "whisper"`, `stages = ["asr"]`
-  with a tarred weight artifact or unpacked directory; see
-  [candle-inference.md](candle-inference.md)) and the in-process tinyasr `native` adapter
+- `native`, `onnx`, `sidecar`, `transcribe_cpp`, and `vendor` are `BackendKind` values
+  created through the common `BackendFactory` trait. The built-in server supplies the
+  `sidecar` adapter, the in-process Candle `native` adapter (`architecture = "whisper"`,
+  `stages = ["asr"]` with a tarred weight artifact or unpacked directory; see
+  [candle-inference.md](candle-inference.md)), the in-process tinyasr `native` adapter
   (`architecture = "tinyasr"`, `stages = ["asr"]`; see
-  [tinyasr-backend.md](tinyasr-backend.md)). Native stages run inference off the async
+  [tinyasr-backend.md](tinyasr-backend.md)), and `transcribe_cpp` hosted by the shared
+  GPU child supervisor (`sap gpu-child`). Native stages run inference off the async
   reactor under bounded concurrency (`SAP_CANDLE_CONCURRENCY`,
   `SAP_CANDLE_QUEUE_TIMEOUT_MS`, `SAP_TINYASR_CONCURRENCY`,
   `SAP_TINYASR_QUEUE_TIMEOUT_MS`) and map model/panic failures to transcription errors;

@@ -48,6 +48,7 @@ impl Transcriber for FakeLive {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: sap_domain::TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![sap_domain::Utterance {
@@ -150,6 +151,7 @@ fn state_with(
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

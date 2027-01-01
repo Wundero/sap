@@ -508,7 +508,7 @@ impl Store {
                AND ($3::text IS NULL OR created_at >= $3::text::timestamptz) \
                AND ($4::text IS NULL OR created_at <= $4::text::timestamptz) \
                AND ($5::uuid IS NULL OR id < $5) \
-             ORDER BY created_at DESC, id DESC LIMIT $6",
+             ORDER BY id DESC LIMIT $6",
         )
         .bind(filter.model_id.as_deref())
         .bind(filter.model_version.as_deref())
@@ -592,7 +592,7 @@ impl Store {
                AND ($6::text IS NULL OR created_at >= $6::text::timestamptz) \
                AND ($7::text IS NULL OR created_at <= $7::text::timestamptz) \
                AND ($8::uuid IS NULL OR id < $8) \
-             ORDER BY created_at DESC, id DESC LIMIT $9",
+             ORDER BY id DESC LIMIT $9",
         )
         .bind(filter.model_id.as_deref())
         .bind(filter.model_version.as_deref())

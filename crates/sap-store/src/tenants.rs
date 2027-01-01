@@ -684,6 +684,7 @@ impl Store {
             "DELETE FROM webhook_events WHERE tenant_id = $1",
             "DELETE FROM webhook_endpoints WHERE tenant_id = $1",
             "DELETE FROM idempotency_records WHERE tenant_id = $1",
+            "DELETE FROM tenant_idempotency_records WHERE tenant_id = $1",
             "DELETE FROM processing_stage_results WHERE tenant_id = $1",
             "DELETE FROM transcripts WHERE tenant_id = $1",
             "DELETE FROM session_jobs WHERE tenant_id = $1",

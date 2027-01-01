@@ -7,7 +7,7 @@ use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::TryStreamExt;
 use sap_audio_store::AudioStoreRegistry;
@@ -209,6 +209,53 @@ fn register_non_admin_protected_routes(
             post: crate::webhooks::redeliver
         ],
         "/v1/cluster/metrics" => [get: cluster_metrics],
+        "/v1/apps" => [
+            get: crate::tenant_api::list_apps,
+            post: crate::tenant_api::create_app
+        ],
+        "/v1/apps/{app_id}" => [
+            get: crate::tenant_api::get_app,
+            patch: crate::tenant_api::update_app,
+            delete: crate::tenant_api::delete_app
+        ],
+        "/v1/apps/{app_id}/deletion-impact" => [
+            get: crate::tenant_api::get_app_deletion_impact
+        ],
+        "/v1/apps/{app_id}/keys" => [
+            get: crate::tenant_api::list_app_keys,
+            post: crate::tenant_api::create_app_key
+        ],
+        "/v1/apps/{app_id}/keys/{key_id}" => [
+            get: crate::tenant_api::get_app_key,
+            delete: crate::tenant_api::revoke_app_key
+        ],
+        "/v1/apps/{app_id}/keys/{key_id}/rotate" => [
+            post: crate::tenant_api::rotate_app_key
+        ],
+        "/v1/apps/{app_id}/oauth-clients" => [
+            get: crate::tenant_api::list_app_oauth_clients,
+            post: crate::tenant_api::create_app_oauth_client
+        ],
+        "/v1/apps/{app_id}/oauth-clients/{client_id}" => [
+            get: crate::tenant_api::get_app_oauth_client,
+            delete: crate::tenant_api::revoke_app_oauth_client
+        ],
+        "/v1/apps/{app_id}/oauth-clients/{client_id}/rotate" => [
+            post: crate::tenant_api::rotate_app_oauth_client
+        ],
+        "/v1/apps/{app_id}/destinations" => [
+            get: crate::tenant_api::list_app_destinations
+        ],
+        "/v1/apps/{app_id}/speaker-sources" => [
+            get: crate::tenant_api::list_app_speaker_sources
+        ],
+        "/v1/apps/{app_id}/limits" => [
+            put: crate::tenant_api::update_app_limit
+        ],
+        "/v1/limits" => [get: crate::tenant_api::get_limits],
+        "/v1/management-history" => [
+            get: crate::tenant_api::list_management_history
+        ],
     )
 }
 

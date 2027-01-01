@@ -9,6 +9,34 @@ export const AddedSpeakerSampleSchema = z.object({
   id: z.uuid()
 }).loose();
 
+export const AdminKeyRoleSchema = z.enum(["member","viewer"]);
+
+export const AllowedNamePageSchema = z.object({
+  items: z.array(z.string()),
+  next_cursor: z.string().nullable().optional()
+}).loose();
+
+export const AppDeletionImpactSchema = z.object({
+  api_keys: z.number().int(),
+  app_id: z.uuid(),
+  app_name: z.string(),
+  audio_objects: z.number().int(),
+  conversations: z.number().int(),
+  destinations: z.number().int(),
+  jobs: z.number().int(),
+  oauth_clients: z.number().int(),
+  quota_policies: z.number().int(),
+  recordings: z.number().int(),
+  resource_grants: z.number().int(),
+  session_chunks: z.number().int(),
+  sessions: z.number().int(),
+  speaker_sources: z.number().int(),
+  speakers: z.number().int(),
+  transcripts: z.number().int(),
+  tts_requests: z.number().int(),
+  webhook_endpoints: z.number().int()
+}).loose();
+
 export const CandidateNamesSchema = z.array(z.string().max(128)).max(128);
 
 export const ChannelSpeakersSchema = z.object({
@@ -77,6 +105,12 @@ export const CorrectionEventSchema = z.object({
   window: CorrectionRangeSchema,
   window_id: z.uuid()
 }).loose();
+
+export const CreateAppKeySchema = z.object({
+  expires_at: z.string().nullable().optional(),
+  role: AdminKeyRoleSchema,
+  scopes: z.array(z.string()).optional()
+}).strict();
 
 export const NewGrantSchema = z.object({
   role: z.enum(["member","viewer"]).optional(),
@@ -165,6 +199,31 @@ export const CreateLiveTicketSchema = z.union([z.object({
   resource_kind: z.enum(["conversation"])
 }).strict()]);
 
+export const CreateManagedAppSchema = z.object({
+  name: z.string()
+}).strict();
+
+export const OAuthClientKindSchema = z.enum(["secret","private_key_jwt","workload","aws_role"]);
+
+export const OAuthJwkInputSchema = z.object({
+  alg: z.string(),
+  jwk: z.unknown(),
+  kid: z.string()
+}).strict();
+
+export const CreateManagedOAuthClientSchema = z.object({
+  allowed_algorithms: z.array(z.string()).optional(),
+  allowed_scopes: z.array(z.string()).optional(),
+  aws_role_arn: z.string().nullable().optional(),
+  client_type: OAuthClientKindSchema,
+  jwks: z.array(OAuthJwkInputSchema).optional(),
+  jwks_url: z.string().nullable().optional(),
+  name: z.string(),
+  workload_audience: z.string().nullable().optional(),
+  workload_issuer: z.string().nullable().optional(),
+  workload_subject_patterns: z.array(z.string()).optional()
+}).strict();
+
 export const TrackRefSchema = z.object({
   channel_index: z.number().int().min(0),
   stream_id: z.number().int().min(0)
@@ -240,6 +299,44 @@ export const CreatedJobSchema = z.object({
   id: z.uuid(),
   priority: z.number().int(),
   queue: z.string()
+}).loose();
+
+export const CreatedKeySchema = z.object({
+  id: z.uuid(),
+  key: z.string()
+}).loose();
+
+export const OAuthClientKeyInfoSchema = z.object({
+  alg: z.string(),
+  created_at: z.string(),
+  expires_at: z.string().nullable().optional(),
+  id: z.uuid(),
+  jwk: z.unknown(),
+  kid: z.string(),
+  revoked_at: z.string().nullable().optional()
+}).loose();
+
+export const OAuthClientInfoSchema = z.object({
+  allowed_algorithms: z.array(z.string()),
+  allowed_scopes: z.array(z.string()),
+  app_id: z.uuid(),
+  aws_role_arn: z.string().nullable().optional(),
+  client_type: OAuthClientKindSchema,
+  created_at: z.string(),
+  id: z.uuid(),
+  jwks_url: z.string().nullable().optional(),
+  keys: z.array(OAuthClientKeyInfoSchema),
+  name: z.string(),
+  revoked_at: z.string().nullable().optional(),
+  tenant_id: z.uuid(),
+  workload_audience: z.string().nullable().optional(),
+  workload_issuer: z.string().nullable().optional(),
+  workload_subject_patterns: z.array(z.string())
+}).loose();
+
+export const CreatedOAuthClientSchema = z.object({
+  client: OAuthClientInfoSchema,
+  secret: z.string().nullable().optional()
 }).loose();
 
 export const DraftAnnotationSchema = z.object({
@@ -464,6 +561,15 @@ export const CreatedWebhookEndpointSchema = z.object({
   url: z.url()
 }).loose();
 
+export const DeleteManagedAppSchema = z.object({
+  confirm: z.string()
+}).strict();
+
+export const DeletedManagedAppSchema = z.object({
+  deleted: z.boolean(),
+  impact: AppDeletionImpactSchema
+}).loose();
+
 export const FinalizeRecordingSchema = z.object({
   checksum_sha256: z.string().regex(new RegExp("^[0-9a-fA-F]{64}$")).optional()
 }).strict();
@@ -489,10 +595,80 @@ export const JobIdsSchema = z.object({
   job_ids: z.array(z.uuid())
 }).loose();
 
+export const LimitStatusSchema = z.object({
+  dimension: z.string(),
+  limit_value: z.number().int().nullable().optional(),
+  reserved: z.number().int(),
+  scope_id: z.string(),
+  scope_kind: z.string(),
+  used: z.number().int(),
+  window_start: z.string().nullable().optional()
+}).loose();
+
+export const LimitUpdatedSchema = z.object({
+  dimension: z.string(),
+  limit_value: z.number().int(),
+  previous_limit_value: z.number().int().nullable().optional(),
+  scope_id: z.string(),
+  scope_kind: z.string()
+}).loose();
+
+export const LimitsViewSchema = z.object({
+  app: z.array(LimitStatusSchema).nullable().optional(),
+  tenant: z.array(LimitStatusSchema),
+  user: z.array(LimitStatusSchema).nullable().optional()
+}).loose();
+
 export const LiveTicketSchema = z.object({
   expires_in_seconds: z.number().int(),
   ticket: z.string(),
   url: z.string()
+}).loose();
+
+export const ManagedApiKeyInfoSchema = z.object({
+  created_at: z.string(),
+  expires_at: z.string().nullable().optional(),
+  id: z.uuid(),
+  last_used_at: z.string().nullable().optional(),
+  principal_id: z.uuid(),
+  revoked_at: z.string().nullable().optional(),
+  role: z.string(),
+  scopes: z.array(z.string())
+}).loose();
+
+export const ManagedApiKeyListSchema = z.object({
+  items: z.array(ManagedApiKeyInfoSchema),
+  next_cursor: z.uuid().nullable().optional()
+}).loose();
+
+export const ManagedAppInfoSchema = z.object({
+  created_at: z.string(),
+  id: z.uuid(),
+  name: z.string(),
+  principal_id: z.uuid(),
+  tenant_id: z.uuid(),
+  updated_at: z.string(),
+  version: z.number().int()
+}).loose();
+
+export const ManagedAppListSchema = z.object({
+  items: z.array(ManagedAppInfoSchema),
+  next_cursor: z.uuid().nullable().optional()
+}).loose();
+
+export const ManagementEventSchema = z.object({
+  action: z.string(),
+  actor_principal_id: z.uuid().nullable().optional(),
+  created_at: z.string(),
+  details: z.unknown(),
+  id: z.number().int(),
+  target_id: z.string(),
+  target_type: z.string()
+}).loose();
+
+export const ManagementHistoryPageSchema = z.object({
+  items: z.array(ManagementEventSchema),
+  next_cursor: z.number().int().nullable().optional()
 }).loose();
 
 export const ModelAuditRecordSchema = z.object({
@@ -554,6 +730,11 @@ export const OAuthAuthorizationServerMetadataSchema = z.object({
   scopes_supported: z.array(z.string()),
   token_endpoint: z.string(),
   token_endpoint_auth_methods_supported: z.array(z.string())
+}).loose();
+
+export const OAuthClientPageSchema = z.object({
+  items: z.array(OAuthClientInfoSchema),
+  next_cursor: z.uuid().nullable().optional()
 }).loose();
 
 export const OAuthTokenRequestSchema = z.object({
@@ -685,9 +866,32 @@ export const RevokedGrantSchema = z.object({
   revoked: z.boolean()
 }).loose();
 
+export const RevokedKeySchema = z.object({
+  revoked: z.boolean()
+}).loose();
+
+export const RevokedOAuthClientSchema = z.object({
+  revoked: z.boolean()
+}).loose();
+
+export const RotateKeySchema = z.object({
+  overlap_seconds: z.number().int().optional()
+}).strict();
+
+export const RotateOAuthClientSchema = z.object({
+  jwk: OAuthJwkInputSchema.nullable().optional(),
+  overlap_seconds: z.number().int().optional()
+}).strict();
+
 export const RotateWebhookSecretResultSchema = z.object({
   previous_secret_expires_in: z.number().int(),
   secret: z.string()
+}).loose();
+
+export const RotatedOAuthClientSchema = z.object({
+  client: OAuthClientInfoSchema,
+  key: OAuthClientKeyInfoSchema.nullable().optional(),
+  secret: z.string().nullable().optional()
 }).loose();
 
 export const SessionSchema = z.object({
@@ -766,6 +970,18 @@ export const TtsRequestSchema = z.object({
   language: z.string().optional(),
   text: z.string().min(1).max(10000),
   voice: z.string().optional()
+}).strict();
+
+export const UpdateAppLimitSchema = z.object({
+  dimension: z.string(),
+  expected_limit_value: z.number().int().nullable().optional(),
+  limit_value: z.number().int(),
+  user_ref: z.string().nullable().optional()
+}).strict();
+
+export const UpdateManagedAppSchema = z.object({
+  expected_version: z.number().int(),
+  name: z.string()
 }).strict();
 
 export const UploadedAudioSchema = z.object({

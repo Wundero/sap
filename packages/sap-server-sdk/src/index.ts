@@ -1,17 +1,25 @@
 import {
+  CreateAppKeySchema,
   CreateConversationSchema,
   CreateJobSchema,
   CreateLiveTicketSchema,
+  CreateManagedAppSchema,
+  CreateManagedOAuthClientSchema,
   CreateRecordingSchema,
   CreateSessionSchema,
   CreateSpeakerSchema,
   CreateTtsResourceSchema,
   CreateTurnSchema,
   CreateWebhookEndpointSchema,
+  DeleteManagedAppSchema,
   FinalizeRecordingSchema,
   NewGrantSchema,
   RetryRecordingTranscriptionSchema,
+  RotateKeySchema,
+  RotateOAuthClientSchema,
   TtsRequestSchema,
+  UpdateAppLimitSchema,
+  UpdateManagedAppSchema,
 } from "./zod";
 import {
   Transport,
@@ -22,12 +30,17 @@ import {
 } from "./transport";
 import type {
   AddedSpeakerSample,
+  AllowedNamePage,
+  AppDeletionImpact,
   BinaryBody,
   ChunkAck,
   Conversation,
   CreateConversationInput,
   CreateJobInput,
   CreateLiveTicketInput,
+  CreateManagedAppInput,
+  CreateManagedAppKeyInput,
+  CreateManagedOAuthClientInput,
   CreateRecordingGrantInput,
   CreateRecordingInput,
   CreateSessionInput,
@@ -36,6 +49,8 @@ import type {
   CreatedConversation,
   CreatedJob,
   CreatedLiveTicket,
+  CreatedManagedKey,
+  CreatedManagedOAuthClient,
   CreatedRecording,
   CreatedRecordingGrant,
   CreatedSession,
@@ -43,9 +58,20 @@ import type {
   CreatedTtsResource,
   CreatedTurn,
   CreatedWebhookEndpoint,
+  DeleteManagedAppInput,
+  DeletedManagedApp,
   Job,
   JobIds,
+  LimitUpdated,
+  LimitsView,
   AuditRecordQuery,
+  ManagedApiKeyInfo,
+  ManagedApiKeyPage,
+  ManagedApp,
+  ManagedAppPage,
+  ManagedOAuthClientInfo,
+  ManagedOAuthClientPage,
+  ManagementHistoryPage,
   ModelAuditRecordList,
   ModelManifest,
   Recording,
@@ -54,6 +80,11 @@ import type {
   RecordingPage,
   RecordingTranscript,
   RevokedGrant,
+  RevokedManagedKey,
+  RevokedManagedOAuthClient,
+  RotateManagedKeyInput,
+  RotateManagedOAuthClientInput,
+  RotatedManagedOAuthClient,
   RotateWebhookSecretResult,
   Session,
   SessionTranscript,
@@ -61,6 +92,8 @@ import type {
   TranscribePolicy,
   TranscriptRevisions,
   TtsStreamInput,
+  UpdateAppLimitInput,
+  UpdateManagedAppInput,
   UploadedAudio,
   VerifiedWebhookEndpoint,
   WebhookDelivery,
@@ -112,6 +145,14 @@ const createSpeakerInput = CreateSpeakerSchema;
 const createConversationInput = CreateConversationSchema;
 const createTurnInput = CreateTurnSchema;
 const createEndpointInput = CreateWebhookEndpointSchema;
+const createManagedAppInput = CreateManagedAppSchema;
+const updateManagedAppInput = UpdateManagedAppSchema;
+const deleteManagedAppInput = DeleteManagedAppSchema;
+const createManagedAppKeyInput = CreateAppKeySchema;
+const rotateManagedKeyInput = RotateKeySchema;
+const createManagedOAuthClientInput = CreateManagedOAuthClientSchema;
+const rotateManagedOAuthClientInput = RotateOAuthClientSchema;
+const updateAppLimitInput = UpdateAppLimitSchema;
 
 function queryString(
   query: Record<string, string | number | boolean | undefined> = {},
@@ -621,6 +662,283 @@ export function createSapClient(options: SapClientOptions) {
     },
   };
 
+  const apps = {
+    list(
+      listOptions: { limit?: number; cursor?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<ManagedAppPage> {
+      const query = queryString({
+        limit: listOptions.limit,
+        cursor: listOptions.cursor,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps${query}`,
+        options: request,
+      });
+    },
+    async create(
+      input: CreateManagedAppInput,
+      request: RequestOptions = {},
+    ): Promise<ManagedApp> {
+      const body = createManagedAppInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: "/v1/apps",
+        body,
+        idempotent: true,
+        options: request,
+      });
+    },
+    get(id: string, request: RequestOptions = {}): Promise<ManagedApp> {
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(id)}`,
+        options: request,
+      });
+    },
+    async update(
+      id: string,
+      input: UpdateManagedAppInput,
+      request: RequestOptions = {},
+    ): Promise<ManagedApp> {
+      const body = updateManagedAppInput.parse(input);
+      return transport.request({
+        method: "PATCH",
+        path: `/v1/apps/${encodeURIComponent(id)}`,
+        body,
+        options: request,
+      });
+    },
+    async delete(
+      id: string,
+      input: DeleteManagedAppInput,
+      request: RequestOptions = {},
+    ): Promise<DeletedManagedApp> {
+      const body = deleteManagedAppInput.parse(input);
+      return transport.request({
+        method: "DELETE",
+        path: `/v1/apps/${encodeURIComponent(id)}`,
+        body,
+        options: request,
+      });
+    },
+    deletionImpact(id: string, request: RequestOptions = {}): Promise<AppDeletionImpact> {
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(id)}/deletion-impact`,
+        options: request,
+      });
+    },
+    listKeys(
+      appId: string,
+      listOptions: { limit?: number; cursor?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<ManagedApiKeyPage> {
+      const query = queryString({
+        limit: listOptions.limit,
+        cursor: listOptions.cursor,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/keys${query}`,
+        options: request,
+      });
+    },
+    getKey(
+      appId: string,
+      keyId: string,
+      request: RequestOptions = {},
+    ): Promise<ManagedApiKeyInfo> {
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/keys/${encodeURIComponent(keyId)}`,
+        options: request,
+      });
+    },
+    async createKey(
+      appId: string,
+      input: CreateManagedAppKeyInput,
+      request: RequestOptions = {},
+    ): Promise<CreatedManagedKey> {
+      const body = createManagedAppKeyInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/apps/${encodeURIComponent(appId)}/keys`,
+        body,
+        idempotent: true,
+        options: request,
+      });
+    },
+    async rotateKey(
+      appId: string,
+      keyId: string,
+      input: RotateManagedKeyInput = {},
+      request: RequestOptions = {},
+    ): Promise<CreatedManagedKey> {
+      const body = rotateManagedKeyInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/apps/${encodeURIComponent(appId)}/keys/${encodeURIComponent(keyId)}/rotate`,
+        body,
+        options: request,
+      });
+    },
+    revokeKey(
+      appId: string,
+      keyId: string,
+      request: RequestOptions = {},
+    ): Promise<RevokedManagedKey> {
+      return transport.request({
+        method: "DELETE",
+        path: `/v1/apps/${encodeURIComponent(appId)}/keys/${encodeURIComponent(keyId)}`,
+        options: request,
+      });
+    },
+    listOAuthClients(
+      appId: string,
+      listOptions: { limit?: number; cursor?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<ManagedOAuthClientPage> {
+      const query = queryString({
+        limit: listOptions.limit,
+        cursor: listOptions.cursor,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/oauth-clients${query}`,
+        options: request,
+      });
+    },
+    getOAuthClient(
+      appId: string,
+      clientId: string,
+      request: RequestOptions = {},
+    ): Promise<ManagedOAuthClientInfo> {
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/oauth-clients/${encodeURIComponent(clientId)}`,
+        options: request,
+      });
+    },
+    async createOAuthClient(
+      appId: string,
+      input: CreateManagedOAuthClientInput,
+      request: RequestOptions = {},
+    ): Promise<CreatedManagedOAuthClient> {
+      const body = createManagedOAuthClientInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/apps/${encodeURIComponent(appId)}/oauth-clients`,
+        body,
+        idempotent: true,
+        options: request,
+      });
+    },
+    async rotateOAuthClient(
+      appId: string,
+      clientId: string,
+      input: RotateManagedOAuthClientInput = {},
+      request: RequestOptions = {},
+    ): Promise<RotatedManagedOAuthClient> {
+      const body = rotateManagedOAuthClientInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/apps/${encodeURIComponent(appId)}/oauth-clients/${encodeURIComponent(clientId)}/rotate`,
+        body,
+        options: request,
+      });
+    },
+    revokeOAuthClient(
+      appId: string,
+      clientId: string,
+      request: RequestOptions = {},
+    ): Promise<RevokedManagedOAuthClient> {
+      return transport.request({
+        method: "DELETE",
+        path: `/v1/apps/${encodeURIComponent(appId)}/oauth-clients/${encodeURIComponent(clientId)}`,
+        options: request,
+      });
+    },
+    destinations(
+      appId: string,
+      listOptions: { limit?: number; cursor?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<AllowedNamePage> {
+      const query = queryString({
+        limit: listOptions.limit,
+        cursor: listOptions.cursor,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/destinations${query}`,
+        options: request,
+      });
+    },
+    speakerSources(
+      appId: string,
+      listOptions: { limit?: number; cursor?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<AllowedNamePage> {
+      const query = queryString({
+        limit: listOptions.limit,
+        cursor: listOptions.cursor,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/apps/${encodeURIComponent(appId)}/speaker-sources${query}`,
+        options: request,
+      });
+    },
+    async updateLimit(
+      appId: string,
+      input: UpdateAppLimitInput,
+      request: RequestOptions = {},
+    ): Promise<LimitUpdated> {
+      const body = updateAppLimitInput.parse(input);
+      return transport.request({
+        method: "PUT",
+        path: `/v1/apps/${encodeURIComponent(appId)}/limits`,
+        body,
+        options: request,
+      });
+    },
+  };
+
+  const limits = {
+    get(
+      limitOptions: { appId?: string; userRef?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<LimitsView> {
+      const query = queryString({
+        app_id: limitOptions.appId,
+        user_ref: limitOptions.userRef,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/limits${query}`,
+        options: request,
+      });
+    },
+  };
+
+  const managementHistory = {
+    list(
+      listOptions: { limit?: number; cursor?: string } = {},
+      request: RequestOptions = {},
+    ): Promise<ManagementHistoryPage> {
+      const query = queryString({
+        limit: listOptions.limit,
+        cursor: listOptions.cursor,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/management-history${query}`,
+        options: request,
+      });
+    },
+  };
+
   const webhooks = {
     async create(
       input: { url: string; event_types: WebhookEventType[] },
@@ -722,6 +1040,9 @@ export function createSapClient(options: SapClientOptions) {
     speakers,
     conversations,
     webhooks,
+    apps,
+    limits,
+    managementHistory,
     request,
     requestRaw,
   };

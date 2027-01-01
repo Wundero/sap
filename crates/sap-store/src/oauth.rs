@@ -159,6 +159,127 @@ fn client_from_row(row: &sqlx::postgres::PgRow) -> Result<OAuthClientRecord, Sto
     })
 }
 
+/// Registers an OAuth client, optional initial secret, and optional initial keys
+/// inside an existing transaction.
+pub async fn create_oauth_client_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    client: &NewOAuthClient,
+    secret: Option<(Uuid, &[u8])>,
+    keys: &[NewOAuthClientKey],
+) -> Result<OAuthClientRecord, StoreError> {
+    let row = sqlx::query(
+        "SELECT a.tenant_id, t.state \
+         FROM apps a JOIN tenants t ON t.id = a.tenant_id \
+         WHERE a.id = $1 FOR SHARE OF t",
+    )
+    .bind(client.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Err(StoreError::NotFound("app not found".into()));
+    };
+    let tenant_id: Uuid = row.try_get("tenant_id")?;
+    let state: String = row.try_get("state")?;
+    if state == TenantState::Deleting.as_str() {
+        return Err(StoreError::Conflict(
+            "cannot create an OAuth client for a deleting tenant".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO oauth_clients \
+         (id, tenant_id, app_id, name, client_type, allowed_scopes, \
+          allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
+          workload_subject_patterns, aws_role_arn) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(client.id.0)
+    .bind(tenant_id)
+    .bind(client.app_id.0)
+    .bind(&client.name)
+    .bind(client.client_type.as_str())
+    .bind(&client.allowed_scopes)
+    .bind(&client.allowed_algorithms)
+    .bind(&client.jwks_url)
+    .bind(&client.workload_issuer)
+    .bind(&client.workload_audience)
+    .bind(&client.workload_subject_patterns)
+    .bind(&client.aws_role_arn)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::map_constraint_error(error, "AWS role ARN is already mapped to an app")
+    })?;
+    if let Some((secret_id, secret_hash)) = secret {
+        sqlx::query(
+            "INSERT INTO oauth_client_secrets (id, client_id, secret_hash) \
+             VALUES ($1, $2, $3)",
+        )
+        .bind(secret_id)
+        .bind(client.id.0)
+        .bind(secret_hash)
+        .execute(&mut **tx)
+        .await?;
+    }
+    for key in keys {
+        sqlx::query(
+            "INSERT INTO oauth_client_keys (id, client_id, kid, alg, jwk) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(key.id)
+        .bind(client.id.0)
+        .bind(&key.kid)
+        .bind(&key.alg)
+        .bind(&key.jwk)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let row = sqlx::query(
+        "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
+                allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
+                workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
+                revoked_at::text AS revoked_at \
+         FROM oauth_clients WHERE id = $1",
+    )
+    .bind(client.id.0)
+    .fetch_one(&mut **tx)
+    .await?;
+    let mut record = client_from_row(&row)?;
+    record.keys = oauth_client_keys_tx(tx, client.id, false).await?;
+    Ok(record)
+}
+
+async fn oauth_client_keys_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    client_id: OAuthClientId,
+    include_expired: bool,
+) -> Result<Vec<OAuthClientKeyRecord>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT id, kid, alg, jwk, expires_at::text AS expires_at, \
+                revoked_at::text AS revoked_at, created_at::text AS created_at \
+         FROM oauth_client_keys \
+         WHERE client_id = $1 AND revoked_at IS NULL \
+           AND ($2 OR expires_at IS NULL OR expires_at > now()) \
+         ORDER BY created_at, id",
+    )
+    .bind(client_id.0)
+    .bind(include_expired)
+    .fetch_all(&mut **tx)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OAuthClientKeyRecord {
+                id: row.try_get("id")?,
+                kid: row.try_get("kid")?,
+                alg: row.try_get("alg")?,
+                jwk: row.try_get("jwk")?,
+                expires_at: row.try_get("expires_at")?,
+                revoked_at: row.try_get("revoked_at")?,
+                created_at: row.try_get("created_at")?,
+            })
+        })
+        .collect()
+}
+
 impl Store {
     /// Registers an OAuth client, optional initial secret, and optional initial keys.
     pub async fn create_oauth_client(
@@ -168,76 +289,9 @@ impl Store {
         keys: &[NewOAuthClientKey],
     ) -> Result<OAuthClientRecord, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query(
-            "SELECT a.tenant_id, t.state \
-             FROM apps a JOIN tenants t ON t.id = a.tenant_id \
-             WHERE a.id = $1 FOR SHARE OF t",
-        )
-        .bind(client.app_id.0)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(row) = row else {
-            return Err(StoreError::NotFound("app not found".into()));
-        };
-        let tenant_id: Uuid = row.try_get("tenant_id")?;
-        let state: String = row.try_get("state")?;
-        if state == TenantState::Deleting.as_str() {
-            return Err(StoreError::Conflict(
-                "cannot create an OAuth client for a deleting tenant".into(),
-            ));
-        }
-        sqlx::query(
-            "INSERT INTO oauth_clients \
-             (id, tenant_id, app_id, name, client_type, allowed_scopes, \
-              allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
-              workload_subject_patterns, aws_role_arn) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-        )
-        .bind(client.id.0)
-        .bind(tenant_id)
-        .bind(client.app_id.0)
-        .bind(&client.name)
-        .bind(client.client_type.as_str())
-        .bind(&client.allowed_scopes)
-        .bind(&client.allowed_algorithms)
-        .bind(&client.jwks_url)
-        .bind(&client.workload_issuer)
-        .bind(&client.workload_audience)
-        .bind(&client.workload_subject_patterns)
-        .bind(&client.aws_role_arn)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::map_constraint_error(error, "AWS role ARN is already mapped to an app")
-        })?;
-        if let Some((secret_id, secret_hash)) = secret {
-            sqlx::query(
-                "INSERT INTO oauth_client_secrets (id, client_id, secret_hash) \
-                 VALUES ($1, $2, $3)",
-            )
-            .bind(secret_id)
-            .bind(client.id.0)
-            .bind(secret_hash)
-            .execute(&mut *tx)
-            .await?;
-        }
-        for key in keys {
-            sqlx::query(
-                "INSERT INTO oauth_client_keys (id, client_id, kid, alg, jwk) \
-                 VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(key.id)
-            .bind(client.id.0)
-            .bind(&key.kid)
-            .bind(&key.alg)
-            .bind(&key.jwk)
-            .execute(&mut *tx)
-            .await?;
-        }
+        let record = create_oauth_client_tx(&mut tx, client, secret, keys).await?;
         tx.commit().await?;
-        self.get_oauth_client(client.id)
-            .await?
-            .ok_or_else(|| StoreError::NotFound("oauth client not found".into()))
+        Ok(record)
     }
 
     /// Returns an OAuth client and its key metadata by identifier.
@@ -315,6 +369,59 @@ impl Store {
         .bind(app_id.map(|id| id.0))
         .fetch_all(&self.pool)
         .await?;
+        let mut clients = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut record = client_from_row(row)?;
+            record.keys = self.oauth_client_keys(record.id, false).await?;
+            clients.push(record);
+        }
+        Ok(clients)
+    }
+
+    /// Lists OAuth clients for one tenant app newest first using the previous page's last id.
+    pub async fn list_oauth_clients_page(
+        &self,
+        tenant_id: TenantId,
+        app_id: AppId,
+        limit: i64,
+        cursor: Option<OAuthClientId>,
+    ) -> Result<Vec<OAuthClientRecord>, StoreError> {
+        let limit = limit.clamp(1, 100);
+        let rows = if let Some(cursor) = cursor {
+            sqlx::query(
+                "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
+                        allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
+                        workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
+                        revoked_at::text AS revoked_at \
+                 FROM oauth_clients \
+                 WHERE tenant_id = $3 AND app_id = $4 \
+                   AND (created_at, id) < \
+                       (SELECT created_at, id FROM oauth_clients \
+                        WHERE id = $2 AND tenant_id = $3 AND app_id = $4) \
+                 ORDER BY created_at DESC, id DESC LIMIT $1",
+            )
+            .bind(limit)
+            .bind(cursor.0)
+            .bind(tenant_id.0)
+            .bind(app_id.0)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
+                        allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
+                        workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
+                        revoked_at::text AS revoked_at \
+                 FROM oauth_clients \
+                 WHERE tenant_id = $2 AND app_id = $3 \
+                 ORDER BY created_at DESC, id DESC LIMIT $1",
+            )
+            .bind(limit)
+            .bind(tenant_id.0)
+            .bind(app_id.0)
+            .fetch_all(&self.pool)
+            .await?
+        };
         let mut clients = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut record = client_from_row(row)?;

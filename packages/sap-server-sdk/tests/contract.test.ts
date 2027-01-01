@@ -26,6 +26,34 @@ type Assert<Value extends true> = Value;
 type _OperationIdsMatchApiTypes = Assert<Equal<keyof typeof operations, keyof ApiOperations>>;
 type _ClientIdsMatchApiTypes = Assert<Equal<keyof GeneratedClient, keyof ApiOperations>>;
 type _CreateJobBody = Assert<Equal<RequestBodyFor<"createJob">, components["schemas"]["CreateJob"]>>;
+type _CreateAppBody = Assert<Equal<RequestBodyFor<"createApp">, components["schemas"]["CreateManagedApp"]>>;
+type _UpdateAppBody = Assert<Equal<RequestBodyFor<"updateApp">, components["schemas"]["UpdateManagedApp"]>>;
+type _DeleteAppBody = Assert<Equal<RequestBodyFor<"deleteApp">, components["schemas"]["DeleteManagedApp"]>>;
+type _CreateAppKeyBody = Assert<Equal<RequestBodyFor<"createAppKey">, components["schemas"]["CreateAppKey"]>>;
+type _CreateAppOAuthClientBody = Assert<
+  Equal<RequestBodyFor<"createAppOAuthClient">, components["schemas"]["CreateManagedOAuthClient"]>
+>;
+type _UpdateAppLimitBody = Assert<
+  Equal<RequestBodyFor<"updateAppLimit">, components["schemas"]["UpdateAppLimit"]>
+>;
+type _ListAppsQuery = Assert<
+  Equal<QueryParamsFor<"listApps">, { limit?: number; cursor?: string }>
+>;
+type _GetLimitsQuery = Assert<
+  Equal<QueryParamsFor<"getLimits">, { app_id?: string; user_ref?: string }>
+>;
+type _CreateAppResponse = Assert<
+  Equal<OperationResponse<"createApp">, components["schemas"]["ManagedAppInfo"]>
+>;
+type _CreatedOAuthClientSecretOptional = Assert<
+  Equal<components["schemas"]["CreatedOAuthClient"]["secret"], string | null | undefined>
+>;
+type _ManagedKeySecretNotReturned = Assert<
+  Equal<
+    Extract<keyof components["schemas"]["ManagedApiKeyInfo"], "key" | "secret">,
+    never
+  >
+>;
 type _TranscribePolicyDraftHintsOptional = Assert<
   Equal<components["schemas"]["TranscribePolicy"]["draft_hints"], boolean | undefined>
 >;
@@ -144,7 +172,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(58);
+    expect(expected.size).toBe(79);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -677,8 +705,8 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(58);
-    expect(wrapped.size).toBe(47);
+    expect(allOperations).toHaveLength(79);
+    expect(wrapped.size).toBe(68);
     expect(excluded).toHaveLength(11);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);

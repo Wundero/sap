@@ -58,7 +58,7 @@ pub struct IdempotentResponse {
 fn contains_confidential_field(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Object(map) => map.iter().any(|(key, child)| {
-            matches!(key.as_str(), "secret" | "token" | "ticket")
+            matches!(key.as_str(), "key" | "secret" | "token" | "ticket")
                 || contains_confidential_field(child)
         }),
         serde_json::Value::Array(items) => items.iter().any(contains_confidential_field),
@@ -170,7 +170,156 @@ impl Store {
         )
         .execute(&self.pool)
         .await?;
+        sqlx::query(
+            "DELETE FROM tenant_idempotency_records \
+             WHERE expires_at IS NOT NULL AND expires_at <= now()",
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected())
+    }
+
+    /// Rejects a reused tenant idempotency key with different request bytes.
+    pub async fn check_tenant_idempotent_conflict(
+        &self,
+        tenant_id: sap_domain::TenantId,
+        operation: &str,
+        key: &str,
+        fingerprint: &[u8],
+    ) -> Result<(), StoreError> {
+        validate_claim(operation, key, fingerprint)?;
+        let stored_hash: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT request_hash FROM tenant_idempotency_records \
+             WHERE tenant_id = $1 AND operation = $2 AND key = $3 \
+               AND (expires_at IS NULL OR expires_at > now())",
+        )
+        .bind(tenant_id.0)
+        .bind(operation)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?;
+        if stored_hash.is_some_and(|stored| stored != fingerprint) {
+            return Err(StoreError::Conflict(
+                "idempotency key was already used with different input".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Runs a tenant-scoped mutation and its idempotency record in one transaction.
+    pub async fn idempotent_tenant<F>(
+        &self,
+        tenant_id: sap_domain::TenantId,
+        operation: &str,
+        key: &str,
+        fingerprint: &[u8],
+        run: F,
+    ) -> Result<IdempotentResponse, StoreError>
+    where
+        F: for<'a> FnOnce(
+            &'a mut Transaction<'_, Postgres>,
+        ) -> Pin<
+            Box<dyn Future<Output = Result<(u16, Vec<u8>), StoreError>> + Send + 'a>,
+        >,
+    {
+        validate_claim(operation, key, fingerprint)?;
+
+        let mut tx = self.pool.begin().await?;
+        for _ in 0..2 {
+            sqlx::query(
+                "DELETE FROM tenant_idempotency_records \
+                 WHERE tenant_id = $1 AND operation = $2 AND key = $3 \
+                   AND expires_at IS NOT NULL AND expires_at <= now()",
+            )
+            .bind(tenant_id.0)
+            .bind(operation)
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+
+            let inserted = sqlx::query(
+                "INSERT INTO tenant_idempotency_records \
+                 (tenant_id, operation, key, request_hash) \
+                 VALUES ($1, $2, $3, $4) \
+                 ON CONFLICT (tenant_id, operation, key) DO NOTHING \
+                 RETURNING 1",
+            )
+            .bind(tenant_id.0)
+            .bind(operation)
+            .bind(key)
+            .bind(fingerprint)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_some();
+
+            if inserted {
+                let (status, body) = run(&mut tx).await?;
+                let stored_body = self.encrypt_idempotent_response(&body)?;
+                let status = i16::try_from(status).map_err(|_| {
+                    StoreError::Validation("response status must fit in a small integer".into())
+                })?;
+                sqlx::query(
+                    "UPDATE tenant_idempotency_records \
+                     SET response_status = $4, response_body = $5, completed_at = now(), \
+                         expires_at = now() + $6::interval \
+                     WHERE tenant_id = $1 AND operation = $2 AND key = $3",
+                )
+                .bind(tenant_id.0)
+                .bind(operation)
+                .bind(key)
+                .bind(status)
+                .bind(&stored_body)
+                .bind(RETENTION)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(IdempotentResponse {
+                    status: u16::try_from(status).unwrap_or(500),
+                    body,
+                    replayed: false,
+                });
+            }
+
+            let existing = sqlx::query(
+                "SELECT request_hash, response_status, response_body \
+                 FROM tenant_idempotency_records \
+                 WHERE tenant_id = $1 AND operation = $2 AND key = $3 \
+                 FOR UPDATE",
+            )
+            .bind(tenant_id.0)
+            .bind(operation)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let Some(row) = existing else {
+                continue;
+            };
+            let stored_hash: Vec<u8> = row.try_get("request_hash")?;
+            if stored_hash != fingerprint {
+                return Err(StoreError::Conflict(
+                    "idempotency key was already used with different input".into(),
+                ));
+            }
+            let status: Option<i16> = row.try_get("response_status")?;
+            let body: Option<Vec<u8>> = row.try_get("response_body")?;
+            let (Some(status), Some(body)) = (status, body) else {
+                return Err(StoreError::Conflict(
+                    "idempotency key is still being processed".into(),
+                ));
+            };
+            let body = self.decrypt_idempotent_response(&body)?;
+            tx.commit().await?;
+            return Ok(IdempotentResponse {
+                status: u16::try_from(status).unwrap_or(500),
+                body,
+                replayed: true,
+            });
+        }
+
+        Err(StoreError::Conflict(
+            "idempotency record changed while the request was waiting".into(),
+        ))
     }
 
     /// Runs a mutation and its idempotency record in one transaction.

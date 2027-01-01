@@ -654,3 +654,215 @@ export interface VerifiedWebhookEndpoint {
     required: boolean;
   };
 }
+
+export interface CreateManagedAppInput {
+  name: string;
+}
+
+export interface ManagedApp {
+  id: string;
+  tenant_id: string;
+  name: string;
+  principal_id: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ManagedAppPage {
+  items: ManagedApp[];
+  next_cursor: string | null;
+}
+
+export interface UpdateManagedAppInput {
+  name: string;
+  expected_version: number;
+}
+
+export interface DeleteManagedAppInput {
+  confirm: string;
+}
+
+export interface AppDeletionImpact {
+  app_id: string;
+  app_name: string;
+  audio_objects: number;
+  session_chunks: number;
+  recordings: number;
+  transcripts: number;
+  sessions: number;
+  jobs: number;
+  speakers: number;
+  conversations: number;
+  tts_requests: number;
+  api_keys: number;
+  oauth_clients: number;
+  destinations: number;
+  speaker_sources: number;
+  resource_grants: number;
+  webhook_endpoints: number;
+  quota_policies: number;
+}
+
+export interface DeletedManagedApp {
+  deleted: boolean;
+  impact: AppDeletionImpact;
+}
+
+export interface ManagedApiKeyInfo {
+  id: string;
+  principal_id: string;
+  role: string;
+  scopes: string[];
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface ManagedApiKeyPage {
+  items: ManagedApiKeyInfo[];
+  next_cursor: string | null;
+}
+
+export interface CreateManagedAppKeyInput {
+  role: "member" | "viewer";
+  scopes?: string[];
+  expires_at?: string | null;
+}
+
+export interface CreatedManagedKey {
+  id: string;
+  key: string;
+}
+
+export interface RotateManagedKeyInput {
+  overlap_seconds?: number;
+}
+
+export interface RevokedManagedKey {
+  revoked: boolean;
+}
+
+export interface OAuthJwkInput {
+  kid: string;
+  alg: string;
+  jwk: Record<string, unknown>;
+}
+
+export interface OAuthClientKeyInfo {
+  id: string;
+  kid: string;
+  alg: string;
+  jwk: Record<string, unknown>;
+  expires_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface ManagedOAuthClientInfo {
+  id: string;
+  tenant_id: string;
+  app_id: string;
+  name: string;
+  client_type: "secret" | "private_key_jwt" | "workload" | "aws_role";
+  allowed_scopes: string[];
+  allowed_algorithms: string[];
+  jwks_url: string | null;
+  workload_issuer: string | null;
+  workload_audience: string | null;
+  workload_subject_patterns: string[];
+  aws_role_arn: string | null;
+  keys: OAuthClientKeyInfo[];
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export interface CreateManagedOAuthClientInput {
+  name: string;
+  client_type: "secret" | "private_key_jwt" | "workload" | "aws_role";
+  allowed_scopes?: string[];
+  allowed_algorithms?: string[];
+  jwks_url?: string | null;
+  jwks?: OAuthJwkInput[];
+  workload_issuer?: string | null;
+  workload_audience?: string | null;
+  workload_subject_patterns?: string[];
+  aws_role_arn?: string | null;
+}
+
+export interface CreatedManagedOAuthClient {
+  client: ManagedOAuthClientInfo;
+  secret?: string;
+}
+
+export interface ManagedOAuthClientPage {
+  items: ManagedOAuthClientInfo[];
+  next_cursor: string | null;
+}
+
+export interface RotateManagedOAuthClientInput {
+  overlap_seconds?: number;
+  jwk?: OAuthJwkInput | null;
+}
+
+export interface RotatedManagedOAuthClient {
+  client: ManagedOAuthClientInfo;
+  secret?: string;
+  key?: OAuthClientKeyInfo | null;
+}
+
+export interface RevokedManagedOAuthClient {
+  revoked: boolean;
+}
+
+export interface AllowedNamePage {
+  items: string[];
+  next_cursor: string | null;
+}
+
+export interface LimitStatus {
+  scope_kind: string;
+  scope_id: string;
+  dimension: string;
+  limit_value: number | null;
+  used: number;
+  reserved: number;
+  window_start: string | null;
+}
+
+export interface LimitsView {
+  tenant: LimitStatus[];
+  app?: LimitStatus[];
+  user?: LimitStatus[];
+}
+
+export interface UpdateAppLimitInput {
+  user_ref?: string | null;
+  dimension: string;
+  limit_value: number;
+  expected_limit_value?: number | null;
+}
+
+export interface LimitUpdated {
+  scope_kind: string;
+  scope_id: string;
+  dimension: string;
+  limit_value: number;
+  previous_limit_value: number | null;
+}
+
+export interface ManagementEvent {
+  id: number;
+  actor_principal_id: string | null;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: unknown;
+  created_at: string;
+}
+
+export interface ManagementHistoryPage {
+  items: ManagementEvent[];
+  next_cursor: number | null;
+}

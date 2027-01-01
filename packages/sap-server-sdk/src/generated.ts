@@ -175,6 +175,51 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  createApp: {
+    operationId: "createApp",
+    method: "POST",
+    path: "/v1/apps",
+    summary: "Create an app for the tenant",
+    tag: "apps",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key", "Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  createAppKey: {
+    operationId: "createAppKey",
+    method: "POST",
+    path: "/v1/apps/{app_id}/keys",
+    summary: "Create an app API key",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key", "Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  createAppOAuthClient: {
+    operationId: "createAppOAuthClient",
+    method: "POST",
+    path: "/v1/apps/{app_id}/oauth-clients",
+    summary: "Register an OAuth client for an app",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key", "Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   createConversation: {
     operationId: "createConversation",
     method: "POST",
@@ -370,6 +415,21 @@ export const operations = {
     successStatus: 201,
     websocket: false,
   },
+  deleteApp: {
+    operationId: "deleteApp",
+    method: "DELETE",
+    path: "/v1/apps/{app_id}",
+    summary: "Delete an app and its content after explicit confirmation",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   deleteRecording: {
     operationId: "deleteRecording",
     method: "DELETE",
@@ -445,6 +505,66 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getApp: {
+    operationId: "getApp",
+    method: "GET",
+    path: "/v1/apps/{app_id}",
+    summary: "Read one of the tenant's apps",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getAppDeletionImpact: {
+    operationId: "getAppDeletionImpact",
+    method: "GET",
+    path: "/v1/apps/{app_id}/deletion-impact",
+    summary: "Explain what deleting an app removes",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getAppKey: {
+    operationId: "getAppKey",
+    method: "GET",
+    path: "/v1/apps/{app_id}/keys/{key_id}",
+    summary: "Read an app API key without its secret",
+    tag: "apps",
+    pathParams: ["app_id", "key_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getAppOAuthClient: {
+    operationId: "getAppOAuthClient",
+    method: "GET",
+    path: "/v1/apps/{app_id}/oauth-clients/{client_id}",
+    summary: "Read an app OAuth client without secrets",
+    tag: "apps",
+    pathParams: ["app_id", "client_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getConversation: {
     operationId: "getConversation",
     method: "GET",
@@ -468,6 +588,21 @@ export const operations = {
     tag: "jobs",
     pathParams: ["job_id"],
     queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getLimits: {
+    operationId: "getLimits",
+    method: "GET",
+    path: "/v1/limits",
+    summary: "Read tenant, app, and user limits with current use",
+    tag: "limits",
+    pathParams: [],
+    queryParams: ["app_id", "user_ref"],
     headerParams: ["Sap-User-Reference"],
     hasRequestBody: false,
     requestContentType: null,
@@ -595,6 +730,81 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listAppDestinations: {
+    operationId: "listAppDestinations",
+    method: "GET",
+    path: "/v1/apps/{app_id}/destinations",
+    summary: "List storage destinations an app may use",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: ["limit", "cursor"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAppKeys: {
+    operationId: "listAppKeys",
+    method: "GET",
+    path: "/v1/apps/{app_id}/keys",
+    summary: "List an app's API keys",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: ["limit", "cursor"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAppOAuthClients: {
+    operationId: "listAppOAuthClients",
+    method: "GET",
+    path: "/v1/apps/{app_id}/oauth-clients",
+    summary: "List an app's OAuth clients",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: ["limit", "cursor"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listApps: {
+    operationId: "listApps",
+    method: "GET",
+    path: "/v1/apps",
+    summary: "List the tenant's apps",
+    tag: "apps",
+    pathParams: [],
+    queryParams: ["limit", "cursor"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAppSpeakerSources: {
+    operationId: "listAppSpeakerSources",
+    method: "GET",
+    path: "/v1/apps/{app_id}/speaker-sources",
+    summary: "List speaker sources an app may use",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: ["limit", "cursor"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listAuditRecords: {
     operationId: "listAuditRecords",
     method: "GET",
@@ -603,6 +813,21 @@ export const operations = {
     tag: "audit",
     pathParams: [],
     queryParams: ["session_id", "model", "checksum", "override", "override_reason", "purpose", "limit"],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listManagementHistory: {
+    operationId: "listManagementHistory",
+    method: "GET",
+    path: "/v1/management-history",
+    summary: "Read the tenant's management audit history",
+    tag: "apps",
+    pathParams: [],
+    queryParams: ["limit", "cursor"],
     headerParams: ["Sap-User-Reference"],
     hasRequestBody: false,
     requestContentType: null,
@@ -805,6 +1030,36 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  revokeAppKey: {
+    operationId: "revokeAppKey",
+    method: "DELETE",
+    path: "/v1/apps/{app_id}/keys/{key_id}",
+    summary: "Revoke an app API key",
+    tag: "apps",
+    pathParams: ["app_id", "key_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  revokeAppOAuthClient: {
+    operationId: "revokeAppOAuthClient",
+    method: "DELETE",
+    path: "/v1/apps/{app_id}/oauth-clients/{client_id}",
+    summary: "Revoke an app OAuth client",
+    tag: "apps",
+    pathParams: ["app_id", "client_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   revokeGrant: {
     operationId: "revokeGrant",
     method: "DELETE",
@@ -816,6 +1071,36 @@ export const operations = {
     headerParams: ["Idempotency-Key", "Sap-User-Reference"],
     hasRequestBody: false,
     requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  rotateAppKey: {
+    operationId: "rotateAppKey",
+    method: "POST",
+    path: "/v1/apps/{app_id}/keys/{key_id}/rotate",
+    summary: "Rotate an app API key with an overlap",
+    tag: "apps",
+    pathParams: ["app_id", "key_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  rotateAppOAuthClient: {
+    operationId: "rotateAppOAuthClient",
+    method: "POST",
+    path: "/v1/apps/{app_id}/oauth-clients/{client_id}/rotate",
+    summary: "Rotate an app OAuth client secret or signing key",
+    tag: "apps",
+    pathParams: ["app_id", "client_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
     successStatus: 200,
     websocket: false,
@@ -910,6 +1195,36 @@ export const operations = {
     successStatus: 202,
     websocket: false,
   },
+  updateApp: {
+    operationId: "updateApp",
+    method: "PATCH",
+    path: "/v1/apps/{app_id}",
+    summary: "Rename an app using conditional version matching",
+    tag: "apps",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  updateAppLimit: {
+    operationId: "updateAppLimit",
+    method: "PUT",
+    path: "/v1/apps/{app_id}/limits",
+    summary: "Lower an app or user limit within the tenant bound",
+    tag: "limits",
+    pathParams: ["app_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   uploadAudio: {
     operationId: "uploadAudio",
     method: "POST",
@@ -988,6 +1303,9 @@ export interface GeneratedClient {
   attachSessionStream(...args: OperationArgs<"attachSessionStream">): Promise<OperationResponse<"attachSessionStream">>;
   cancelTts(...args: OperationArgs<"cancelTts">): Promise<OperationResponse<"cancelTts">>;
   clusterMetrics(...args: OperationArgs<"clusterMetrics">): Promise<OperationResponse<"clusterMetrics">>;
+  createApp(...args: OperationArgs<"createApp">): Promise<OperationResponse<"createApp">>;
+  createAppKey(...args: OperationArgs<"createAppKey">): Promise<OperationResponse<"createAppKey">>;
+  createAppOAuthClient(...args: OperationArgs<"createAppOAuthClient">): Promise<OperationResponse<"createAppOAuthClient">>;
   createConversation(...args: OperationArgs<"createConversation">): Promise<OperationResponse<"createConversation">>;
   createConversationGrant(...args: OperationArgs<"createConversationGrant">): Promise<OperationResponse<"createConversationGrant">>;
   createJob(...args: OperationArgs<"createJob">): Promise<OperationResponse<"createJob">>;
@@ -1001,13 +1319,19 @@ export interface GeneratedClient {
   createTtsResource(...args: OperationArgs<"createTtsResource">): Promise<OperationResponse<"createTtsResource">>;
   createTurn(...args: OperationArgs<"createTurn">): Promise<OperationResponse<"createTurn">>;
   createWebhookEndpoint(...args: OperationArgs<"createWebhookEndpoint">): Promise<OperationResponse<"createWebhookEndpoint">>;
+  deleteApp(...args: OperationArgs<"deleteApp">): Promise<OperationResponse<"deleteApp">>;
   deleteRecording(...args: OperationArgs<"deleteRecording">): Promise<OperationResponse<"deleteRecording">>;
   deleteSpeaker(...args: OperationArgs<"deleteSpeaker">): Promise<OperationResponse<"deleteSpeaker">>;
   deleteSpeakerSample(...args: OperationArgs<"deleteSpeakerSample">): Promise<OperationResponse<"deleteSpeakerSample">>;
   deleteWebhookEndpoint(...args: OperationArgs<"deleteWebhookEndpoint">): Promise<OperationResponse<"deleteWebhookEndpoint">>;
   finalizeRecording(...args: OperationArgs<"finalizeRecording">): Promise<OperationResponse<"finalizeRecording">>;
+  getApp(...args: OperationArgs<"getApp">): Promise<OperationResponse<"getApp">>;
+  getAppDeletionImpact(...args: OperationArgs<"getAppDeletionImpact">): Promise<OperationResponse<"getAppDeletionImpact">>;
+  getAppKey(...args: OperationArgs<"getAppKey">): Promise<OperationResponse<"getAppKey">>;
+  getAppOAuthClient(...args: OperationArgs<"getAppOAuthClient">): Promise<OperationResponse<"getAppOAuthClient">>;
   getConversation(...args: OperationArgs<"getConversation">): Promise<OperationResponse<"getConversation">>;
   getJob(...args: OperationArgs<"getJob">): Promise<OperationResponse<"getJob">>;
+  getLimits(...args: OperationArgs<"getLimits">): Promise<OperationResponse<"getLimits">>;
   getModelFile(...args: OperationArgs<"getModelFile">): Promise<OperationResponse<"getModelFile">>;
   getRecording(...args: OperationArgs<"getRecording">): Promise<OperationResponse<"getRecording">>;
   getRecordingAudio(...args: OperationArgs<"getRecordingAudio">): Promise<OperationResponse<"getRecordingAudio">>;
@@ -1016,7 +1340,13 @@ export interface GeneratedClient {
   getSessionTranscript(...args: OperationArgs<"getSessionTranscript">): Promise<OperationResponse<"getSessionTranscript">>;
   getSpeaker(...args: OperationArgs<"getSpeaker">): Promise<OperationResponse<"getSpeaker">>;
   health(...args: OperationArgs<"health">): Promise<OperationResponse<"health">>;
+  listAppDestinations(...args: OperationArgs<"listAppDestinations">): Promise<OperationResponse<"listAppDestinations">>;
+  listAppKeys(...args: OperationArgs<"listAppKeys">): Promise<OperationResponse<"listAppKeys">>;
+  listAppOAuthClients(...args: OperationArgs<"listAppOAuthClients">): Promise<OperationResponse<"listAppOAuthClients">>;
+  listApps(...args: OperationArgs<"listApps">): Promise<OperationResponse<"listApps">>;
+  listAppSpeakerSources(...args: OperationArgs<"listAppSpeakerSources">): Promise<OperationResponse<"listAppSpeakerSources">>;
   listAuditRecords(...args: OperationArgs<"listAuditRecords">): Promise<OperationResponse<"listAuditRecords">>;
+  listManagementHistory(...args: OperationArgs<"listManagementHistory">): Promise<OperationResponse<"listManagementHistory">>;
   listModels(...args: OperationArgs<"listModels">): Promise<OperationResponse<"listModels">>;
   listRecordingEvents(...args: OperationArgs<"listRecordingEvents">): Promise<OperationResponse<"listRecordingEvents">>;
   listRecordings(...args: OperationArgs<"listRecordings">): Promise<OperationResponse<"listRecordings">>;
@@ -1030,13 +1360,19 @@ export interface GeneratedClient {
   ready(...args: OperationArgs<"ready">): Promise<OperationResponse<"ready">>;
   redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
   retranscribeRecording(...args: OperationArgs<"retranscribeRecording">): Promise<OperationResponse<"retranscribeRecording">>;
+  revokeAppKey(...args: OperationArgs<"revokeAppKey">): Promise<OperationResponse<"revokeAppKey">>;
+  revokeAppOAuthClient(...args: OperationArgs<"revokeAppOAuthClient">): Promise<OperationResponse<"revokeAppOAuthClient">>;
   revokeGrant(...args: OperationArgs<"revokeGrant">): Promise<OperationResponse<"revokeGrant">>;
+  rotateAppKey(...args: OperationArgs<"rotateAppKey">): Promise<OperationResponse<"rotateAppKey">>;
+  rotateAppOAuthClient(...args: OperationArgs<"rotateAppOAuthClient">): Promise<OperationResponse<"rotateAppOAuthClient">>;
   rotateWebhookSecret(...args: OperationArgs<"rotateWebhookSecret">): Promise<OperationResponse<"rotateWebhookSecret">>;
   stopConversation(...args: OperationArgs<"stopConversation">): Promise<OperationResponse<"stopConversation">>;
   streamExistingTts(...args: OperationArgs<"streamExistingTts">): Promise<OperationResponse<"streamExistingTts">>;
   streamRecordingEvents(...args: OperationArgs<"streamRecordingEvents">): Promise<OperationResponse<"streamRecordingEvents">>;
   streamRecordingInput(...args: OperationArgs<"streamRecordingInput">): Promise<OperationResponse<"streamRecordingInput">>;
   streamTts(...args: OperationArgs<"streamTts">): Promise<OperationResponse<"streamTts">>;
+  updateApp(...args: OperationArgs<"updateApp">): Promise<OperationResponse<"updateApp">>;
+  updateAppLimit(...args: OperationArgs<"updateAppLimit">): Promise<OperationResponse<"updateAppLimit">>;
   uploadAudio(...args: OperationArgs<"uploadAudio">): Promise<OperationResponse<"uploadAudio">>;
   uploadRecordingChunk(...args: OperationArgs<"uploadRecordingChunk">): Promise<OperationResponse<"uploadRecordingChunk">>;
   uploadTurnAudio(...args: OperationArgs<"uploadTurnAudio">): Promise<OperationResponse<"uploadTurnAudio">>;
@@ -1130,6 +1466,9 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     attachSessionStream: (...args) => executeOperation(options, "attachSessionStream", ...args),
     cancelTts: (...args) => executeOperation(options, "cancelTts", ...args),
     clusterMetrics: (...args) => executeOperation(options, "clusterMetrics", ...args),
+    createApp: (...args) => executeOperation(options, "createApp", ...args),
+    createAppKey: (...args) => executeOperation(options, "createAppKey", ...args),
+    createAppOAuthClient: (...args) => executeOperation(options, "createAppOAuthClient", ...args),
     createConversation: (...args) => executeOperation(options, "createConversation", ...args),
     createConversationGrant: (...args) => executeOperation(options, "createConversationGrant", ...args),
     createJob: (...args) => executeOperation(options, "createJob", ...args),
@@ -1143,13 +1482,19 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     createTtsResource: (...args) => executeOperation(options, "createTtsResource", ...args),
     createTurn: (...args) => executeOperation(options, "createTurn", ...args),
     createWebhookEndpoint: (...args) => executeOperation(options, "createWebhookEndpoint", ...args),
+    deleteApp: (...args) => executeOperation(options, "deleteApp", ...args),
     deleteRecording: (...args) => executeOperation(options, "deleteRecording", ...args),
     deleteSpeaker: (...args) => executeOperation(options, "deleteSpeaker", ...args),
     deleteSpeakerSample: (...args) => executeOperation(options, "deleteSpeakerSample", ...args),
     deleteWebhookEndpoint: (...args) => executeOperation(options, "deleteWebhookEndpoint", ...args),
     finalizeRecording: (...args) => executeOperation(options, "finalizeRecording", ...args),
+    getApp: (...args) => executeOperation(options, "getApp", ...args),
+    getAppDeletionImpact: (...args) => executeOperation(options, "getAppDeletionImpact", ...args),
+    getAppKey: (...args) => executeOperation(options, "getAppKey", ...args),
+    getAppOAuthClient: (...args) => executeOperation(options, "getAppOAuthClient", ...args),
     getConversation: (...args) => executeOperation(options, "getConversation", ...args),
     getJob: (...args) => executeOperation(options, "getJob", ...args),
+    getLimits: (...args) => executeOperation(options, "getLimits", ...args),
     getModelFile: (...args) => executeOperation(options, "getModelFile", ...args),
     getRecording: (...args) => executeOperation(options, "getRecording", ...args),
     getRecordingAudio: (...args) => executeOperation(options, "getRecordingAudio", ...args),
@@ -1158,7 +1503,13 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getSessionTranscript: (...args) => executeOperation(options, "getSessionTranscript", ...args),
     getSpeaker: (...args) => executeOperation(options, "getSpeaker", ...args),
     health: (...args) => executeOperation(options, "health", ...args),
+    listAppDestinations: (...args) => executeOperation(options, "listAppDestinations", ...args),
+    listAppKeys: (...args) => executeOperation(options, "listAppKeys", ...args),
+    listAppOAuthClients: (...args) => executeOperation(options, "listAppOAuthClients", ...args),
+    listApps: (...args) => executeOperation(options, "listApps", ...args),
+    listAppSpeakerSources: (...args) => executeOperation(options, "listAppSpeakerSources", ...args),
     listAuditRecords: (...args) => executeOperation(options, "listAuditRecords", ...args),
+    listManagementHistory: (...args) => executeOperation(options, "listManagementHistory", ...args),
     listModels: (...args) => executeOperation(options, "listModels", ...args),
     listRecordingEvents: (...args) => executeOperation(options, "listRecordingEvents", ...args),
     listRecordings: (...args) => executeOperation(options, "listRecordings", ...args),
@@ -1172,13 +1523,19 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     ready: (...args) => executeOperation(options, "ready", ...args),
     redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),
     retranscribeRecording: (...args) => executeOperation(options, "retranscribeRecording", ...args),
+    revokeAppKey: (...args) => executeOperation(options, "revokeAppKey", ...args),
+    revokeAppOAuthClient: (...args) => executeOperation(options, "revokeAppOAuthClient", ...args),
     revokeGrant: (...args) => executeOperation(options, "revokeGrant", ...args),
+    rotateAppKey: (...args) => executeOperation(options, "rotateAppKey", ...args),
+    rotateAppOAuthClient: (...args) => executeOperation(options, "rotateAppOAuthClient", ...args),
     rotateWebhookSecret: (...args) => executeOperation(options, "rotateWebhookSecret", ...args),
     stopConversation: (...args) => executeOperation(options, "stopConversation", ...args),
     streamExistingTts: (...args) => executeOperation(options, "streamExistingTts", ...args),
     streamRecordingEvents: (...args) => executeOperation(options, "streamRecordingEvents", ...args),
     streamRecordingInput: (...args) => executeOperation(options, "streamRecordingInput", ...args),
     streamTts: (...args) => executeOperation(options, "streamTts", ...args),
+    updateApp: (...args) => executeOperation(options, "updateApp", ...args),
+    updateAppLimit: (...args) => executeOperation(options, "updateAppLimit", ...args),
     uploadAudio: (...args) => executeOperation(options, "uploadAudio", ...args),
     uploadRecordingChunk: (...args) => executeOperation(options, "uploadRecordingChunk", ...args),
     uploadTurnAudio: (...args) => executeOperation(options, "uploadTurnAudio", ...args),

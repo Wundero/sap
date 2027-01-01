@@ -2889,16 +2889,16 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let options = transcribe_options("stage-wrap-a");
         assert!(run_once(&store, &first, &options).await.unwrap());
         assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(diarize_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let saved: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM processing_stage_results \
-             WHERE job_id = $1 AND stage = 'asr_window'",
+             WHERE job_id = $1 AND stage = 'asr_segment'",
         )
         .bind(job.0)
         .fetch_one(store.pool())
         .await
         .unwrap();
-        assert_eq!(saved, 1, "wrapped non-streaming path must persist windows");
+        assert_eq!(saved, 1, "wrapped non-streaming path must persist segments");
 
         let retry = TranscriptionHandler {
             filter_invented_text: true,
@@ -2922,10 +2922,14 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
-            4,
-            "retry must skip the saved first window through LoadTrackingTranscriber"
+            5,
+            "retry must skip the saved first segment through LoadTrackingTranscriber"
         );
-        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            diarize_calls.load(Ordering::SeqCst),
+            1,
+            "retry must reuse saved diarization too"
+        );
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

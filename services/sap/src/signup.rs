@@ -23,9 +23,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
-use crate::auth::{
-    AdminAccess, AuthCaller, Caller, generate_api_key, hash_credential, tenant_scopes,
-};
+use crate::auth::{AdminAccess, AuthCaller, Caller, all_scopes, generate_api_key, hash_credential};
 use crate::config::{MAX_INVITE_TTL_SECONDS, MIN_INVITE_TTL_SECONDS, SignupConfig, SignupMode};
 use crate::email_messages::{
     EmailMessageError, enqueue_signup_verification_tx, enqueue_tenant_invite_tx,
@@ -614,7 +612,8 @@ pub(crate) async fn complete_signup_verification(
     };
     let key_id = ApiKeyId::new();
     let secret = generate_api_key("sapk_");
-    let mut scopes: Vec<String> = tenant_scopes().into_iter().collect();
+    // First sign-up credentials may grant app scopes to their own apps.
+    let mut scopes: Vec<String> = all_scopes().into_iter().collect();
     scopes.sort();
     let credential = NewSignupCredential {
         key_id,

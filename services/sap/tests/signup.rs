@@ -406,6 +406,13 @@ async fn invite_signup_presets_bounds_show_once_recovery_and_privacy() {
             .iter()
             .any(|scope| scope == "apps:manage")
     );
+    assert!(
+        credential["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|scope| scope == "audio:write")
+    );
     let tenant = server.store.get_tenant(tenant_id).await.unwrap().unwrap();
     assert_eq!(tenant.state, TenantState::Active);
     assert_eq!(tenant.name, invited_name);

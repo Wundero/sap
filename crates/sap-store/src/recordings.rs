@@ -1275,6 +1275,13 @@ pub async fn create_session_transcription_jobs_tx(
         86_400,
     )
     .await?;
+    Store::reserve_spend_in_tx(
+        tx,
+        owner.tenant_id,
+        quota_reservation,
+        rust_decimal::Decimal::ZERO,
+    )
+    .await?;
     let queue = policy
         .get("queue")
         .and_then(Value::as_str)

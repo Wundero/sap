@@ -1,6 +1,7 @@
 //! AWS cost price lookup (Price List API and Spot Price History), cache/outage
 //! fallback, and the background cost generation loop.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -524,6 +525,22 @@ pub async fn resolve_aws_rate(
     Err(format!(
         "AWS pricing client unavailable and no cached price for '{instance_type}' in '{region}'"
     ))
+}
+
+static CONFIGURED_PRICE_BOOK: OnceLock<PriceBook> = OnceLock::new();
+
+/// Installs the deployment cost price book used by spend reservations.
+pub fn install_price_book(book: PriceBook) {
+    let _ = CONFIGURED_PRICE_BOOK.set(book);
+}
+
+/// Returns the configured deployment price book, or an empty/default book.
+#[must_use]
+pub fn configured_price_book() -> PriceBook {
+    CONFIGURED_PRICE_BOOK
+        .get()
+        .cloned()
+        .unwrap_or_else(PriceBook::with_documented_aws)
 }
 
 /// Builds a pricing engine from base configuration and fresh/stale AWS cache.

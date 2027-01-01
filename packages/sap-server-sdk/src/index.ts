@@ -112,6 +112,8 @@ import type {
   RotateWebhookSecretResult,
   Session,
   SessionTranscript,
+  SetSpendLimitInput,
+  SpendLimit,
   Speaker,
   TranscribePolicy,
   TranscriptRevisions,
@@ -1059,6 +1061,37 @@ export function createSapClient(options: SapClientOptions) {
     },
   };
 
+  const spend = {
+    get(request: RequestOptions = {}): Promise<SpendLimit> {
+      return transport.request({
+        method: "GET",
+        path: "/v1/spend-limit",
+        options: request,
+      });
+    },
+    setLimit(
+      input: SetSpendLimitInput,
+      request: RequestOptions = {},
+    ): Promise<SpendLimit> {
+      return transport.request({
+        method: "PUT",
+        path: "/v1/spend-limit",
+        body: {
+          limit_usd: input.limit_usd ?? null,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        },
+        options: request,
+      });
+    },
+    removeLimit(request: RequestOptions = {}): Promise<SpendLimit> {
+      return transport.request({
+        method: "DELETE",
+        path: "/v1/spend-limit",
+        options: request,
+      });
+    },
+  };
+
   const webhooks = {
     async create(
       input: { url: string; event_types: WebhookEventType[] },
@@ -1295,6 +1328,7 @@ export function createSapClient(options: SapClientOptions) {
     sessions,
     speakers,
     conversations,
+    spend,
     webhooks,
     apps,
     limits,

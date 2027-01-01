@@ -17,6 +17,8 @@ pub const EVENT_TYPES: &[&str] = &[
     "job.failed",
     "session.closed",
     "transcript.ready",
+    "spend.limit.updated",
+    "spend.period.updated",
 ];
 
 /// A destination configured by an app.
@@ -800,6 +802,46 @@ pub async fn emit_webhook_event_tx(
     )
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
+    .bind(event_type)
+    .fetch_all(&mut **tx)
+    .await?;
+    for endpoint_id in endpoint_ids {
+        sqlx::query(
+            "INSERT INTO webhook_deliveries (id, event_id, endpoint_id) VALUES ($1, $2, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(event_id)
+        .bind(endpoint_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(event_id)
+}
+
+/// Inserts a tenant-scoped event delivered to every active endpoint in the tenant.
+pub async fn emit_tenant_webhook_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: sap_domain::TenantId,
+    event_type: &str,
+    data: Value,
+) -> Result<Uuid, StoreError> {
+    let event_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO webhook_events (id, tenant_id, app_id, event_type, data) \
+         VALUES ($1, $2, NULL, $3, $4)",
+    )
+    .bind(event_id)
+    .bind(tenant_id.0)
+    .bind(event_type)
+    .bind(data)
+    .execute(&mut **tx)
+    .await?;
+    let endpoint_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM webhook_endpoints \
+         WHERE tenant_id = $1 AND status = 'active' \
+           AND $2 = ANY(event_types)",
+    )
+    .bind(tenant_id.0)
     .bind(event_type)
     .fetch_all(&mut **tx)
     .await?;

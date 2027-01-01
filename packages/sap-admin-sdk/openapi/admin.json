@@ -3719,6 +3719,37 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "PendingSpendPeriodInfo": {
+        "properties": {
+          "effective_at": {
+            "type": "string"
+          },
+          "length": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_date": {
+            "type": "string"
+          },
+          "unit": {
+            "description": "Unit used by a tenant spend reset period.",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "length",
+          "unit",
+          "start_date",
+          "effective_at"
+        ],
+        "type": "object"
+      },
       "QuotaPolicyInfo": {
         "properties": {
           "app_id": {
@@ -3797,6 +3828,15 @@
           "id"
         ],
         "type": "object"
+      },
+      "ResetUnit": {
+        "description": "Unit used by a tenant spend reset period.",
+        "enum": [
+          "day",
+          "week",
+          "month"
+        ],
+        "type": "string"
       },
       "RevokedKey": {
         "properties": {
@@ -3921,6 +3961,58 @@
         ],
         "type": "object"
       },
+      "SetSpendLimitRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "limit_usd"
+        ],
+        "type": "object"
+      },
+      "SetSpendPeriodRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "length": {
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string"
+          },
+          "start_new_period_now": {
+            "type": "boolean"
+          },
+          "unit": {
+            "description": "Unit used by a tenant spend reset period.",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "length"
+        ],
+        "type": "object"
+      },
       "SettingChange": {
         "description": "One previewed setting change.",
         "properties": {
@@ -3975,6 +4067,146 @@
         },
         "required": [
           "sources"
+        ],
+        "type": "object"
+      },
+      "SpendDefaultsInfo": {
+        "properties": {
+          "admin_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "period_length": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "period_start_date": {
+            "type": "string"
+          },
+          "period_unit": {
+            "description": "Unit used by a tenant spend reset period.",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          },
+          "tenant_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "admin_limit_usd",
+          "tenant_limit_usd",
+          "period_unit",
+          "period_length",
+          "period_start_date",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SpendLimitInfo": {
+        "properties": {
+          "admin_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current_spend_usd": {
+            "type": "string"
+          },
+          "effective_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending_period": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PendingSpendPeriodInfo"
+              }
+            ]
+          },
+          "period": {
+            "$ref": "#/components/schemas/SpendPeriodInfo"
+          },
+          "reserved_spend_usd": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tenant_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "admin_limit_usd",
+          "tenant_limit_usd",
+          "effective_limit_usd",
+          "current_spend_usd",
+          "reserved_spend_usd",
+          "period",
+          "pending_period",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SpendPeriodInfo": {
+        "properties": {
+          "length": {
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_reset_at": {
+            "type": "string"
+          },
+          "period_start": {
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string"
+          },
+          "unit": {
+            "description": "Unit used by a tenant spend reset period.",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "length",
+          "unit",
+          "start_date",
+          "period_start",
+          "next_reset_at"
         ],
         "type": "object"
       },
@@ -4200,6 +4432,54 @@
         },
         "required": [
           "limit_value"
+        ],
+        "type": "object"
+      },
+      "UpdateSpendDefaultsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "apply_to_existing": {
+            "type": "boolean"
+          },
+          "period_length": {
+            "format": "int32",
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "period_start_date": {
+            "type": "string"
+          },
+          "period_unit": {
+            "description": "Unit used by a tenant spend reset period.",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "tenant_limit_usd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "admin_limit_usd",
+          "tenant_limit_usd",
+          "period_unit",
+          "period_length"
         ],
         "type": "object"
       },
@@ -8148,6 +8428,74 @@
         ]
       }
     },
+    "/v1/admin/spend-defaults": {
+      "get": {
+        "operationId": "getAdminSpendDefaults",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendDefaultsInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Get deployment spend defaults for new tenants",
+        "tags": [
+          "admin"
+        ]
+      },
+      "put": {
+        "operationId": "updateAdminSpendDefaults",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSpendDefaultsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendDefaultsInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Update deployment spend defaults for new tenants",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/tenants": {
       "get": {
         "operationId": "listTenants",
@@ -8646,6 +8994,147 @@
           }
         },
         "summary": "Replace per-tenant settings overrides",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/spend-limit": {
+      "get": {
+        "operationId": "getAdminSpendLimit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendLimitInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Get a tenant's spend limit, reset period, and current spend",
+        "tags": [
+          "admin"
+        ]
+      },
+      "put": {
+        "operationId": "setAdminSpendLimit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSpendLimitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendLimitInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Set or remove a tenant's admin spend maximum",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/spend-period": {
+      "put": {
+        "operationId": "setAdminSpendPeriod",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSpendPeriodRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpendLimitInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Change a tenant's spend reset period",
         "tags": [
           "admin"
         ]

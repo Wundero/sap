@@ -315,6 +315,27 @@ impl Caller {
         }
     }
 
+    /// Checks a tenant-level operation requiring one tenant scope.
+    pub fn require_tenant_scope(&self, scope: &str) -> Result<(), AuthError> {
+        self.require_tenant_any(&[scope])
+    }
+
+    /// Checks a tenant-level operation requiring at least one listed scope.
+    pub fn require_tenant_any(&self, scopes: &[&str]) -> Result<(), AuthError> {
+        if self.grant.is_some()
+            || self.role != Role::TenantAdmin
+            || self.tenant_id.is_none()
+            || self.app_id.is_some()
+        {
+            return Err(AuthError::Forbidden);
+        }
+        if scopes.iter().any(|scope| self.scopes.contains(*scope)) {
+            Ok(())
+        } else {
+            Err(AuthError::Forbidden)
+        }
+    }
+
     /// Returns whether this caller has permission for `action` without producing an error.
     #[must_use]
     pub fn allows(&self, action: Action) -> bool {

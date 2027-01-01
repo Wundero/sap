@@ -631,6 +631,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store.configure_tenant_default_limits(&defaults).await?;
     }
     sap_server::usage::install_ledger_sink(store.clone());
+    sap_server::costs::install_price_book(config.costs.clone());
     let telemetry_persister = tokio::spawn(sap_server::telemetry::run_performance_persister(
         store.clone(),
         telemetry.clone(),

@@ -105,18 +105,25 @@ export interface components {
     OidcIdentityInfo: { app_id: string | null; created_at: string; disabled_at: string | null; id: string; issuer: string; principal_id: string; role: string; scopes: Array<string>; tenant_id: string | null; };
     OidcIdentityList: { identities: Array<components["schemas"]["OidcIdentityInfo"]>; next_cursor?: string | null; };
     OpenApiDocument: Record<string, unknown>;
+    PendingSpendPeriodInfo: { effective_at: string; length: number; start_date: string; unit: "day" | "week" | "month"; };
     QuotaPolicyInfo: { app_id: string | null; created_at: string; dimension: string; id: string; limit_value: number; scope_kind: string; tenant_id: string; };
     QuotaPolicyList: { next_cursor?: string | null; policies: Array<components["schemas"]["QuotaPolicyInfo"]>; };
     QuotaUpdated: { id: string; updated: boolean; };
+    ResetUnit: "day" | "week" | "month";
     RevokedKey: { revoked: boolean; };
     RevokedOAuthClient: { revoked: boolean; };
     RotatedOAuthClient: { client: components["schemas"]["OAuthClientInfo"]; key?: null | components["schemas"]["OAuthClientKeyInfo"]; secret?: string | null; };
     RotateKey: { overlap_seconds?: number; };
     RotateOAuthClient: { jwk?: null | components["schemas"]["OAuthJwkInput"]; overlap_seconds?: number; };
     SetQuota: { app_id?: string | null; dimension: string; limit_value: number; tenant_id: string; user_ref?: string | null; };
+    SetSpendLimitRequest: { limit_usd: string | null; reason?: string; };
+    SetSpendPeriodRequest: { length: number; reason?: string; start_date?: string; start_new_period_now?: boolean; unit: "day" | "week" | "month"; };
     SettingChange: { after: unknown; before: unknown; key: string; locked: boolean; };
     SpeakerSourceInfo: { name: string; };
     SpeakerSourceList: { next_cursor?: string | null; sources: Array<components["schemas"]["SpeakerSourceInfo"]>; };
+    SpendDefaultsInfo: { admin_limit_usd: string | null; period_length: number; period_start_date: string; period_unit: "day" | "week" | "month"; tenant_limit_usd: string | null; updated_at: string; };
+    SpendLimitInfo: { admin_limit_usd: string | null; current_spend_usd: string; effective_limit_usd: string | null; pending_period: null | components["schemas"]["PendingSpendPeriodInfo"]; period: components["schemas"]["SpendPeriodInfo"]; reserved_spend_usd: string; tenant_id: string; tenant_limit_usd: string | null; updated_at: string; };
+    SpendPeriodInfo: { length: number; next_reset_at: string; period_start: string; start_date: string; unit: "day" | "week" | "month"; };
     TenantApiKeyInfo: { created_at: string; expires_at?: string | null; id: string; last_used_at?: string | null; principal_id: string; revoked_at?: string | null; role: string; scopes: Array<string>; };
     TenantApiKeyList: { keys: Array<components["schemas"]["TenantApiKeyInfo"]>; next_cursor?: string | null; };
     TenantInfo: { created_at: string; id: string; name: string; state: components["schemas"]["TenantState"]; updated_at: string; };
@@ -127,6 +134,7 @@ export interface components {
     UpdateKey: { expires_at?: string | null; scopes?: Array<string> | null; };
     UpdateOidcIdentity: { disabled?: boolean | null; role?: "member" | "viewer"; scopes?: Array<string> | null; };
     UpdateQuota: { limit_value: number; };
+    UpdateSpendDefaultsRequest: { admin_limit_usd: string | null; apply_to_existing?: boolean; period_length: number; period_start_date?: string; period_unit: "day" | "week" | "month"; reason?: string; tenant_limit_usd: string | null; };
     UpdateTenant: { name?: string | null; state?: "pending" | "active" | "suspended" | "deleting"; };
     ValidationOutcome: { changes: Array<components["schemas"]["SettingChange"]>; dangerous: components["schemas"]["DangerousChange"]; errors: Array<string>; valid: boolean; warnings: Array<string>; };
     };
@@ -1009,6 +1017,30 @@ export interface operations {
         200: { content: { "application/json": components["schemas"]["AdminSettingsStatus"] } };
         };
     };
+    getAdminSpendDefaults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["SpendDefaultsInfo"] } };
+        };
+    };
+    updateAdminSpendDefaults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["UpdateSpendDefaultsRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["SpendDefaultsInfo"] } };
+        };
+    };
     listTenants: {
         parameters: {
             query?: { state?: components["schemas"]["TenantState"]; limit?: number; cursor?: string; };
@@ -1139,6 +1171,42 @@ export interface operations {
         requestBody?: never;
         responses: {
         200: { content: { "application/json": components["schemas"]["DeletedResource"] } };
+        };
+    };
+    getAdminSpendLimit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["SpendLimitInfo"] } };
+        };
+    };
+    setAdminSpendLimit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["SetSpendLimitRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["SpendLimitInfo"] } };
+        };
+    };
+    setAdminSpendPeriod: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: { tenant_id: string; };
+            cookie?: never;
+        };
+        requestBody?: { content: { "application/json": components["schemas"]["SetSpendPeriodRequest"] } };
+        responses: {
+        200: { content: { "application/json": components["schemas"]["SpendLimitInfo"] } };
         };
     };
     suspendTenant: {

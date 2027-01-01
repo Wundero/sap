@@ -417,6 +417,11 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
                     }
                     Err(_) => continue,
                 }
+                if let Ok(Some(reset_at)) = state.store.spend_limit_reached(owner.tenant_id).await {
+                    let _ = finalize_recording(&state, owner, &record, None).await;
+                    crate::session::warn_spend_limit_and_close(socket, &reset_at).await;
+                    break;
+                }
                 match state.store.get_recording(owner, record.id).await {
                     Ok(Some(_)) => {}
                     Ok(None) => {

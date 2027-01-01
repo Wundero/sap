@@ -144,6 +144,7 @@ async fn create_tenant_tx(
         .bind(id.0)
         .execute(&mut **tx)
         .await?;
+    crate::spend::initialize_tenant_spend_tx(tx, id, chrono::Utc::now()).await?;
     for (dimension, limit) in defaults {
         sqlx::query(
             "INSERT INTO quota_policies \

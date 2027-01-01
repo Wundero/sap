@@ -490,6 +490,36 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getAdminSpendDefaults: {
+    operationId: "getAdminSpendDefaults",
+    method: "GET",
+    path: "/v1/admin/spend-defaults",
+    summary: "Get deployment spend defaults for new tenants",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getAdminSpendLimit: {
+    operationId: "getAdminSpendLimit",
+    method: "GET",
+    path: "/v1/admin/tenants/{tenant_id}/spend-limit",
+    summary: "Get a tenant's spend limit, reset period, and current spend",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getApp: {
     operationId: "getApp",
     method: "GET",
@@ -1360,6 +1390,36 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  setAdminSpendLimit: {
+    operationId: "setAdminSpendLimit",
+    method: "PUT",
+    path: "/v1/admin/tenants/{tenant_id}/spend-limit",
+    summary: "Set or remove a tenant's admin spend maximum",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  setAdminSpendPeriod: {
+    operationId: "setAdminSpendPeriod",
+    method: "PUT",
+    path: "/v1/admin/tenants/{tenant_id}/spend-period",
+    summary: "Change a tenant's spend reset period",
+    tag: "admin",
+    pathParams: ["tenant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   setQuota: {
     operationId: "setQuota",
     method: "POST",
@@ -1397,6 +1457,21 @@ export const operations = {
     summary: "Update a scoped admin credential",
     tag: "admin",
     pathParams: ["key_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  updateAdminSpendDefaults: {
+    operationId: "updateAdminSpendDefaults",
+    method: "PUT",
+    path: "/v1/admin/spend-defaults",
+    summary: "Update deployment spend defaults for new tenants",
+    tag: "admin",
+    pathParams: [],
     queryParams: [],
     headerParams: [],
     hasRequestBody: true,
@@ -1534,6 +1609,8 @@ export interface GeneratedClient {
   getAdminJob(...args: OperationArgs<"getAdminJob">): Promise<OperationResponse<"getAdminJob">>;
   getAdminModel(...args: OperationArgs<"getAdminModel">): Promise<OperationResponse<"getAdminModel">>;
   getAdminPerformance(...args: OperationArgs<"getAdminPerformance">): Promise<OperationResponse<"getAdminPerformance">>;
+  getAdminSpendDefaults(...args: OperationArgs<"getAdminSpendDefaults">): Promise<OperationResponse<"getAdminSpendDefaults">>;
+  getAdminSpendLimit(...args: OperationArgs<"getAdminSpendLimit">): Promise<OperationResponse<"getAdminSpendLimit">>;
   getApp(...args: OperationArgs<"getApp">): Promise<OperationResponse<"getApp">>;
   getDestination(...args: OperationArgs<"getDestination">): Promise<OperationResponse<"getDestination">>;
   getKey(...args: OperationArgs<"getKey">): Promise<OperationResponse<"getKey">>;
@@ -1592,9 +1669,12 @@ export interface GeneratedClient {
   rotateOAuthClient(...args: OperationArgs<"rotateOAuthClient">): Promise<OperationResponse<"rotateOAuthClient">>;
   rotateWorkerKey(...args: OperationArgs<"rotateWorkerKey">): Promise<OperationResponse<"rotateWorkerKey">>;
   saveSettings(...args: OperationArgs<"saveSettings">): Promise<OperationResponse<"saveSettings">>;
+  setAdminSpendLimit(...args: OperationArgs<"setAdminSpendLimit">): Promise<OperationResponse<"setAdminSpendLimit">>;
+  setAdminSpendPeriod(...args: OperationArgs<"setAdminSpendPeriod">): Promise<OperationResponse<"setAdminSpendPeriod">>;
   setQuota(...args: OperationArgs<"setQuota">): Promise<OperationResponse<"setQuota">>;
   suspendTenant(...args: OperationArgs<"suspendTenant">): Promise<OperationResponse<"suspendTenant">>;
   updateAdminCredential(...args: OperationArgs<"updateAdminCredential">): Promise<OperationResponse<"updateAdminCredential">>;
+  updateAdminSpendDefaults(...args: OperationArgs<"updateAdminSpendDefaults">): Promise<OperationResponse<"updateAdminSpendDefaults">>;
   updateApp(...args: OperationArgs<"updateApp">): Promise<OperationResponse<"updateApp">>;
   updateKey(...args: OperationArgs<"updateKey">): Promise<OperationResponse<"updateKey">>;
   updateOidcIdentity(...args: OperationArgs<"updateOidcIdentity">): Promise<OperationResponse<"updateOidcIdentity">>;
@@ -1711,6 +1791,8 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getAdminJob: (...args) => executeOperation(options, "getAdminJob", ...args),
     getAdminModel: (...args) => executeOperation(options, "getAdminModel", ...args),
     getAdminPerformance: (...args) => executeOperation(options, "getAdminPerformance", ...args),
+    getAdminSpendDefaults: (...args) => executeOperation(options, "getAdminSpendDefaults", ...args),
+    getAdminSpendLimit: (...args) => executeOperation(options, "getAdminSpendLimit", ...args),
     getApp: (...args) => executeOperation(options, "getApp", ...args),
     getDestination: (...args) => executeOperation(options, "getDestination", ...args),
     getKey: (...args) => executeOperation(options, "getKey", ...args),
@@ -1769,9 +1851,12 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     rotateOAuthClient: (...args) => executeOperation(options, "rotateOAuthClient", ...args),
     rotateWorkerKey: (...args) => executeOperation(options, "rotateWorkerKey", ...args),
     saveSettings: (...args) => executeOperation(options, "saveSettings", ...args),
+    setAdminSpendLimit: (...args) => executeOperation(options, "setAdminSpendLimit", ...args),
+    setAdminSpendPeriod: (...args) => executeOperation(options, "setAdminSpendPeriod", ...args),
     setQuota: (...args) => executeOperation(options, "setQuota", ...args),
     suspendTenant: (...args) => executeOperation(options, "suspendTenant", ...args),
     updateAdminCredential: (...args) => executeOperation(options, "updateAdminCredential", ...args),
+    updateAdminSpendDefaults: (...args) => executeOperation(options, "updateAdminSpendDefaults", ...args),
     updateApp: (...args) => executeOperation(options, "updateApp", ...args),
     updateKey: (...args) => executeOperation(options, "updateKey", ...args),
     updateOidcIdentity: (...args) => executeOperation(options, "updateOidcIdentity", ...args),

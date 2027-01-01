@@ -45,6 +45,7 @@ pub mod settings;
 pub mod shutdown;
 pub mod snippets;
 pub mod speaker_sources;
+pub mod spend;
 pub mod telemetry;
 pub mod tenant_api;
 pub mod tts;

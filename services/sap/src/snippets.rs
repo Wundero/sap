@@ -350,13 +350,17 @@ pub(crate) async fn add_sample(
         .get(&destination)
         .ok_or_else(|| ApiError::BadRequest(format!("unknown destination '{destination}'")))?;
     let user_ref = caller.user_ref().map(str::to_owned);
-    let reservation = crate::quotas::Reservation::create(
+    let expected_cost =
+        crate::spend::expected_embed_cost(&state, owner.tenant_id, bytes.len() as u64, &media_type)
+            .await;
+    let reservation = crate::quotas::Reservation::create_with_cost(
         &state,
         owner,
         user_ref.as_deref(),
         "uploaded_bytes_month",
         i64::try_from(bytes.len()).unwrap_or(i64::MAX),
         300,
+        expected_cost,
     )
     .await?;
     let audio_id = AudioObjectId::new();

@@ -11,6 +11,8 @@ import {
   JobCreatedEventDataSchema,
   JobEventDataSchema,
   SessionClosedEventDataSchema,
+  SpendLimitUpdatedEventDataSchema,
+  SpendPeriodUpdatedEventDataSchema,
   TranscriptReadyEventDataSchema,
   WebhookEndpointVerificationDataSchema,
   WebhookEventEnvelopeSchema,
@@ -25,6 +27,8 @@ const knownData: { [K in WebhookEventType]: ZodType<SapKnownEventMap[K]> } = {
   "job.failed": JobEventDataSchema,
   "session.closed": SessionClosedEventDataSchema,
   "transcript.ready": TranscriptReadyEventDataSchema,
+  "spend.limit.updated": SpendLimitUpdatedEventDataSchema,
+  "spend.period.updated": SpendPeriodUpdatedEventDataSchema,
 };
 
 export class WebhookError extends Error {

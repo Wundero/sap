@@ -490,6 +490,10 @@ pub(crate) enum WebhookEventType {
     SessionClosed,
     #[serde(rename = "transcript.ready")]
     TranscriptReady,
+    #[serde(rename = "spend.limit.updated")]
+    SpendLimitUpdated,
+    #[serde(rename = "spend.period.updated")]
+    SpendPeriodUpdated,
 }
 
 impl WebhookEventType {
@@ -502,6 +506,8 @@ impl WebhookEventType {
             Self::JobFailed => "job.failed",
             Self::SessionClosed => "session.closed",
             Self::TranscriptReady => "transcript.ready",
+            Self::SpendLimitUpdated => "spend.limit.updated",
+            Self::SpendPeriodUpdated => "spend.period.updated",
         }
     }
 }
@@ -583,6 +589,36 @@ pub(crate) struct TranscriptReadyEventData {
 pub(crate) struct WebhookEndpointVerificationData {
     #[schema(min_length = 1)]
     pub challenge: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpendLimitUpdatedEventData {
+    #[schema(min_length = 1)]
+    pub tenant_id: String,
+    #[schema(required = true)]
+    pub admin_limit_usd: Option<String>,
+    #[schema(required = true)]
+    pub tenant_limit_usd: Option<String>,
+    #[schema(required = true)]
+    pub effective_limit_usd: Option<String>,
+    #[schema(min_length = 1)]
+    pub next_reset_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SpendPeriodUpdatedEventData {
+    #[schema(min_length = 1)]
+    pub tenant_id: String,
+    #[schema(inline)]
+    pub period_unit: sap_domain::ResetUnit,
+    pub period_length: u32,
+    #[schema(min_length = 1)]
+    pub period_start: String,
+    #[schema(min_length = 1)]
+    pub next_reset_at: String,
+    pub start_new_period_now: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -1685,6 +1721,106 @@ pub(crate) struct AdminEmailSuppression {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AdminEmailSuppressionList {
     pub suppressions: Vec<AdminEmailSuppression>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SpendPeriodInfo {
+    pub length: u32,
+    #[schema(inline)]
+    pub unit: sap_domain::ResetUnit,
+    pub start_date: String,
+    pub period_start: String,
+    pub next_reset_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct PendingSpendPeriodInfo {
+    pub length: u32,
+    #[schema(inline)]
+    pub unit: sap_domain::ResetUnit,
+    pub start_date: String,
+    pub effective_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SpendLimitInfo {
+    pub tenant_id: Uuid,
+    #[schema(required = true)]
+    pub admin_limit_usd: Option<String>,
+    #[schema(required = true)]
+    pub tenant_limit_usd: Option<String>,
+    #[schema(required = true)]
+    pub effective_limit_usd: Option<String>,
+    pub current_spend_usd: String,
+    pub reserved_spend_usd: String,
+    pub period: SpendPeriodInfo,
+    #[schema(required = true)]
+    pub pending_period: Option<PendingSpendPeriodInfo>,
+    pub updated_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetSpendLimitRequest {
+    #[serde(default)]
+    #[schema(required = true)]
+    pub limit_usd: Option<String>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetSpendPeriodRequest {
+    #[schema(inline)]
+    pub unit: sap_domain::ResetUnit,
+    #[schema(minimum = 1, maximum = 10000)]
+    pub length: u32,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub start_new_period_now: bool,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SpendDefaultsInfo {
+    #[schema(required = true)]
+    pub admin_limit_usd: Option<String>,
+    #[schema(required = true)]
+    pub tenant_limit_usd: Option<String>,
+    #[schema(inline)]
+    pub period_unit: sap_domain::ResetUnit,
+    pub period_length: u32,
+    pub period_start_date: String,
+    pub updated_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateSpendDefaultsRequest {
+    #[serde(default)]
+    #[schema(required = true)]
+    pub admin_limit_usd: Option<String>,
+    #[serde(default)]
+    #[schema(required = true)]
+    pub tenant_limit_usd: Option<String>,
+    #[schema(inline)]
+    pub period_unit: sap_domain::ResetUnit,
+    #[schema(minimum = 1, maximum = 10000)]
+    pub period_length: u32,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub period_start_date: Option<String>,
+    #[serde(default)]
+    pub apply_to_existing: bool,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
 }
 
 pub(crate) struct BinaryBody;

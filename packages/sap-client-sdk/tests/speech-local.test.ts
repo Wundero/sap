@@ -457,6 +457,41 @@ test("explicit voice without a language derives its language", () => {
   });
 });
 
+test("voice-only selection picks the engine that owns the voice", async () => {
+  const builtIn = new SpeechRegistry();
+  expect(builtIn.select({ voice: "kokoro_ff_siwis" })).toMatchObject({
+    model: { id: MOONSHINE_MODEL_ID },
+    language: "fr",
+    voice: { id: "kokoro_ff_siwis" },
+  });
+  expect(builtIn.select({ voice: "default" })).toMatchObject({
+    model: { id: PHONON_MODEL_ID },
+    language: "en",
+    voice: { id: "default" },
+  });
+
+  const loads: string[] = [];
+  const engine = (id: string, voice: string): SpeechEngineDescriptor => ({
+    id,
+    name: id,
+    languages: ["en"],
+    voices: [{ id: voice, name: voice, language: "en", license: "MIT" }],
+    license: "MIT",
+    load: async () => {
+      loads.push(id);
+      return fakeSynthesizer();
+    },
+  });
+  const registry = createSpeechRegistry([
+    engine("first", "first-voice"),
+    engine("second", "second-voice"),
+  ]);
+  expect(registry.select({ voice: "second-voice" }).model.id).toBe("second");
+  await registry.load({ voice: "second-voice" });
+  expect(loads).toEqual(["second"]);
+  expect(() => registry.select({ voice: "missing" })).toThrow("has no voice 'missing'");
+});
+
 test("Phonon loader pins assets, defaults to CPU, cleans text, streams, and disposes", async () => {
   const entry = await fixtureEntry();
   const capture = captureRuntime();

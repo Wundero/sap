@@ -266,12 +266,21 @@ export class SpeechRegistry {
         );
       }
     } else if (requestedLanguage === undefined) {
-      const candidates = this.list().filter(
-        (candidate) => candidate.default === true && !engineIsNonCommercial(candidate),
-      );
+      const requestedVoice = options.voice;
       engine =
-        candidates.sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))[0] ??
-        this.list().find((candidate) => !engineIsNonCommercial(candidate));
+        requestedVoice === undefined
+          ? undefined
+          : this.list().find((candidate) =>
+              candidate.voices.some((voice) => voice.id === requestedVoice),
+            );
+      if (engine === undefined) {
+        const candidates = this.list().filter(
+          (candidate) => candidate.default === true && !engineIsNonCommercial(candidate),
+        );
+        engine =
+          candidates.sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))[0] ??
+          this.list().find((candidate) => !engineIsNonCommercial(candidate));
+      }
       if (engine === undefined) {
         throw new SpeechSynthesisError("no commercial speech engine is registered", {
           code: "unsupported_language",

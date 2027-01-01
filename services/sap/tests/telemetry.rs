@@ -73,7 +73,7 @@ fn wav_bytes() -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn api_trace_metrics_and_no_public_metrics_endpoint() {
+async fn api_trace_metrics_and_public_metrics_endpoint() {
     let _guard = GLOBAL_TEST_LOCK.lock().await;
     let telemetry = telemetry();
     let store = Store::connect(&test_db_url()).await.unwrap();
@@ -131,7 +131,7 @@ async fn api_trace_metrics_and_no_public_metrics_endpoint() {
         .send()
         .await
         .unwrap();
-    assert_eq!(metrics.status(), 404);
+    assert_eq!(metrics.status(), 200);
     let v1_metrics = client
         .get(format!("http://{address}/v1/metrics"))
         .send()

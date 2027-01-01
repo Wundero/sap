@@ -3,6 +3,9 @@
 The platform ships one `sap-server` image for both runtime roles, an x86-only GPU
 variant with the `transcribe-cpp` CUDA backend, and a Compose stack that includes the
 server, GPU worker, Postgres, SeaweedFS, and every model service.
+To measure speed and cost on a GPU before choosing a machine, see
+[gpu-benchmark.md](gpu-benchmark.md).
+
 For Kubernetes and EKS (including Karpenter GPU scheduling, workload identity,
 migration hooks, and model NetworkPolicies), see
 [platform-kubernetes.md](platform-kubernetes.md) and the chart in `charts/sap`.

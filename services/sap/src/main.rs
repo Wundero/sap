@@ -186,6 +186,24 @@ fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error
     }
 }
 
+async fn run_gpu_bench_command(
+    args: &[String],
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use sap_server::gpu_bench::{BenchOptions, USAGE, run};
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{USAGE}");
+        return Ok(());
+    }
+    let options = BenchOptions::parse(args).map_err(|error| format!("{error}\n\n{USAGE}"))?;
+    let report = run(&options).await?;
+    if let Some(output) = &options.output {
+        std::fs::write(output, serde_json::to_string_pretty(&report)?)
+            .map_err(|error| format!("cannot write {}: {error}", output.display()))?;
+    }
+    print!("{}", report.summary());
+    Ok(())
+}
+
 async fn run_models_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
     let command = args
         .first()
@@ -391,6 +409,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .into(),
             );
         }
+    }
+    if std::env::args().nth(1).as_deref() == Some("gpu-bench") {
+        init_tracing(Some("warn"), None);
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        if let Err(error) = run_gpu_bench_command(&args).await {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("models") {
         let args: Vec<String> = std::env::args().skip(2).collect();

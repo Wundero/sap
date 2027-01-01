@@ -389,6 +389,11 @@ impl Store {
     ) -> Result<(), StoreError> {
         validate_defaults(defaults)?;
         let mut tx = self.pool.begin().await?;
+        let dimensions: Vec<String> = defaults.iter().map(|(dim, _)| dim.clone()).collect();
+        sqlx::query("DELETE FROM tenant_default_limits WHERE NOT (dimension = ANY($1))")
+            .bind(&dimensions)
+            .execute(&mut *tx)
+            .await?;
         for (dimension, limit) in defaults {
             sqlx::query(
                 "INSERT INTO tenant_default_limits (dimension, limit_value) \
@@ -411,8 +416,18 @@ impl Store {
         dimension: &str,
         limit_value: i64,
     ) -> Result<(), StoreError> {
-        self.configure_tenant_default_limits(&[(dimension.to_owned(), limit_value)])
-            .await
+        validate_defaults(&[(dimension.to_owned(), limit_value)])?;
+        sqlx::query(
+            "INSERT INTO tenant_default_limits (dimension, limit_value) \
+             VALUES ($1, $2) \
+             ON CONFLICT (dimension) DO UPDATE SET \
+                 limit_value = EXCLUDED.limit_value, updated_at = now()",
+        )
+        .bind(dimension)
+        .bind(limit_value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Lists the deployment-wide defaults applied to new tenants.
@@ -733,7 +748,12 @@ async fn tenant_deletion_plan_tx(
     let chunk_keys = sqlx::query(
         "SELECT s.destination, c.object_key \
          FROM session_chunks c JOIN sessions s ON s.id = c.session_id \
-         WHERE c.tenant_id = $1 ORDER BY s.destination, c.object_key",
+         WHERE c.tenant_id = $1 \
+         UNION \
+         SELECT s.destination, c.object_key \
+         FROM session_audio_cache c JOIN sessions s ON s.id = c.session_id \
+         WHERE c.tenant_id = $1 \
+         ORDER BY 1, 2",
     )
     .bind(id.0)
     .fetch_all(&mut **tx)

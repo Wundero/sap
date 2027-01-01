@@ -136,6 +136,7 @@ async fn setup(lock_id: i64) -> TestServer {
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -970,6 +971,7 @@ async fn shadow_spawn_records_safe_summary() {
         b"audio".to_vec(),
         "audio/wav".into(),
         sap_processing::TranscribePolicy::default(),
+        None,
     );
     assert_eq!(selected, 1);
     let mut found = Vec::new();

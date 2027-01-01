@@ -4183,7 +4183,7 @@ dependencies = [
 
 [[package]]
 name = "onnx-diarization"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4204,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "onnx-parakeet"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4226,7 +4226,7 @@ dependencies = [
 
 [[package]]
 name = "onnx-whisper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -5530,7 +5530,7 @@ dependencies = [
 
 [[package]]
 name = "sap-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-stream",
  "async-trait",

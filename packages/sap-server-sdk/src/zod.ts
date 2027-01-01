@@ -325,7 +325,7 @@ export const CreateTurnSchema = z.object({
   text: z.string().min(1).regex(new RegExp("\\S"))
 }).strict();
 
-export const WebhookEventTypeSchema = z.enum(["job.created","job.started","job.succeeded","job.failed","session.closed","transcript.ready"]);
+export const WebhookEventTypeSchema = z.enum(["job.created","job.started","job.succeeded","job.failed","session.closed","transcript.ready","spend.limit.updated","spend.period.updated"]);
 
 export const CreateWebhookEndpointSchema = z.object({
   event_types: z.array(WebhookEventTypeSchema).min(1),
@@ -926,6 +926,13 @@ export const PanelEmailMessageRequestSchema = z.object({
   token: z.string().nullable().optional()
 }).strict();
 
+export const PendingSpendPeriodInfoSchema = z.object({
+  effective_at: z.string(),
+  length: z.number().int().min(0),
+  start_date: z.string(),
+  unit: z.enum(["day","week","month"])
+}).loose();
+
 export const PolicyInputSchema = z.object({
   align_words: z.boolean().optional(),
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
@@ -1056,6 +1063,8 @@ export const RegistrationTokenPageSchema = z.object({
   next_cursor: z.uuid().nullable().optional()
 }).loose();
 
+export const ResetUnitSchema = z.enum(["day","week","month"]);
+
 export const RetryRecordingTranscriptionSchema = z.object({
   policy: TranscribePolicySchema.optional()
 }).strict();
@@ -1132,6 +1141,11 @@ export const SessionTranscriptSchema = z.object({
   transcripts: z.array(SessionTranscriptEntrySchema)
 }).loose();
 
+export const SetSpendLimitRequestSchema = z.object({
+  limit_usd: z.string().nullable(),
+  reason: z.string().optional()
+}).strict();
+
 export const SpeakerSchema = z.object({
   candidate_names: CandidateNamesSchema,
   display_name: z.string().nullable(),
@@ -1144,6 +1158,43 @@ export const SpeakerSchema = z.object({
     size_bytes: z.number().int()
   }).loose())
 }).loose();
+
+export const SpendPeriodInfoSchema = z.object({
+  length: z.number().int().min(0),
+  next_reset_at: z.string(),
+  period_start: z.string(),
+  start_date: z.string(),
+  unit: z.enum(["day","week","month"])
+}).loose();
+
+export const SpendLimitInfoSchema = z.object({
+  admin_limit_usd: z.string().nullable(),
+  current_spend_usd: z.string(),
+  effective_limit_usd: z.string().nullable(),
+  pending_period: PendingSpendPeriodInfoSchema.nullable(),
+  period: SpendPeriodInfoSchema,
+  reserved_spend_usd: z.string(),
+  tenant_id: z.uuid(),
+  tenant_limit_usd: z.string().nullable(),
+  updated_at: z.string()
+}).loose();
+
+export const SpendLimitUpdatedEventDataSchema = z.object({
+  admin_limit_usd: z.string().nullable(),
+  effective_limit_usd: z.string().nullable(),
+  next_reset_at: z.string().min(1),
+  tenant_id: z.string().min(1),
+  tenant_limit_usd: z.string().nullable()
+}).strict();
+
+export const SpendPeriodUpdatedEventDataSchema = z.object({
+  next_reset_at: z.string().min(1),
+  period_length: z.number().int().min(0),
+  period_start: z.string().min(1),
+  period_unit: z.enum(["day","week","month"]),
+  start_new_period_now: z.boolean(),
+  tenant_id: z.string().min(1)
+}).strict();
 
 export const TrackRelationshipSchema = z.object({
   local: TrackRefSchema,

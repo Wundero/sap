@@ -9,6 +9,7 @@ mod oauth;
 mod recording;
 mod session;
 mod speakers;
+pub mod spend;
 mod transcript;
 mod usage;
 
@@ -48,6 +49,10 @@ pub use speakers::{
     MAX_CANDIDATE_NAME_CHARS, MAX_CANDIDATE_NAMES, MAX_CANDIDATE_NAMES_TOTAL_CHARS,
     MAX_CHANNEL_SPEAKERS, MAX_SPEAKER_ID_BYTES, MAX_SPEAKER_IDS, MAX_SPEAKER_LABEL_CHARS,
     MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
+};
+pub use spend::{
+    MAX_RESET_PERIOD_LENGTH, ResetPeriodError, ResetSchedule, ResetUnit, advance_period,
+    next_period_start, period_containing, utc_midnight,
 };
 pub use transcript::{
     ContestedSpan, EchoInfo, FlagReason, InventedTextRemovals, LanguageEvidence, LanguageSource,

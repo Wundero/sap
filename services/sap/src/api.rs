@@ -303,6 +303,11 @@ fn register_non_admin_protected_routes(
             put: crate::email_messages::update_contact_preferences
         ],
         "/v1/email/messages" => [post: crate::email_messages::send_panel_message],
+        "/v1/spend-limit" => [
+            get: crate::spend::get_spend_limit,
+            put: crate::spend::set_spend_limit,
+            delete: crate::spend::delete_spend_limit
+        ],
     )
 }
 
@@ -443,6 +448,17 @@ fn register_admin_protected_routes(
             post: crate::admin_ops::rollback_admin_model
         ],
         "/v1/admin/cluster" => [get: crate::admin_ops::get_admin_cluster_state],
+        "/v1/admin/tenants/{tenant_id}/spend-limit" => [
+            get: crate::spend::get_admin_spend_limit,
+            put: crate::spend::set_admin_spend_limit
+        ],
+        "/v1/admin/tenants/{tenant_id}/spend-period" => [
+            put: crate::spend::set_admin_spend_period
+        ],
+        "/v1/admin/spend-defaults" => [
+            get: crate::spend::get_admin_spend_defaults,
+            put: crate::spend::update_admin_spend_defaults
+        ],
         "/v1/admin/settings" => [
             get: crate::admin_settings::get_settings,
             post: crate::admin_settings::save_settings
@@ -897,13 +913,20 @@ async fn upload_audio(
         .filter(|value| *value >= 0)
         .ok_or_else(|| ApiError::BadRequest("content-length is required".into()))?;
     let user_ref = caller.user_ref().map(str::to_owned);
-    let reservation = crate::quotas::Reservation::create(
+    let expected_cost = crate::spend::expected_upload_cost(
+        &state,
+        owner.tenant_id,
+        u64::try_from(content_length).unwrap_or(0),
+    )
+    .await;
+    let reservation = crate::quotas::Reservation::create_with_cost(
         &state,
         owner,
         user_ref.as_deref(),
         "uploaded_bytes_month",
         content_length,
         300,
+        expected_cost,
     )
     .await?;
     let audio_store = state
@@ -1125,6 +1148,7 @@ async fn create_job(
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
     let user_ref = caller.user_ref().map(str::to_owned);
+    let expected_cost = crate::spend::expected_job_cost(&state, owner, request.audio_id).await;
     let Some(key) = key else {
         let reservation_id = Uuid::now_v7();
         let sinks = state.audit.sink_names();
@@ -1134,7 +1158,7 @@ async fn create_job(
             .begin()
             .await
             .map_err(sap_store::StoreError::from)?;
-        sap_store::reserve_quota_in_tx(
+        sap_store::reserve_quota_in_tx_with_spend(
             &mut tx,
             reservation_id,
             owner,
@@ -1144,6 +1168,7 @@ async fn create_job(
                 amount: 1,
             }],
             86_400,
+            expected_cost,
         )
         .await?;
         let id = sap_store::create_job_in_tx_with_user_ref(
@@ -1175,7 +1200,7 @@ async fn create_job(
             let sinks = sinks.clone();
             let user_ref = user_ref.clone();
             Box::pin(async move {
-                sap_store::reserve_quota_in_tx(
+                sap_store::reserve_quota_in_tx_with_spend(
                     tx,
                     reservation_id,
                     owner,
@@ -1185,6 +1210,7 @@ async fn create_job(
                         amount: 1,
                     }],
                     86_400,
+                    expected_cost,
                 )
                 .await?;
                 let id = sap_store::create_job_in_tx_with_user_ref(
@@ -1280,6 +1306,8 @@ pub(crate) enum ApiError {
         retry_at: Option<String>,
         hard: bool,
     },
+    #[error("spend limit exceeded; resets at {reset_at}")]
+    SpendLimitExceeded { reset_at: String },
     #[error("rate limited")]
     RateLimited,
     #[error("dollar amounts are disabled on this deployment")]
@@ -1308,6 +1336,9 @@ impl From<sap_store::StoreError> for ApiError {
                 retry_at,
                 hard,
             },
+            sap_store::StoreError::SpendLimitExceeded { reset_at } => {
+                Self::SpendLimitExceeded { reset_at }
+            }
             sap_store::StoreError::Database(error) => {
                 if let Some(message) = error.as_database_error().map(|db| db.message())
                     && let Some(dimension) = message.strip_prefix("quota_exceeded:")
@@ -1364,6 +1395,14 @@ impl IntoResponse for ApiError {
                 }
                 response
             }
+            Self::SpendLimitExceeded { reset_at } => (
+                StatusCode::PAYMENT_REQUIRED,
+                Json(json!({
+                    "error": "spend_limit_exceeded",
+                    "reset_at": reset_at,
+                })),
+            )
+                .into_response(),
             Self::RateLimited => {
                 let mut response = (
                     StatusCode::TOO_MANY_REQUESTS,
@@ -1401,6 +1440,7 @@ impl IntoResponse for ApiError {
                         )
                     }
                     Self::QuotaExceeded { .. }
+                    | Self::SpendLimitExceeded { .. }
                     | Self::RateLimited
                     | Self::DollarAmountsDisabled => unreachable!(),
                 };

@@ -141,14 +141,16 @@ pub(crate) async fn create_conversation(
         None,
     )
     .await?;
+    let expected_live_cost = crate::spend::expected_live_cost(&state, owner.tenant_id).await;
     let Some(key) = key else {
-        let reservation = crate::quotas::Reservation::create(
+        let reservation = crate::quotas::Reservation::create_with_cost(
             &state,
             owner,
             grant_user_ref.as_deref(),
             "concurrent_live_sessions",
             1,
             86_400,
+            expected_live_cost,
         )
         .await?;
         let (session_id, id) = match state
@@ -233,7 +235,7 @@ pub(crate) async fn create_conversation(
             let sinks = sinks.clone();
             let grant_user_ref = grant_user_ref.clone();
             Box::pin(async move {
-                sap_store::reserve_quota_in_tx(
+                sap_store::reserve_quota_in_tx_with_spend(
                     tx,
                     reservation_id,
                     owner,
@@ -243,6 +245,7 @@ pub(crate) async fn create_conversation(
                         amount: 1,
                     }],
                     86_400,
+                    expected_live_cost,
                 )
                 .await?;
                 sap_store::create_session_tx(
@@ -882,13 +885,15 @@ pub(crate) async fn turn_audio(
     let language = conversation.config.get("language").and_then(Value::as_str);
     let user_ref = caller.user_ref().map(str::to_owned);
     let characters = turn.assistant_text.chars().count();
-    let reservation = crate::quotas::Reservation::create(
+    let expected_cost = crate::spend::expected_tts_cost(&state, owner.tenant_id, characters).await;
+    let reservation = crate::quotas::Reservation::create_with_cost(
         &state,
         owner,
         user_ref.as_deref(),
         "tts_characters_month",
         i64::try_from(characters).unwrap_or(i64::MAX),
         300,
+        expected_cost,
     )
     .await?;
     let result = tts
@@ -1148,6 +1153,11 @@ pub(crate) async fn handle_conversation_socket<S: crate::forward::LiveSocket>(
                 Ok(false)
             ) {
                 crate::session::close_for_inactive_tenant(socket).await;
+                break;
+            }
+            if let Ok(Some(reset_at)) = state.store.spend_limit_reached(owner.tenant_id).await {
+                let _ = state.store.close_session(owner, session.id).await;
+                crate::session::warn_spend_limit_and_close(socket, &reset_at).await;
                 break;
             }
         }

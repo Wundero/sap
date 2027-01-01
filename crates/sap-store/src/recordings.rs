@@ -1284,6 +1284,14 @@ pub async fn create_session_transcription_jobs_tx(
         86_400,
     )
     .await?;
+    Store::reserve_spend_in_tx(
+        tx,
+        owner.tenant_id,
+        quota_reservation,
+        rust_decimal::Decimal::ZERO,
+        false,
+    )
+    .await?;
     let source: Option<String> = sqlx::query_scalar(
         "SELECT source FROM recordings \
          WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",

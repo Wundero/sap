@@ -11,6 +11,7 @@ hmac.workspace = true
 sap-domain = { path = "../sap-domain" }
 sap-telemetry = { path = "../sap-telemetry" }
 rust_decimal.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

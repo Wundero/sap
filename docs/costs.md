@@ -251,3 +251,15 @@ bill. The comparison plan for a deployment is:
 Any observed residual should be recorded in a discovery note with the bill
 period and configuration, rather than claiming this slice ran a live bill
 comparison.
+
+## Spend limits and expected-cost reservations (#124)
+
+Each tenant has an optional admin maximum and an optional tenant self-limit; the
+lower non-null value applies and `NULL` means unlimited. Current spend sums
+attributed, non-admin-only `cost_records.tenant_price_usd` (markup included) in
+the tenant's configured UTC reset period. Overhead, idle, email and missing-price
+records never count. New work reserves expected tenant price on its existing
+quota reservation using the operation estimators; concurrent starts serialize on
+the tenant spend row. Because cost facts are generated periodically, a short
+window exists between a reservation releasing at completion and its cost record
+being generated, and accepted work can still finish slightly over the limit.

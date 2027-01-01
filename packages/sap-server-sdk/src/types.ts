@@ -445,6 +445,40 @@ export interface CreatedTurn {
   audio_url: string;
 }
 
+export type SpendResetUnit = "day" | "week" | "month";
+
+export interface SpendPeriodInfo {
+  length: number;
+  unit: SpendResetUnit;
+  start_date: string;
+  period_start: string;
+  next_reset_at: string;
+}
+
+export interface PendingSpendPeriodInfo {
+  length: number;
+  unit: SpendResetUnit;
+  start_date: string;
+  effective_at: string;
+}
+
+export interface SpendLimit {
+  tenant_id: string;
+  admin_limit_usd: string | null;
+  tenant_limit_usd: string | null;
+  effective_limit_usd: string | null;
+  current_spend_usd: string;
+  reserved_spend_usd: string;
+  period: SpendPeriodInfo;
+  pending_period: PendingSpendPeriodInfo | null;
+  updated_at: string;
+}
+
+export interface SetSpendLimitInput {
+  limit_usd?: string | null;
+  reason?: string | null;
+}
+
 export const WEBHOOK_EVENT_TYPES = [
   "job.created",
   "job.started",
@@ -452,6 +486,8 @@ export const WEBHOOK_EVENT_TYPES = [
   "job.failed",
   "session.closed",
   "transcript.ready",
+  "spend.limit.updated",
+  "spend.period.updated",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
@@ -485,6 +521,21 @@ export interface SapKnownEventMap {
   "job.failed": { job_id: string };
   "session.closed": { session_id: string };
   "transcript.ready": { transcript_id: string; job_id: string };
+  "spend.limit.updated": {
+    tenant_id: string;
+    admin_limit_usd: string | null;
+    tenant_limit_usd: string | null;
+    effective_limit_usd: string | null;
+    next_reset_at: string;
+  };
+  "spend.period.updated": {
+    tenant_id: string;
+    period_unit: SpendResetUnit;
+    period_length: number;
+    period_start: string;
+    next_reset_at: string;
+    start_new_period_now: boolean;
+  };
 }
 
 export type SapKnownEvent = {

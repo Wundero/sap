@@ -729,6 +729,45 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
             "indicators",
         ],
     ),
+    (
+        "SpendPeriodInfo",
+        &[
+            "length",
+            "unit",
+            "start_date",
+            "period_start",
+            "next_reset_at",
+        ],
+    ),
+    (
+        "PendingSpendPeriodInfo",
+        &["length", "unit", "start_date", "effective_at"],
+    ),
+    (
+        "SpendLimitInfo",
+        &[
+            "tenant_id",
+            "admin_limit_usd",
+            "tenant_limit_usd",
+            "effective_limit_usd",
+            "current_spend_usd",
+            "reserved_spend_usd",
+            "period",
+            "pending_period",
+            "updated_at",
+        ],
+    ),
+    (
+        "SpendDefaultsInfo",
+        &[
+            "admin_limit_usd",
+            "tenant_limit_usd",
+            "period_unit",
+            "period_length",
+            "period_start_date",
+            "updated_at",
+        ],
+    ),
 ];
 
 /// Returns whether an audit detail key is safe to return to admins.
@@ -810,6 +849,25 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "stored_bytes"
             | "ws_connections"
             | "requests_per_minute"
+            | "admin_limit_usd"
+            | "tenant_limit_usd"
+            | "effective_limit_usd"
+            | "current_spend_usd"
+            | "reserved_spend_usd"
+            | "period"
+            | "pending_period"
+            | "period_unit"
+            | "period_length"
+            | "period_start"
+            | "period_start_date"
+            | "next_reset_at"
+            | "start_date"
+            | "effective_at"
+            | "unit"
+            | "length"
+            | "updated_at"
+            | "apply_to_existing"
+            | "start_new_period_now"
     ) || (key == "name" && target_type == "tenant")
 }
 

@@ -1,5 +1,6 @@
 //! API helpers for durable quota accounting.
 
+use rust_decimal::Decimal;
 use sap_domain::ResourceOwner;
 use sap_store::QuotaRequest;
 use uuid::Uuid;
@@ -44,7 +45,17 @@ pub(crate) async fn reserve_llm_tokens(
     input: &str,
 ) -> Result<Reservation, ApiError> {
     let estimate = estimate_llm_tokens(input, "").max(1);
-    Reservation::create(state, owner, user_ref, "llm_tokens_month", estimate, 300).await
+    let expected = crate::spend::expected_chat_cost(state, owner.tenant_id, estimate).await;
+    Reservation::create_with_cost(
+        state,
+        owner,
+        user_ref,
+        "llm_tokens_month",
+        estimate,
+        300,
+        expected,
+    )
+    .await
 }
 
 /// Reservation guard used by operations that learn their actual amount after work.
@@ -77,6 +88,40 @@ impl Reservation {
                     amount,
                 }],
                 ttl_seconds.max(1),
+            )
+            .await?;
+        Ok(Self {
+            state: state.clone(),
+            id,
+            dimension: dimension.to_owned(),
+            settled: false,
+        })
+    }
+
+    /// Creates a reservation that also reserves expected tenant spend.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn create_with_cost(
+        state: &AppState,
+        owner: ResourceOwner,
+        user_ref: Option<&str>,
+        dimension: &str,
+        amount: i64,
+        ttl_seconds: i64,
+        expected_tenant_price_usd: Decimal,
+    ) -> Result<Self, ApiError> {
+        let id = Uuid::now_v7();
+        state
+            .store
+            .reserve_quota_with_spend(
+                id,
+                owner,
+                user_ref,
+                &[QuotaRequest {
+                    dimension: dimension.to_owned(),
+                    amount,
+                }],
+                ttl_seconds.max(1),
+                expected_tenant_price_usd,
             )
             .await?;
         Ok(Self {

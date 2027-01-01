@@ -1,5 +1,6 @@
 //! Durable quota reservations, usage ledger, and database rate limits.
 
+use rust_decimal::Decimal;
 use sap_domain::{ResourceOwner, TenantId};
 use sqlx::Row;
 use uuid::Uuid;
@@ -97,6 +98,31 @@ impl Store {
     ) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
         reserve_quota_in_tx(&mut tx, id, owner, user_ref, requests, ttl_seconds).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Reserves quota and expected tenant spend before creating new work.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reserve_quota_with_spend(
+        &self,
+        id: Uuid,
+        owner: ResourceOwner,
+        user_ref: Option<&str>,
+        requests: &[QuotaRequest],
+        ttl_seconds: i64,
+        expected_tenant_price_usd: Decimal,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        reserve_quota_in_tx(&mut tx, id, owner, user_ref, requests, ttl_seconds).await?;
+        Store::reserve_spend_in_tx(
+            &mut tx,
+            owner.tenant_id,
+            id,
+            expected_tenant_price_usd,
+            true,
+        )
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -351,6 +377,22 @@ pub async fn reserve_quota_in_tx(
             .await?;
         }
     }
+    Ok(())
+}
+
+/// Reserves quota and expected tenant spend inside an existing transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn reserve_quota_in_tx_with_spend(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
+    requests: &[QuotaRequest],
+    ttl_seconds: i64,
+    expected_tenant_price_usd: Decimal,
+) -> Result<(), StoreError> {
+    reserve_quota_in_tx(tx, id, owner, user_ref, requests, ttl_seconds).await?;
+    Store::reserve_spend_in_tx(tx, owner.tenant_id, id, expected_tenant_price_usd, true).await?;
     Ok(())
 }
 

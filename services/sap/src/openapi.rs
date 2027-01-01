@@ -115,7 +115,11 @@ use crate::auth::{Action, AuthCaller};
         crate::email_messages::update_contact_preferences,
         crate::email_messages::send_panel_message,
         crate::email_messages::confirm_email_verification,
-        crate::email_messages::unsubscribe_email
+        crate::email_messages::unsubscribe_email,
+        crate::spend::get_spend_limit,
+        crate::spend::set_spend_limit,
+        crate::spend::delete_spend_limit
+
     ),
     components(schemas(
         crate::api::CreateJob,
@@ -192,6 +196,8 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::RotateWebhookSecretResult,
         crate::wire::Session,
         crate::wire::SessionClosedEventData,
+        crate::wire::SpendLimitUpdatedEventData,
+        crate::wire::SpendPeriodUpdatedEventData,
         crate::wire::SessionTranscript,
         crate::wire::SessionTranscriptEntry,
         crate::wire::SpeakerRecord,
@@ -273,7 +279,13 @@ use crate::auth::{Action, AuthCaller};
         crate::email_messages::EmailVerificationConfirmRequest,
         crate::email_messages::EmailVerificationConfirmed,
         crate::email_messages::EmailUnsubscribeRequest,
-        crate::email_messages::EmailUnsubscribed
+        crate::email_messages::EmailUnsubscribed,
+        crate::wire::SpendPeriodInfo,
+        crate::wire::PendingSpendPeriodInfo,
+        crate::wire::SpendLimitInfo,
+        crate::wire::SetSpendLimitRequest,
+        sap_domain::ResetUnit
+
     )),
     modifiers(&ApiContract)
 )]
@@ -358,6 +370,11 @@ pub(crate) struct PublicApi;
         crate::admin_ops::promote_admin_model,
         crate::admin_ops::rollback_admin_model,
         crate::admin_ops::get_admin_cluster_state,
+        crate::spend::get_admin_spend_limit,
+        crate::spend::set_admin_spend_limit,
+        crate::spend::set_admin_spend_period,
+        crate::spend::get_admin_spend_defaults,
+        crate::spend::update_admin_spend_defaults,
         crate::admin_settings::get_settings,
         crate::admin_settings::save_settings,
         crate::admin_settings::preview_settings,
@@ -487,6 +504,15 @@ pub(crate) struct PublicApi;
         crate::wire::AdminEmailStatsRow,
         crate::wire::AdminEmailSuppression,
         crate::wire::AdminEmailSuppressionList,
+        crate::wire::SpendPeriodInfo,
+        crate::wire::PendingSpendPeriodInfo,
+        crate::wire::SpendLimitInfo,
+        crate::wire::SetSpendLimitRequest,
+        crate::wire::SetSpendPeriodRequest,
+        crate::wire::SpendDefaultsInfo,
+        crate::wire::UpdateSpendDefaultsRequest,
+        sap_domain::ResetUnit,
+
         crate::settings::ValidationOutcome,
         crate::settings::SettingChange,
         crate::settings::DangerousChange,

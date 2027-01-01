@@ -343,13 +343,15 @@ pub(crate) async fn tts_stream(
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
     let user_ref = caller.user_ref().map(str::to_owned);
     let characters = request.text.chars().count();
-    let reservation = crate::quotas::Reservation::create(
+    let expected_cost = crate::spend::expected_tts_cost(&state, owner.tenant_id, characters).await;
+    let reservation = crate::quotas::Reservation::create_with_cost(
         &state,
         owner,
         user_ref.as_deref(),
         "tts_characters_month",
         i64::try_from(characters).unwrap_or(i64::MAX),
         300,
+        expected_cost,
     )
     .await?;
     let result = tts
@@ -616,13 +618,15 @@ pub(crate) async fn tts_stream_existing(
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
     let user_ref = caller.user_ref().map(str::to_owned);
     let characters = request.text.chars().count();
-    let reservation = crate::quotas::Reservation::create(
+    let expected_cost = crate::spend::expected_tts_cost(&state, owner.tenant_id, characters).await;
+    let reservation = crate::quotas::Reservation::create_with_cost(
         &state,
         owner,
         user_ref.as_deref(),
         "tts_characters_month",
         i64::try_from(characters).unwrap_or(i64::MAX),
         300,
+        expected_cost,
     )
     .await?;
     let result = tts

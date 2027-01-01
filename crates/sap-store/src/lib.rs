@@ -26,6 +26,8 @@ mod tenant_reporting;
 mod tenants;
 mod webhooks;
 
+mod spend;
+
 pub use admin::{
     AdminAuditFilter, AdminAuditRecord, AdminKeyFilter, AdminKeyRecord, AppRecord, NewAdminAudit,
     OidcIdentityRecord, QuotaPolicyFilter, QuotaPolicyRecord,
@@ -74,7 +76,9 @@ pub use ops::{
     AdminWorkQueueRecord, AdminWorkerRecord, NewAdminModelEvaluation, NewAdminShadowResult,
 };
 pub use performance::{QueueDepth, record_queue_depths};
-pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
+pub use quotas::{
+    QuotaRequest, RateLimitDecision, reserve_quota_in_tx, reserve_quota_in_tx_with_spend,
+};
 pub use reporting::{
     AdminCostFilter, AdminCostGroup, AdminCostRow, AdminCostTotals, AdminMachineCostFilter,
     AdminMachineCostRow, AdminOverheadFilter, AdminOverheadRow, AdminPerformanceData,
@@ -84,6 +88,10 @@ pub use reporting::{
 pub use settings::{
     ModelEvaluationGateRecord, NewSettingsVersion, SettingsAlertRecord, SettingsNodeRecord,
     SettingsVersionRecord, TenantSettingOverrideRecord,
+};
+pub use spend::{
+    PendingSpendPeriod, SpendDefaultsInput, TenantSpendDefaults, TenantSpendRecord,
+    TenantSpendStatus,
 };
 pub use storage::{
     MultipartUploadRecord, NetworkTransfer, StorageDeletionOutcome, StorageDeletionSource,
@@ -167,6 +175,12 @@ pub enum StoreError {
         retry_at: Option<String>,
         /// True for a permanent zero-limit policy.
         hard: bool,
+    },
+    /// The tenant's spend limit has been reached.
+    #[error("spend limit exceeded; resets at {reset_at}")]
+    SpendLimitExceeded {
+        /// RFC 3339 UTC reset time of the current spend period.
+        reset_at: String,
     },
 }
 

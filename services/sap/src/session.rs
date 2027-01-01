@@ -113,17 +113,19 @@ pub(crate) async fn create_session(
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
+    let expected_cost = crate::spend::expected_live_cost(&state, owner.tenant_id).await;
     let Some(key) = key else {
         let mut audit_records =
             crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None)
                 .await?;
-        let reservation = crate::quotas::Reservation::create(
+        let reservation = crate::quotas::Reservation::create_with_cost(
             &state,
             owner,
             user_ref.as_deref(),
             "concurrent_live_sessions",
             1,
             86_400,
+            expected_cost,
         )
         .await?;
         let (id, recording_id) = state
@@ -188,7 +190,7 @@ pub(crate) async fn create_session(
             let sinks = sinks.clone();
             let user_ref = user_ref.clone();
             Box::pin(async move {
-                sap_store::reserve_quota_in_tx(
+                sap_store::reserve_quota_in_tx_with_spend(
                     tx,
                     reservation_id,
                     owner,
@@ -198,6 +200,7 @@ pub(crate) async fn create_session(
                         amount: 1,
                     }],
                     86_400,
+                    expected_cost,
                 )
                 .await?;
                 sap_store::create_session_tx(
@@ -436,6 +439,27 @@ pub(crate) async fn send_reconnect<S: crate::forward::LiveSocket>(socket: &mut S
         .await
         .is_ok()
     {
+        let _ = socket.send(Message::Close(None)).await;
+    }
+}
+
+pub(crate) async fn warn_spend_limit_and_close<S: crate::forward::LiveSocket>(
+    socket: &mut S,
+    reset_at: &str,
+) {
+    if send(
+        socket,
+        json!({
+            "type": "warning",
+            "code": "spend_limit_exceeded",
+            "message": "spend limit reached; closing session",
+            "reset_at": reset_at,
+        }),
+    )
+    .await
+    .is_ok()
+    {
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let _ = socket.send(Message::Close(None)).await;
     }
 }

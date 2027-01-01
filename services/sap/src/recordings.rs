@@ -172,16 +172,22 @@ pub(crate) async fn create_recording(
         None,
     )
     .await?;
+    let expected_live_cost = if request.source == RecordingSource::Live {
+        crate::spend::expected_live_cost(&state, owner.tenant_id).await
+    } else {
+        rust_decimal::Decimal::ZERO
+    };
     let Some(key) = key else {
         let live_reservation = if request.source == RecordingSource::Live {
             Some(
-                crate::quotas::Reservation::create(
+                crate::quotas::Reservation::create_with_cost(
                     &state,
                     owner,
                     grant_user_ref.as_deref(),
                     "concurrent_live_sessions",
                     1,
                     86_400,
+                    expected_live_cost,
                 )
                 .await?,
             )
@@ -296,7 +302,7 @@ pub(crate) async fn create_recording(
             let sinks = sinks.clone();
             Box::pin(async move {
                 if let Some(reservation_id) = live_reservation_id {
-                    sap_store::reserve_quota_in_tx(
+                    sap_store::reserve_quota_in_tx_with_spend(
                         tx,
                         reservation_id,
                         owner,
@@ -306,6 +312,7 @@ pub(crate) async fn create_recording(
                             amount: 1,
                         }],
                         86_400,
+                        expected_live_cost,
                     )
                     .await?;
                 }

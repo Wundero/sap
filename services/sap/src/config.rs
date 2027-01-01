@@ -234,7 +234,8 @@ pub struct ModelPipelineConfig {
     /// Loudness second-check thresholds used when earshot finds no speech.
     pub speech_second_check: LoudnessConfig,
     /// Whether invented model output filters run on raw segments.
-    pub filter_invented_text: bool,    /// Shared GPU worker child settings.
+    pub filter_invented_text: bool,
+    /// Shared GPU worker child settings.
     pub gpu_worker: GpuWorkerConfig,
     /// Whether this process runs the worker role (GPU memory preflight applies).
     pub worker_role: bool,
@@ -1322,7 +1323,8 @@ fn build_model_pipeline(
         window_ms,
         confidence,
         speech_second_check,
-        filter_invented_text: true,        gpu_worker: GpuWorkerConfig::default(),
+        filter_invented_text: true,
+        gpu_worker: GpuWorkerConfig::default(),
         worker_role: false,
     }))
 }

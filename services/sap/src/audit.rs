@@ -1167,5 +1167,6 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].model_id, "qwen3-asr");
         assert_eq!(records[0].model_version, "1.7.0");
-        assert_eq!(records[0].parameters["precision"], "q4_k_m");    }
+        assert_eq!(records[0].parameters["precision"], "q4_k_m");
+    }
 }

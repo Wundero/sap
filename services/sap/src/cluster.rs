@@ -907,6 +907,5 @@ size_bytes = 1048576
         assert!(recovered, "healthy GPU circuit should clear draining");
         reporter.abort();
         handle.shutdown().await.unwrap();
-
     }
 }

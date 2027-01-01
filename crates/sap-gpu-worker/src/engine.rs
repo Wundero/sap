@@ -142,10 +142,17 @@ pub(crate) fn build_transcript(
                 speaker: None,
                 words: words.iter().map(canonical_word).collect(),
                 agreement_score: None,
+                confidence_score: None,
                 flagged_for_review: false,
+                flag_reasons: Vec::new(),
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: language
+                    .clone()
+                    .or_else(|| fallback_language.map(str::to_owned)),
+                language_confidence: None,
+                language_source: None,
             });
         }
     } else {
@@ -168,20 +175,32 @@ pub(crate) fn build_transcript(
                 speaker,
                 words: segment_words,
                 agreement_score: None,
+                confidence_score: None,
                 flagged_for_review: false,
+                flag_reasons: Vec::new(),
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: language
+                    .clone()
+                    .or_else(|| fallback_language.map(str::to_owned)),
+                language_confidence: None,
+                language_source: None,
             });
         }
     }
     Transcript {
         status: TranscriptStatus::Final,
         language: language.or_else(|| fallback_language.map(str::to_owned)),
+        languages: Vec::new(),
         utterances,
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
+        invented_text_removed: Default::default(),
     }
 }
 

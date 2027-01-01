@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use sap_cluster::ModelKey;
-use sap_domain::ModelPurpose;use sap_gpu_worker::{GpuBackendFactory, GpuHealthSnapshot};
+use sap_domain::ModelPurpose;
+use sap_gpu_worker::{GpuBackendFactory, GpuHealthSnapshot};
 use sap_processing::{
     AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
     ModelBinding, ModelCache, ModelError, ModelInfo, ModelRegistry, StageStore, TranscribeError,
@@ -1628,7 +1629,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            speech_second_check: Default::default(),
+            gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
@@ -1802,7 +1804,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            speech_second_check: Default::default(),
+            gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
@@ -1997,6 +2000,8 @@ sha256 = "{checksum}"
             window_ms: 30_000,
             confidence: Default::default(),
             speech_second_check: Default::default(),
+            gpu_worker: GpuWorkerConfig::default(),
+            worker_role: false,
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -2007,6 +2012,10 @@ sha256 = "{checksum}"
             config,
             cache,
             backends,
+            gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
+            gpu_activity: Arc::new(StdMutex::new(GpuActivity::default())),
+            gpu_lifecycle: Arc::new(tokio::sync::RwLock::new(())),
+            shutdown: tokio::sync::watch::channel(false).0,
             internal_token: None,
             current: RwLock::new(Some(Arc::new(built))),
             permitted: RwLock::new(HashMap::new()),
@@ -2226,7 +2235,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            speech_second_check: Default::default(),
+            gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
@@ -2328,7 +2338,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            speech_second_check: Default::default(),
+            gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
         std::fs::remove_file(&manifest_path).unwrap();
@@ -2406,7 +2417,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            speech_second_check: Default::default(),
+            gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
         let stamp = manifest_stamp(&config.manifests).unwrap();
@@ -2595,6 +2607,9 @@ asr = [
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
+            speech_second_check: Default::default(),
+            filter_invented_text: true,
             gpu_worker: GpuWorkerConfig {
                 gpu_memory_mb: Some(24_576),
                 ..GpuWorkerConfig::default()
@@ -2775,6 +2790,9 @@ asr = [
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
+            speech_second_check: Default::default(),
+            filter_invented_text: true,
             gpu_worker: GpuWorkerConfig {
                 gpu_memory_mb: Some(16_384),
                 ..GpuWorkerConfig::default()
@@ -3089,6 +3107,9 @@ asr = [
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
+            speech_second_check: Default::default(),
+            filter_invented_text: true,
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -3264,6 +3285,9 @@ sha256 = "{checksum}"
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
+            speech_second_check: Default::default(),
+            filter_invented_text: true,
             gpu_worker: GpuWorkerConfig {
                 gpu_memory_mb: Some(16_384),
                 ..GpuWorkerConfig::default()

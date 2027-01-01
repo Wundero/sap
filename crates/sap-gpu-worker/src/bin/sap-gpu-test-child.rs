@@ -193,6 +193,7 @@ fn transcript(text: &str, clip: &Clip) -> Transcript {
     Transcript {
         status: TranscriptStatus::Final,
         language: clip.policy.language.clone(),
+        languages: Vec::new(),
         utterances: vec![Utterance {
             id: uuid::Uuid::new_v4(),
             start_ms: 0,
@@ -201,14 +202,23 @@ fn transcript(text: &str, clip: &Clip) -> Transcript {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
             flagged_for_review: false,
+            flag_reasons: Vec::new(),
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: clip.policy.language.clone(),
+            language_confidence: None,
+            language_source: None,
         }],
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
+        invented_text_removed: Default::default(),
     }
 }
 

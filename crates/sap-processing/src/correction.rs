@@ -292,6 +292,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Provisional,
             language: Some("en".into()),
             utterances: utterances
@@ -368,6 +369,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance],
@@ -458,6 +460,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Provisional,
             language: None,
             utterances: vec![Utterance {

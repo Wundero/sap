@@ -229,6 +229,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             utterances: Vec::new(),

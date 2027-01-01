@@ -86,6 +86,7 @@ export type {
   CorrectionKind,
   CorrectionSpan,
   FlagReason,
+  LanguageEvidence,
   LanguageSource,
   Transcript,
   TranscriptEchoInfo,

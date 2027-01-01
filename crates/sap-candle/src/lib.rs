@@ -131,8 +131,24 @@ pub fn register(backends: &mut BackendRegistry) {
     backends.register(Arc::new(CandleBackendFactory::new()));
 }
 
+fn expected_languages_for_policy(policy: &TranscribePolicy) -> Option<Vec<String>> {
+    policy
+        .effective_expected_languages()
+        .map(sap_processing::canonical_language_list)
+}
+
 struct CandleWhisperTranscriber {
     engine: Arc<WhisperEngine>,
+}
+
+fn finalize_transcript(output: whisper::WhisperOutput, policy: &TranscribePolicy) -> Transcript {
+    let mut transcript = output.into_transcript();
+    sap_processing::append_keyterm_and_prompt_ignored_warnings(
+        &mut transcript,
+        "candle whisper",
+        policy,
+    );
+    transcript
 }
 
 #[async_trait]
@@ -150,13 +166,14 @@ impl Transcriber for CandleWhisperTranscriber {
             .collect();
         let engine = self.engine.clone();
         let language = policy.language.clone();
+        let expected_languages = expected_languages_for_policy(policy);
         let join = tokio::task::spawn_blocking(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                engine.transcribe_pcm(&samples, language.as_deref())
+                engine.transcribe_pcm(&samples, language.as_deref(), expected_languages.as_deref())
             }))
         });
         match join.await {
-            Ok(Ok(Ok(output))) => Ok(output.into_transcript()),
+            Ok(Ok(Ok(output))) => Ok(finalize_transcript(output, policy)),
             Ok(Ok(Err(message))) => Err(TranscribeError::new(format!(
                 "candle whisper failed: {message}"
             ))),
@@ -265,6 +282,55 @@ sha256 = "{}"
         };
         let error = factory.build_asr(binding, &options).await.err().unwrap();
         assert!(error.to_string().contains("config.json"), "{error}");
+    }
+
+    #[test]
+    fn native_whisper_policy_forwards_normalized_expected_languages_only_without_hint() {
+        let policy = TranscribePolicy {
+            expected_languages: Some(vec![
+                "iw".into(),
+                "EN-us".into(),
+                "es_MX".into(),
+                "he".into(),
+            ]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(
+            expected_languages_for_policy(&policy),
+            Some(vec!["he".to_owned(), "en".to_owned(), "es".to_owned()])
+        );
+        let hinted = TranscribePolicy {
+            language: Some("fr".into()),
+            expected_languages: Some(vec!["en".into()]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(expected_languages_for_policy(&hinted), None);
+    }
+
+    #[test]
+    fn candle_whisper_reports_ignored_keyterms_and_prompt_without_values() {
+        let output = whisper::WhisperOutput {
+            language: Some("en".into()),
+            language_evidence: None,
+            segments: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![sap_domain::KeytermEntry::Plain("secret-term".into())]),
+            prompt: Some("secret prompt".into()),
+            ..TranscribePolicy::default()
+        };
+        let transcript = finalize_transcript(output, &policy);
+        assert_eq!(
+            transcript.warnings,
+            vec![
+                "candle whisper does not support keyterm biasing; keyterms ignored".to_owned(),
+                "candle whisper does not support prompts; prompt ignored".to_owned(),
+            ]
+        );
+        for warning in &transcript.warnings {
+            assert!(!warning.contains("secret"));
+        }
     }
 
     #[test]

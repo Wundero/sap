@@ -96,10 +96,10 @@ pub fn ledger_records_for_event(event: &MeasurementEvent) -> Vec<NewUsageRecord>
         .unwrap_or_else(|| {
             let mut parts = vec![prefix.to_owned()];
             if let Some(session_id) = attribution.session_id {
-                parts.push(format!("s{}", session_id.0));
+                parts.push(format!("s{session_id}"));
             }
             if let Some(conversation_id) = attribution.conversation_id {
-                parts.push(format!("c{}", conversation_id.0));
+                parts.push(format!("c{conversation_id}"));
             }
             parts.push(format!("a{}", attribution.attempt));
             if let Some(stage) = attribution.stage.as_deref() {

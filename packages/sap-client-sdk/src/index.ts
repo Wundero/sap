@@ -172,6 +172,17 @@ export type {
   PhononTtsHandle,
 } from "./phonon";
 export {
+  MOONSHINE_MODEL_ID,
+  loadMoonshineSynthesizer,
+  moonshineAssetLicenses,
+  prefetchMoonshine,
+} from "./moonshine";
+export type {
+  MoonshineLoaderOptions,
+  MoonshineRuntime,
+  MoonshineTextToSpeech,
+} from "./moonshine";
+export {
   SpeechRegistry,
   builtInSpeechEngines,
   createSpeechRegistry,

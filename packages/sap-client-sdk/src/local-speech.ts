@@ -1,7 +1,13 @@
-/** Local speech synthesis registry, lazy loaders, prefetch, and Phonon engine registration. */
+/** Local speech synthesis registry, lazy loaders, prefetch, and built-in engine registration. */
 
 import type { LocalModelAssetResolver, ModelDownloadProgress } from "./local-engine";
 import { catalogModel, MODEL_CATALOG, type ModelCatalogEntry } from "./model-catalog";
+import {
+  loadMoonshineSynthesizer,
+  MOONSHINE_MODEL_ID,
+  prefetchMoonshine,
+  type MoonshineLoaderOptions,
+} from "./moonshine";
 import {
   loadPhononSynthesizer,
   normalizeSpeechLanguage,
@@ -112,20 +118,11 @@ function hasCommercialVoiceForLanguage(
   );
 }
 
-/** Built-in local speech engines generated from the pinned model catalog. */
-export function builtInSpeechEngines(
-  catalog: readonly ModelCatalogEntry[] = MODEL_CATALOG,
-): SpeechEngineDescriptor[] {
-  const entry = catalog.find((model) => model.id === PHONON_MODEL_ID);
-  if (entry === undefined) {
-    throw new SpeechSynthesisError(`model catalog is missing '${PHONON_MODEL_ID}'`, {
-      code: "unknown_model",
-      model: PHONON_MODEL_ID,
-    });
-  }
-  const voices = catalogVoices(entry);
-  const phononOptions = (context: SpeechLoadContext): PhononLoaderOptions => ({
-    ...((context.options ?? {}) as PhononLoaderOptions),
+function engineLoaderOptions<T extends PhononLoaderOptions | MoonshineLoaderOptions>(
+  context: SpeechLoadContext,
+): T {
+  return {
+    ...((context.options ?? {}) as T),
     ...(context.assets === undefined ? {} : { assets: context.assets }),
     ...(context.language === undefined ? {} : { language: context.language }),
     ...(context.voice === undefined ? {} : { voice: context.voice }),
@@ -133,25 +130,65 @@ export function builtInSpeechEngines(
     ...(context.onDownloadProgress === undefined
       ? {}
       : { onDownloadProgress: context.onDownloadProgress }),
-  });
-  return [
-    {
-      id: entry.id,
-      name: entry.name,
-      languages: [...(entry.languages ?? [])],
-      voices,
-      license: entry.license,
-      attribution: entry.attribution,
-      ...(entry.licenseUrl === undefined ? {} : { licenseUrl: entry.licenseUrl }),
-      ...(entry.defaultVoice === undefined ? {} : { defaultVoice: entry.defaultVoice }),
-      ...(entry.provisional === true ? { provisional: true } : {}),
-      default: true,
-      priority: 100,
-      nonCommercial: !licenseAllowsCommercialUse(entry.license),
-      load: (context) => loadPhononSynthesizer(phononOptions(context)),
-      prefetch: (context) => prefetchPhonon(phononOptions(context)),
-    },
-  ];
+  };
+}
+
+function builtInEngine(
+  entry: ModelCatalogEntry,
+  extra: Pick<SpeechEngineDescriptor, "default" | "priority" | "load" | "prefetch">,
+): SpeechEngineDescriptor {
+  return {
+    id: entry.id,
+    name: entry.name,
+    languages: [...(entry.languages ?? [])],
+    voices: catalogVoices(entry),
+    license: entry.license,
+    attribution: entry.attribution,
+    ...(entry.licenseUrl === undefined ? {} : { licenseUrl: entry.licenseUrl }),
+    ...(entry.defaultVoice === undefined ? {} : { defaultVoice: entry.defaultVoice }),
+    ...(entry.provisional === true ? { provisional: true } : {}),
+    nonCommercial: !licenseAllowsCommercialUse(entry.license),
+    ...extra,
+  };
+}
+
+/** Built-in local speech engines generated from the pinned model catalog. */
+export function builtInSpeechEngines(
+  catalog: readonly ModelCatalogEntry[] = MODEL_CATALOG,
+): SpeechEngineDescriptor[] {
+  const engines: SpeechEngineDescriptor[] = [];
+  const phonon = catalog.find((model) => model.id === PHONON_MODEL_ID);
+  if (phonon !== undefined) {
+    engines.push(
+      builtInEngine(phonon, {
+        default: true,
+        priority: 100,
+        load: (context) =>
+          loadPhononSynthesizer(engineLoaderOptions<PhononLoaderOptions>(context)),
+        prefetch: (context) =>
+          prefetchPhonon(engineLoaderOptions<PhononLoaderOptions>(context)),
+      }),
+    );
+  }
+  const moonshine = catalog.find((model) => model.id === MOONSHINE_MODEL_ID);
+  if (moonshine !== undefined) {
+    engines.push(
+      builtInEngine(moonshine, {
+        priority: 100,
+        load: (context) =>
+          loadMoonshineSynthesizer(engineLoaderOptions<MoonshineLoaderOptions>(context)),
+        prefetch: (context) =>
+          prefetchMoonshine(engineLoaderOptions<MoonshineLoaderOptions>(context)),
+      }),
+    );
+  }
+  if (engines.length === 0) {
+    throw new SpeechSynthesisError(
+      `model catalog is missing built-in speech models '${PHONON_MODEL_ID}' and '${MOONSHINE_MODEL_ID}'`,
+      { code: "unknown_model", model: PHONON_MODEL_ID },
+    );
+  }
+  return engines;
 }
 
 function voiceMatchesLanguage(voice: VoiceInfo, language: string): boolean {
@@ -229,12 +266,21 @@ export class SpeechRegistry {
         );
       }
     } else if (requestedLanguage === undefined) {
-      const candidates = this.list().filter(
-        (candidate) => candidate.default === true && !engineIsNonCommercial(candidate),
-      );
+      const requestedVoice = options.voice;
       engine =
-        candidates.sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))[0] ??
-        this.list().find((candidate) => !engineIsNonCommercial(candidate));
+        requestedVoice === undefined
+          ? undefined
+          : this.list().find((candidate) =>
+              candidate.voices.some((voice) => voice.id === requestedVoice),
+            );
+      if (engine === undefined) {
+        const candidates = this.list().filter(
+          (candidate) => candidate.default === true && !engineIsNonCommercial(candidate),
+        );
+        engine =
+          candidates.sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))[0] ??
+          this.list().find((candidate) => !engineIsNonCommercial(candidate));
+      }
       if (engine === undefined) {
         throw new SpeechSynthesisError("no commercial speech engine is registered", {
           code: "unsupported_language",
@@ -395,6 +441,7 @@ export function speechModelMetadata(id: string): {
   license: string;
   attribution: string;
   licenseUrl?: string;
+  source?: string;
   voices: VoiceInfo[];
   provisional?: boolean;
 } | undefined {
@@ -404,6 +451,7 @@ export function speechModelMetadata(id: string): {
     license: entry.license,
     attribution: entry.attribution,
     ...(entry.licenseUrl === undefined ? {} : { licenseUrl: entry.licenseUrl }),
+    ...(entry.source === undefined ? {} : { source: entry.source }),
     voices: catalogVoices(entry),
     ...(entry.provisional === true ? { provisional: true } : {}),
   };

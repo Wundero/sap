@@ -89,4 +89,5 @@ export type {
 
 export * from "./speech";
 export * from "./phonon";
+export * from "./moonshine";
 export * from "./local-speech";

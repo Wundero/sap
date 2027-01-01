@@ -1,27 +1,27 @@
 # On-device and swappable speech synthesis (#190)
 
-Status: **first stacked unit implemented.** The client SDK exposes a neutral
-`SpeechSynthesizer`/`SpeechChunk`/`VoiceInfo` interface, a lazy TTS registry with prefetch
-and custom engines, a verified Phonon 31M English engine, a gapless Web Audio player,
-configurable text cleanup/sentence chunking, a SAP-server `/v1/tts` adapter, and a
+Status: **core and multilingual stacked units implemented.** The client SDK exposes a
+neutral `SpeechSynthesizer`/`SpeechChunk`/`VoiceInfo` interface, a lazy TTS registry with
+prefetch and custom engines, a verified Phonon 31M English engine, a verified
+Moonshine/Kokoro engine for French, Spanish, Italian, and Portuguese, a gapless Web Audio
+player, configurable text cleanup/sentence chunking, a SAP-server `/v1/tts` adapter, and a
 last-resort browser `speechSynthesis` adapter.
 
 This unit intentionally does **not** include:
 
-- Multilingual local voices (Moonshine/Kokoro French/Spanish) and the full multilingual
-  pronunciation/licence audit. Those are the follow-up stacked on this branch.
 - The voice-session state machine for conversational interruption (#189); this unit
   supplies the heard-text reporting and immediate stop it needs.
 - Changes to the local transcription APIs being developed in #188.
+- Moonshine English or Japanese/Mandarin/Hindi voices (see the licence audit below).
 
 ## Exports and `/local` boundary
 
 `@sam-audio/client-sdk/local` contains only server-free on-device APIs and neutral
 interfaces: local transcription, `SpeechSynthesizer`, `SpeechChunk`, `VoiceInfo`,
-`SpeechRegistry`, `prefetchVoices`, `loadPhononSynthesizer`, text cleanup/chunking, WAV
-decoding, and `SpeechPlayer`. It does not import the SDK transport, recordings, upload,
-service-worker, or the server/browser adapters. A unit test bundles `/local` and checks
-for the absence of those server pieces.
+`SpeechRegistry`, `prefetchVoices`, `loadPhononSynthesizer`, `loadMoonshineSynthesizer`,
+text cleanup/chunking, WAV decoding, and `SpeechPlayer`. It does not import the SDK
+transport, recordings, upload, service-worker, or the server/browser adapters. A unit test
+bundles `/local` and checks for the absence of those server pieces.
 
 The root export (`@sam-audio/client-sdk`) additionally exports the server and browser
 adapters and all local speech APIs:
@@ -37,18 +37,18 @@ import {
 ```
 
 ```ts
-// Server-free: only /local is needed for local English speech.
+// Server-free: only /local is needed for local speech.
 import {
   SpeechRegistry,
   SpeechPlayer,
 } from "@sam-audio/client-sdk/local";
 
-const registry = new SpeechRegistry(); // built-in provisional English Phonon 31M
-await registry.prefetchVoices({ language: "en" }); // caches verified files offline
+const registry = new SpeechRegistry(); // English Phonon 31M; fr/es/it/pt Moonshine
+await registry.prefetchVoices({ language: "fr" }); // caches verified files offline
 
-const synth = await registry.load({ language: "en" });
+const synth = await registry.load({ language: "fr" });
 const player = new SpeechPlayer();
-await player.play(synth, "Hello from your own device.");
+await player.play(synth, "Bonjour depuis votre appareil.");
 ```
 
 ### Registry selection and licences
@@ -62,8 +62,14 @@ await player.play(synth, "Hello from your own device.");
   and `provisional` where the default has not been listened to/approved yet.
 - Non-commercial licences (for example `CC-BY-NC-4.0`) are never chosen by automatic
   language selection. Selecting one explicitly also requires `acceptNonCommercial: true`;
-  otherwise `non_commercial_license` is thrown. Only Phonon 31M (Apache-2.0) is included
-  in the built-in catalog; Phonon's CC BY-NC models are never selected.
+  otherwise `non_commercial_license` is thrown. Only the commercial-licensed Phonon 31M
+  (Apache-2.0) English model and the audited Moonshine/Kokoro French, Spanish, Italian,
+  and Portuguese models are in the built-in catalog; Phonon's CC BY-NC models are never
+  selected.
+- Automatic selection picks Phonon for English and Moonshine for French, Spanish, Italian,
+  and Portuguese. Naming `model: "phonon-31m"` for French or `model: "moonshine"` for
+  English fails with `unsupported_language`; unknown/mismatched voices fail with
+  `unsupported_voice` (never a silent switch).
 - A custom app engine can be registered lazily (`registry.register({ ..., load })`) or as
   an existing instance/factory (`registry.registerSynthesizer({ ... }, synth)`), with the
   same selection, licence gating, `load`, and `prefetchVoices` behavior.
@@ -96,6 +102,51 @@ await player.play(synth, "Hello from your own device.");
   cache is the offline source of truth.
 - WebGPU is opt-in: generation defaults to `device: "cpu"`; pass `device: "webgpu"` or
   `"auto"` through `PhononLoaderOptions` only when wanted.
+
+### Pinned Moonshine/Kokoro multilingual model
+
+`config/tts-models.json` also defines the named `moonshine` model
+(`@moonshine-ai/moonshine-wasm@0.1.6`, MIT, optional peer/dev dependency already used for
+transcription). The runtime is loaded lazily through the same non-bundled dynamic-import
+pattern, and only when `load()` runs — `prefetchVoices` imports no runtime. The five
+Kokoro model files are shared; each language adds only its own pronunciation assets and
+voice file.
+
+**Licence/source audit (implementation gate).** A language/voice is offered only when
+both the Kokoro voice (Apache-2.0) and its pronunciation data are confirmed Apache-2.0 or
+MIT:
+
+| Language | Voice (provisional) | Voice model | Pronunciation data and source | Included |
+|---|---|---|---|---|
+| French | `kokoro_ff_siwis` | Kokoro-82M, Apache-2.0; `ff_siwis` trained on SIWIS (CC BY 4.0, credit included) | `fr/dict.tsv` from open-dict-data/ipa-dict (MIT); `fr/*.csv` are byte-size-identical to hbenbel/French-Dictionary (MIT) | Yes |
+| Spanish | `kokoro_ef_dora` | Kokoro-82M, Apache-2.0 | Moonshine's Spanish rule-based G2P is in MIT code; manifest has no dictionary | Yes |
+| Italian | `kokoro_if_sara` | Kokoro-82M, Apache-2.0 | `it/dict.tsv` from CUNY-CL/wikipron `ita_latn_broad` (Apache-2.0) | Yes |
+| Portuguese (Brazil) | `kokoro_pf_dora` | Kokoro-82M, Apache-2.0 | `pt_br/dict.tsv` from open-dict-data/ipa-dict (MIT) | Yes |
+| English | — | Kokoro-82M Apache-2.0 | Moonshine's dictionary is CMUdict-derived (BSD-2-Clause, not Apache-2.0/MIT), and the English OOV model has no stated Apache-2.0/MIT licence in the TTS data README | No — Phonon remains the English default |
+| Japanese, Mandarin | — | — | Moonshine lists MIT, but upstream ipa-dict is reported as CC BY-SA 3.0 (ja) / CC BY 3.0 (zh) | No — unresolved |
+| Hindi | — | — | Wiktionary + frequency list (CC BY-SA) | No — disallowed |
+
+Piper voices (per-voice licences) and ZipVoice (licence not stated) are not included.
+The Kokoro voice credits are recorded in voice/licence text; notably the French voice
+`ff_siwis` carries the SIWIS corpus (University of Edinburgh, CC BY 4.0) credit.
+
+**Pins and offline cache.** Every asset has pinned URL and SHA-256/size metadata in the
+generated catalog. Most files point at the archival Hugging Face mirror
+`moonshine-ai/moonshine-voice-assets@e318117203f245fda2ca0142db6b8c057d86671c` under
+`tts/`. `kokoro/voices/ff_siwis.kokorovoice` and
+`kokoro/voices/if_sara.kokorovoice` are absent from that mirror snapshot, so those two
+files use the official `download.moonshine.ai` URL and are instead content-pinned by
+SHA-256 (any upstream change fails closed). The #187 direct resolver verifies every byte
+into Cache Storage; `prefetchMoonshine` downloads only the shared model files plus the
+selected language's pronunciation and voice files, and `prefetchVoices` reuses the same
+selection. Verified bytes are passed to the runtime with `TextToSpeech.assets(Map)`, so
+the runtime makes no network requests and offline loads work after prefetch. The browser
+runtime's `load()` starts its worker and `close()` terminates it; when that worker host is
+present the SDK runs per-sentence synthesis through it, falling back to the runtime's
+main-thread `synthesize()` in Node/minimal hosts. Cancellation is checked between files
+and sentences; `close()` stops further sentence synthesis and is idempotent.
+`moonshineAssetLicenses()` and `speechModelMetadata("moonshine")` expose the recorded
+licence/attribution/source metadata.
 
 ## Streaming text, cleanup, and playback
 
@@ -155,12 +206,19 @@ behavior, browser adapter behavior (including delayed voices and close), catalog
 checksum verification, offline prefetch/cache reuse in Bun and Chromium, and the `/local`
 server-free bundle boundary.
 
+Automated checks also cover the Moonshine catalogue licence/source gate, registry
+selection for French/Spanish/Italian/Portuguese, explicit-model failures, pinned hashes,
+per-language asset selection, lazy runtime loading and disposal, cancellation/error
+cleanup, offline prefetch/cache reuse in Bun and Chromium, and a real `0.1.6` runtime
+invocation for all four languages when assets are provisioned (local smoke produced
+non-empty 24 kHz audio for Spanish, French, Italian, and Portuguese in ~4.2 s total).
+
 Still tracked on #190 and not merge blockers for this unit:
 
 - A person must listen to and approve the provisional default voices (English Phonon 31M
-  and later multilingual defaults).
+  and the four Moonshine/Kokoro defaults).
 - Real-device time-to-first-sound, speed, download size, and memory measurements on a
   desktop, laptop, and phone while speech-to-text is loaded, plus real Phonon WebGPU and
   hardware playback validation.
-- Multilingual local engines (Moonshine/Kokoro French/Spanish) and the full multilingual
-  pronunciation/licence audit in the follow-up stacked unit.
+- Moonshine English pronunciation/licence review and the unresolved Japanese/Mandarin/Hindi
+  data licences; these are not offered until confirmed Apache-2.0 or MIT.

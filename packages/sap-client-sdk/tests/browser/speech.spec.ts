@@ -145,6 +145,166 @@ test.describe("local speech (browser)", () => {
     expect(result.disposed).toBe(1);
   });
 
+  test("prefetches pinned Moonshine assets into Cache Storage and loads offline", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const moonshineFiles = [
+      { name: "kokoro/config.json", role: "model" },
+      { name: "fr/dict.tsv", role: "pronunciation", language: "fr" },
+      { name: "kokoro/voices/ff_siwis.kokorovoice", role: "voice", language: "fr" },
+    ].map((entry) => {
+      const bytes = readFileSync(new URL(entry.name, fixtureRoot));
+      return {
+        ...entry,
+        url: `https://models.example/moonshine/${entry.name}`,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        sizeBytes: bytes.length,
+        mediaType: "application/octet-stream",
+        license: "Apache-2.0",
+        attribution: `Fixture ${entry.name}`,
+        source: "https://models.example/source",
+      };
+    });
+    const moonshineCatalog = [
+      {
+        id: "moonshine",
+        name: "Moonshine fixture",
+        version: "moonshine@fixture",
+        languages: ["fr"],
+        license: "Apache-2.0",
+        attribution: "Fixture attribution",
+        source: "https://models.example/source",
+        provisional: true,
+        voices: [
+          {
+            id: "kokoro_ff_siwis",
+            name: "French",
+            language: "fr",
+            file: "kokoro/voices/ff_siwis.kokorovoice",
+            license: "Apache-2.0",
+            attribution: "Fixture voice attribution",
+            source: "https://models.example/source",
+            provisional: true,
+          },
+        ],
+        files: moonshineFiles,
+      },
+    ];
+    const mirrorRequests: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/tts-mirror/")) mirrorRequests.push(request.url());
+    });
+    await gotoHarness(page);
+    const cacheName = `moonshine-cache-${randomUUID().slice(0, 8)}`;
+    const result = await page.evaluate(
+      async ({ catalog, cacheName }) => {
+        const sdk = window.sdk as unknown as AnySdk;
+        const capture = {
+          disposed: 0,
+          language: "",
+          voice: "",
+          assetKeys: [] as string[],
+          workerStreamed: [] as string[],
+          mainStreamed: [] as string[],
+        };
+        class FakeTextToSpeech {
+          workerHost = {
+            synthesize: async (text: string) => {
+              capture.workerStreamed.push(text);
+              return { audio: new Float32Array([0.1, -0.1, 0.2]), sampleRate: 24_000 };
+            },
+          };
+          language(code: string) {
+            capture.language = code;
+            return this;
+          }
+          voice(id: string) {
+            capture.voice = id;
+            return this;
+          }
+          assets(assets: Map<string, Uint8Array>) {
+            capture.assetKeys = [...assets.keys()];
+            return this;
+          }
+          async load() {
+            return this;
+          }
+          synthesize(text: string) {
+            capture.mainStreamed.push(text);
+            return { audio: new Float32Array([0.1, -0.1, 0.2]), sampleRate: 24_000 };
+          }
+          close() {
+            capture.disposed += 1;
+          }
+        }
+        const fakeRuntime = { TextToSpeech: FakeTextToSpeech };
+        const baseMirror = `${window.location.origin}/tts-mirror`;
+        const resolver = sdk.createDirectAssetResolver("moonshine", {
+          catalog,
+          baseUrl: baseMirror,
+          cacheName,
+        });
+        const registry = new sdk.SpeechRegistry();
+        const progress: Array<{ fraction?: number; filesLoaded: number; filesTotal: number }> = [];
+        await registry.prefetchVoices({
+          language: "fr",
+          assets: resolver,
+          loadOptions: { catalog, runtime: fakeRuntime },
+          onDownloadProgress: (entry: {
+            fraction?: number;
+            filesLoaded: number;
+            filesTotal: number;
+          }) => progress.push(entry),
+        });
+        Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+        const offlineResolver = sdk.createDirectAssetResolver("moonshine", {
+          catalog,
+          baseUrl: baseMirror,
+          cacheName,
+          fetch: async () => {
+            throw new Error("offline network used");
+          },
+        });
+        await registry.prefetchVoices({
+          language: "fr",
+          assets: offlineResolver,
+          loadOptions: { catalog, runtime: fakeRuntime },
+        });
+        const synth = await registry.load({
+          language: "fr",
+          assets: offlineResolver,
+          loadOptions: { catalog, runtime: fakeRuntime },
+        });
+        const chunks: Array<{ text?: string; length: number; sampleRate: number }> = [];
+        for await (const chunk of synth.stream("Bonjour. Au revoir.")) {
+          chunks.push({
+            text: chunk.text,
+            length: chunk.audio.length,
+            sampleRate: chunk.sampleRate,
+          });
+        }
+        await registry.close();
+        return { progress: progress.at(-1), chunks, capture };
+      },
+      { catalog: moonshineCatalog, cacheName },
+    );
+    expect(mirrorRequests).toHaveLength(3);
+    expect(result.progress).toMatchObject({ filesLoaded: 3, filesTotal: 3, fraction: 1 });
+    expect(result.capture).toMatchObject({
+      language: "fr",
+      voice: "kokoro_ff_siwis",
+      assetKeys: ["kokoro/config.json", "fr/dict.tsv", "kokoro/voices/ff_siwis.kokorovoice"],
+      workerStreamed: ["Bonjour.", "Au revoir."],
+      mainStreamed: [],
+      disposed: 1,
+    });
+    expect(result.chunks).toEqual([
+      { text: "Bonjour.", length: 3, sampleRate: 24_000 },
+      { text: "Au revoir.", length: 3, sampleRate: 24_000 },
+    ]);
+  });
+
   test("gapless player schedules real Web Audio chunks and stops immediately", async ({
     page,
   }) => {

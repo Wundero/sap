@@ -76,6 +76,7 @@ pub struct Config {
     pub settings_locked: Vec<String>,
     pub usage: UsageConfig,
     pub network: NetworkClassifier,
+    pub costs: sap_domain::cost::PriceBook,
     pub gpu_worker: GpuWorkerConfig,
     pub health_bind: Option<SocketAddr>,
 }
@@ -345,6 +346,8 @@ struct FileConfig {
     usage: UsageFileConfig,
     #[serde(default)]
     network: NetworkFileConfig,
+    #[serde(default)]
+    costs: sap_domain::cost::PriceBook,
     #[serde(default)]
     gpu_worker: GpuWorkerFileConfig,
 }
@@ -919,6 +922,7 @@ impl Config {
         }
         let usage = build_usage_config(file.usage)?;
         let network = build_network_config(file.network)?;
+        let costs = build_costs_config(file.costs, network.region.as_deref())?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -1010,6 +1014,7 @@ impl Config {
             settings_locked,
             usage,
             network,
+            costs,
             gpu_worker,
             health_bind,
         })
@@ -1081,6 +1086,44 @@ fn build_settings_locked(configured: Vec<String>) -> Vec<String> {
         }
     }
     locked
+}
+
+fn build_costs_config(
+    mut costs: sap_domain::cost::PriceBook,
+    network_region: Option<&str>,
+) -> Result<sap_domain::cost::PriceBook, String> {
+    if let Some(value) = env_parse::<bool>("SAP_COSTS_AWS_ENABLED")? {
+        costs.aws.enabled = value;
+    }
+    if let Ok(provider) = std::env::var("SAP_COSTS_PROVIDER")
+        && !provider.trim().is_empty()
+    {
+        costs.aws.provider = Some(provider.trim().to_owned());
+    }
+    if let Ok(region) = std::env::var("SAP_COSTS_AWS_REGION")
+        && !region.trim().is_empty()
+    {
+        costs.aws.region = Some(region.trim().to_owned());
+    }
+    if let Ok(purchase) = std::env::var("SAP_COSTS_AWS_PURCHASE_TYPE")
+        && !purchase.trim().is_empty()
+    {
+        costs.aws.purchase_type = sap_domain::cost::PurchaseType::parse(&purchase)
+            .ok_or_else(|| format!("invalid SAP_COSTS_AWS_PURCHASE_TYPE value: {purchase}"))?;
+    }
+    if let Ok(discount) = std::env::var("SAP_COSTS_AWS_DISCOUNT_PERCENT")
+        && !discount.trim().is_empty()
+    {
+        costs.aws.discount_percent = sap_domain::cost::parse_decimal(&discount)
+            .map_err(|error| format!("invalid SAP_COSTS_AWS_DISCOUNT_PERCENT: {error}"))?;
+    }
+    if costs.aws.region.is_none() {
+        costs.aws.region = network_region.map(str::to_owned);
+    }
+    costs
+        .validate()
+        .map_err(|error| format!("invalid costs configuration: {error}"))?;
+    Ok(costs)
 }
 
 fn build_usage_config(config: UsageFileConfig) -> Result<UsageConfig, String> {
@@ -2339,6 +2382,106 @@ sha256 = "{}"
         .unwrap();
         assert!(without_s3.contains("models.s3 is required"), "{without_s3}");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn parses_costs_machines_storage_categories_and_aws_settings() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [costs.aws]
+            region = "us-east-1"
+            purchase_type = "spot"
+            discount_percent = 15.5
+
+            [[costs.machines]]
+            match = "home-4090"
+            usd_per_vcpu_hour = 0.0
+            usd_per_gb_hour = 0.0
+            usd_per_gpu_hour = 0.35
+
+            [costs.storage.local]
+            usd_per_gb_month = 0.02
+            usd_per_request_write = 0.000005
+
+            [costs.requests]
+            usd_per_read = 0.0000004
+
+            [costs.network]
+            usd_per_gb_internet_out = 0.09
+
+            [costs.email]
+            usd_per_message = 0.0001
+
+            [costs.external_services.llm]
+            usd_per_token = 0.000002
+
+            [costs.operations.transcribe]
+            audio_seconds = 0.0001
+            "#,
+        )
+        .unwrap();
+        let costs = build_costs_config(config.costs, None).unwrap();
+        assert_eq!(costs.machines.len(), 1);
+        assert_eq!(costs.machines[0].match_pattern, "home-4090");
+        assert_eq!(
+            costs.machines[0].usd_per_gpu_hour,
+            Some(sap_domain::cost::parse_decimal("0.35").unwrap())
+        );
+        assert_eq!(
+            costs.storage["local"].usd_per_gb_month,
+            Some(sap_domain::cost::parse_decimal("0.02").unwrap())
+        );
+        assert_eq!(
+            costs.network.usd_per_gb_internet_out,
+            Some(sap_domain::cost::parse_decimal("0.09").unwrap())
+        );
+        assert_eq!(
+            costs.email.usd_per_message,
+            Some(sap_domain::cost::parse_decimal("0.0001").unwrap())
+        );
+        assert_eq!(
+            costs.external_services["llm"].usd_per_token,
+            Some(sap_domain::cost::parse_decimal("0.000002").unwrap())
+        );
+        assert_eq!(
+            costs.aws.purchase_type,
+            sap_domain::cost::PurchaseType::Spot
+        );
+        assert_eq!(
+            costs.aws.discount_percent,
+            sap_domain::cost::parse_decimal("15.5").unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_cost_prices_and_discounts() {
+        let negative: FileConfig = toml::from_str(
+            r#"
+            [[costs.machines]]
+            match = "home"
+            usd_per_gpu_hour = -0.1
+            "#,
+        )
+        .unwrap();
+        assert!(build_costs_config(negative.costs, None).is_err());
+
+        let discount: FileConfig = toml::from_str(
+            r#"
+            [costs.aws]
+            discount_percent = 150
+            "#,
+        )
+        .unwrap();
+        assert!(build_costs_config(discount.costs, None).is_err());
+
+        let unknown_dimension: FileConfig = toml::from_str(
+            r#"
+            [costs.operations.transcribe]
+            nonsense = 1.0
+            "#,
+        )
+        .unwrap();
+        assert!(build_costs_config(unknown_dimension.costs, None).is_err());
     }
 
     #[test]

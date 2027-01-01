@@ -41,6 +41,33 @@ seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 detail_retention_seconds = 2592000 # usage detail retention; 0/omitted keeps detail
 rollup_retention_seconds = 31536000 # hourly/daily rollup retention; 0/omitted keeps rollups
 
+[costs.aws]
+region = "us-east-1"
+purchase_type = "on_demand" # or "spot"
+discount_percent = 0 # Savings Plans/EDP/private discount
+# provider = "auto" # aws | other | none | auto
+
+# Custom machine/group prices override AWS prices. Whole AWS instance prices
+# split CPU/RAM at a comparable non-GPU rate and assign the rest to GPU.
+[[costs.machines]]
+match = "home-4090"
+usd_per_vcpu_hour = 0.0
+usd_per_gb_hour = 0.0
+usd_per_gpu_hour = 0.35
+
+[costs.storage.local]
+usd_per_gb_month = 0.02
+
+# Optional request, network, email, external-service and per-operation rates.
+# [costs.requests]
+# usd_per_write = 0.000005
+# [costs.network]
+# usd_per_gb_internet_out = 0.09
+# [costs.email]
+# usd_per_message = 0.0001
+# [costs.external_services.llm]
+# usd_per_token = 0.000002
+
 [network]
 region = "us-east-1" # deployment cloud region for network destination classification
 same_region_hosts = ["storage.internal.example"] # hosts/suffixes treated as same region
@@ -390,6 +417,16 @@ audio_snippet_column = "audio"
   (`SAP_USAGE_ROLLUP_RETENTION_SECONDS`); `0` keeps that data. App-key requests can carry
   the optional `Sap-User-Reference` header to attribute usage to an app-scoped end user;
   delegated grants keep their existing `user_ref` binding.
+- `[costs]` configures exact-decimal USD pricing (`SAP_COSTS_AWS_ENABLED`,
+  `SAP_COSTS_PROVIDER`, `SAP_COSTS_AWS_REGION`, `SAP_COSTS_AWS_PURCHASE_TYPE`,
+  `SAP_COSTS_AWS_DISCOUNT_PERCENT` override file values). The AWS client reads
+  `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (optional `AWS_SESSION_TOKEN`) and
+  needs read-only `pricing:GetProducts` and `ec2:DescribeSpotPriceHistory`.
+  Fetched prices cache in Postgres and fall back to stale cache then documented
+  fixtures during outages; unconfigured prices are `$0` marked unpriced. Tenant
+  markup, price overrides, recalculation, exact-decimal policy, machine split,
+  admin-only idle/overhead/email rules and the AWS bill comparison plan are in
+  [costs.md](costs.md).
 - `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
   recordings, conversations and jobs accept an optional `policy.compliance` object
   (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers, and

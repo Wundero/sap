@@ -15,6 +15,7 @@ pub mod compliance;
 pub mod config;
 pub mod conversations;
 pub mod correction;
+pub mod costs;
 pub mod docs;
 pub mod forward;
 pub mod gpu_bench;

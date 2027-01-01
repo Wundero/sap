@@ -56,6 +56,22 @@ impl Store {
     }
 
     /// Creates or replaces a quota/rate policy. A limit of `-1` means unlimited.
+    /// Removes tenant-scoped quota policies before replacing tenant settings.
+    pub async fn clear_tenant_quota_policies(
+        &self,
+        tenant_id: sap_domain::TenantId,
+    ) -> Result<(), StoreError> {
+        sqlx::query(
+            "DELETE FROM quota_policies WHERE tenant_id = $1 \
+             AND scope_kind = 'tenant' AND scope_id = $2",
+        )
+        .bind(tenant_id.0)
+        .bind(tenant_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn set_quota_policy(
         &self,
         tenant_id: TenantId,

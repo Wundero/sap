@@ -235,6 +235,7 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
             "markup_bps",
             "compliance_level",
             "allowed_models",
+            "retention",
             "reason",
             "updated_by",
             "updated_at",
@@ -869,6 +870,7 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "markup_bps"
             | "compliance_level"
             | "allowed_models"
+            | "retention"
             | "reason"
             | "updated_by"
             | "concurrent_jobs"

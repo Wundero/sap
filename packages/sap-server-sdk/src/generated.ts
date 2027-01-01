@@ -325,6 +325,36 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  createPrivacyDeletion: {
+    operationId: "createPrivacyDeletion",
+    method: "POST",
+    path: "/v1/privacy/deletions",
+    summary: "Start an asynchronous deletion for the app's current user reference",
+    tag: "privacy",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key", "Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 202,
+    websocket: false,
+  },
+  createPrivacyExport: {
+    operationId: "createPrivacyExport",
+    method: "POST",
+    path: "/v1/privacy/exports",
+    summary: "Start an asynchronous export for the app's current user reference",
+    tag: "privacy",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key", "Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 202,
+    websocket: false,
+  },
   createRecording: {
     operationId: "createRecording",
     method: "POST",
@@ -580,6 +610,36 @@ export const operations = {
     successStatus: 204,
     websocket: false,
   },
+  downloadPrivacyAudio: {
+    operationId: "downloadPrivacyAudio",
+    method: "GET",
+    path: "/v1/privacy/audio/{token}",
+    summary: "Download audio through a short-lived privacy export link",
+    tag: "privacy",
+    pathParams: ["token"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/octet-stream",
+    successStatus: 200,
+    websocket: false,
+  },
+  downloadPrivacyExport: {
+    operationId: "downloadPrivacyExport",
+    method: "GET",
+    path: "/v1/privacy/exports/{job_id}/download",
+    summary: "Stream a completed privacy export archive",
+    tag: "privacy",
+    pathParams: ["job_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   finalizeRecording: {
     operationId: "finalizeRecording",
     method: "POST",
@@ -757,6 +817,21 @@ export const operations = {
     hasRequestBody: false,
     requestContentType: null,
     responseContentType: "application/octet-stream",
+    successStatus: 200,
+    websocket: false,
+  },
+  getPrivacyJob: {
+    operationId: "getPrivacyJob",
+    method: "GET",
+    path: "/v1/privacy/jobs/{job_id}",
+    summary: "Get privacy export or deletion job status",
+    tag: "privacy",
+    pathParams: ["job_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
     successStatus: 200,
     websocket: false,
   },
@@ -1345,6 +1420,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  retryPrivacyJob: {
+    operationId: "retryPrivacyJob",
+    method: "POST",
+    path: "/v1/privacy/jobs/{job_id}/retry",
+    summary: "Retry a failed privacy job",
+    tag: "privacy",
+    pathParams: ["job_id"],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   revokeAppKey: {
     operationId: "revokeAppKey",
     method: "DELETE",
@@ -1733,6 +1823,8 @@ export interface GeneratedClient {
   createEmailContact(...args: OperationArgs<"createEmailContact">): Promise<OperationResponse<"createEmailContact">>;
   createJob(...args: OperationArgs<"createJob">): Promise<OperationResponse<"createJob">>;
   createLiveTicket(...args: OperationArgs<"createLiveTicket">): Promise<OperationResponse<"createLiveTicket">>;
+  createPrivacyDeletion(...args: OperationArgs<"createPrivacyDeletion">): Promise<OperationResponse<"createPrivacyDeletion">>;
+  createPrivacyExport(...args: OperationArgs<"createPrivacyExport">): Promise<OperationResponse<"createPrivacyExport">>;
   createRecording(...args: OperationArgs<"createRecording">): Promise<OperationResponse<"createRecording">>;
   createRecordingGrant(...args: OperationArgs<"createRecordingGrant">): Promise<OperationResponse<"createRecordingGrant">>;
   createRegistrationToken(...args: OperationArgs<"createRegistrationToken">): Promise<OperationResponse<"createRegistrationToken">>;
@@ -1750,6 +1842,8 @@ export interface GeneratedClient {
   deleteSpeaker(...args: OperationArgs<"deleteSpeaker">): Promise<OperationResponse<"deleteSpeaker">>;
   deleteSpeakerSample(...args: OperationArgs<"deleteSpeakerSample">): Promise<OperationResponse<"deleteSpeakerSample">>;
   deleteWebhookEndpoint(...args: OperationArgs<"deleteWebhookEndpoint">): Promise<OperationResponse<"deleteWebhookEndpoint">>;
+  downloadPrivacyAudio(...args: OperationArgs<"downloadPrivacyAudio">): Promise<OperationResponse<"downloadPrivacyAudio">>;
+  downloadPrivacyExport(...args: OperationArgs<"downloadPrivacyExport">): Promise<OperationResponse<"downloadPrivacyExport">>;
   finalizeRecording(...args: OperationArgs<"finalizeRecording">): Promise<OperationResponse<"finalizeRecording">>;
   getApp(...args: OperationArgs<"getApp">): Promise<OperationResponse<"getApp">>;
   getAppDeletionImpact(...args: OperationArgs<"getAppDeletionImpact">): Promise<OperationResponse<"getAppDeletionImpact">>;
@@ -1762,6 +1856,7 @@ export interface GeneratedClient {
   getJob(...args: OperationArgs<"getJob">): Promise<OperationResponse<"getJob">>;
   getLimits(...args: OperationArgs<"getLimits">): Promise<OperationResponse<"getLimits">>;
   getModelFile(...args: OperationArgs<"getModelFile">): Promise<OperationResponse<"getModelFile">>;
+  getPrivacyJob(...args: OperationArgs<"getPrivacyJob">): Promise<OperationResponse<"getPrivacyJob">>;
   getRecording(...args: OperationArgs<"getRecording">): Promise<OperationResponse<"getRecording">>;
   getRecordingAudio(...args: OperationArgs<"getRecordingAudio">): Promise<OperationResponse<"getRecordingAudio">>;
   getRecordingCost(...args: OperationArgs<"getRecordingCost">): Promise<OperationResponse<"getRecordingCost">>;
@@ -1801,6 +1896,7 @@ export interface GeneratedClient {
   removeSpendLimit(...args: OperationArgs<"removeSpendLimit">): Promise<OperationResponse<"removeSpendLimit">>;
   resendContactVerification(...args: OperationArgs<"resendContactVerification">): Promise<OperationResponse<"resendContactVerification">>;
   retranscribeRecording(...args: OperationArgs<"retranscribeRecording">): Promise<OperationResponse<"retranscribeRecording">>;
+  retryPrivacyJob(...args: OperationArgs<"retryPrivacyJob">): Promise<OperationResponse<"retryPrivacyJob">>;
   revokeAppKey(...args: OperationArgs<"revokeAppKey">): Promise<OperationResponse<"revokeAppKey">>;
   revokeAppOAuthClient(...args: OperationArgs<"revokeAppOAuthClient">): Promise<OperationResponse<"revokeAppOAuthClient">>;
   revokeGrant(...args: OperationArgs<"revokeGrant">): Promise<OperationResponse<"revokeGrant">>;
@@ -1924,6 +2020,8 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     createEmailContact: (...args) => executeOperation(options, "createEmailContact", ...args),
     createJob: (...args) => executeOperation(options, "createJob", ...args),
     createLiveTicket: (...args) => executeOperation(options, "createLiveTicket", ...args),
+    createPrivacyDeletion: (...args) => executeOperation(options, "createPrivacyDeletion", ...args),
+    createPrivacyExport: (...args) => executeOperation(options, "createPrivacyExport", ...args),
     createRecording: (...args) => executeOperation(options, "createRecording", ...args),
     createRecordingGrant: (...args) => executeOperation(options, "createRecordingGrant", ...args),
     createRegistrationToken: (...args) => executeOperation(options, "createRegistrationToken", ...args),
@@ -1941,6 +2039,8 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     deleteSpeaker: (...args) => executeOperation(options, "deleteSpeaker", ...args),
     deleteSpeakerSample: (...args) => executeOperation(options, "deleteSpeakerSample", ...args),
     deleteWebhookEndpoint: (...args) => executeOperation(options, "deleteWebhookEndpoint", ...args),
+    downloadPrivacyAudio: (...args) => executeOperation(options, "downloadPrivacyAudio", ...args),
+    downloadPrivacyExport: (...args) => executeOperation(options, "downloadPrivacyExport", ...args),
     finalizeRecording: (...args) => executeOperation(options, "finalizeRecording", ...args),
     getApp: (...args) => executeOperation(options, "getApp", ...args),
     getAppDeletionImpact: (...args) => executeOperation(options, "getAppDeletionImpact", ...args),
@@ -1953,6 +2053,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getJob: (...args) => executeOperation(options, "getJob", ...args),
     getLimits: (...args) => executeOperation(options, "getLimits", ...args),
     getModelFile: (...args) => executeOperation(options, "getModelFile", ...args),
+    getPrivacyJob: (...args) => executeOperation(options, "getPrivacyJob", ...args),
     getRecording: (...args) => executeOperation(options, "getRecording", ...args),
     getRecordingAudio: (...args) => executeOperation(options, "getRecordingAudio", ...args),
     getRecordingCost: (...args) => executeOperation(options, "getRecordingCost", ...args),
@@ -1992,6 +2093,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     removeSpendLimit: (...args) => executeOperation(options, "removeSpendLimit", ...args),
     resendContactVerification: (...args) => executeOperation(options, "resendContactVerification", ...args),
     retranscribeRecording: (...args) => executeOperation(options, "retranscribeRecording", ...args),
+    retryPrivacyJob: (...args) => executeOperation(options, "retryPrivacyJob", ...args),
     revokeAppKey: (...args) => executeOperation(options, "revokeAppKey", ...args),
     revokeAppOAuthClient: (...args) => executeOperation(options, "revokeAppOAuthClient", ...args),
     revokeGrant: (...args) => executeOperation(options, "revokeGrant", ...args),

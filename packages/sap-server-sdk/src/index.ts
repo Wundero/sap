@@ -20,6 +20,8 @@ import {
   FinalizeRecordingSchema,
   NewGrantSchema,
   PanelEmailMessageRequestSchema,
+  PrivacyJobCreatedSchema,
+  PrivacyJobInfoSchema,
   RetryRecordingTranscriptionSchema,
   RotateKeySchema,
   RotateOAuthClientSchema,
@@ -97,6 +99,8 @@ import type {
   ModelAuditRecordList,
   ModelManifest,
   PanelEmailMessageInput,
+  PrivacyJobCreated,
+  PrivacyJobInfo,
   Recording,
   RecordingAudioOptions,
   RecordingCost,
@@ -157,6 +161,10 @@ export {
 } from "./oauth";
 export type * from "./types";
 
+export interface PrivacyRequestOptions extends RequestOptions {
+  userReference?: string;
+}
+
 export interface SapClientOptions {
   baseUrl: string;
   credential: string | CredentialProvider;
@@ -194,6 +202,8 @@ const updateContactPreferencesInput = UpdateContactMessagePreferencesSchema;
 const panelEmailMessageInput = PanelEmailMessageRequestSchema;
 const confirmEmailVerificationInput = EmailVerificationConfirmRequestSchema;
 const unsubscribeEmailInput = EmailUnsubscribeRequestSchema;
+const privacyJobCreatedSchema = PrivacyJobCreatedSchema;
+const privacyJobInfoSchema = PrivacyJobInfoSchema;
 
 function queryString(
   query: Record<string, string | number | boolean | undefined> = {},
@@ -1319,6 +1329,85 @@ export function createSapClient(options: SapClientOptions) {
     },
   };
 
+  function privacyRequest(options: PrivacyRequestOptions): RequestOptions {
+    const { userReference, ...request } = options;
+    return userReference
+      ? withHeaders(request, { "Sap-User-Reference": userReference })
+      : request;
+  }
+
+  const privacy = {
+    async createExport(
+      options: PrivacyRequestOptions = {},
+    ): Promise<PrivacyJobCreated> {
+      const request = privacyRequest(options);
+      const created: unknown = await transport.request({
+        method: "POST",
+        path: "/v1/privacy/exports",
+        idempotent: true,
+        options: request,
+      });
+      return privacyJobCreatedSchema.parse(created);
+    },
+    async createDeletion(
+      options: PrivacyRequestOptions = {},
+    ): Promise<PrivacyJobCreated> {
+      const request = privacyRequest(options);
+      const created: unknown = await transport.request({
+        method: "POST",
+        path: "/v1/privacy/deletions",
+        idempotent: true,
+        options: request,
+      });
+      return privacyJobCreatedSchema.parse(created);
+    },
+    async getJob(
+      id: string,
+      options: PrivacyRequestOptions = {},
+    ): Promise<PrivacyJobInfo> {
+      const request = privacyRequest(options);
+      const job: unknown = await transport.request({
+        method: "GET",
+        path: `/v1/privacy/jobs/${encodeURIComponent(id)}`,
+        options: request,
+      });
+      return privacyJobInfoSchema.parse(job);
+    },
+    async retryJob(
+      id: string,
+      options: PrivacyRequestOptions = {},
+    ): Promise<PrivacyJobInfo> {
+      const request = privacyRequest(options);
+      const job: unknown = await transport.request({
+        method: "POST",
+        path: `/v1/privacy/jobs/${encodeURIComponent(id)}/retry`,
+        options: request,
+      });
+      return privacyJobInfoSchema.parse(job);
+    },
+    downloadExport(
+      id: string,
+      options: PrivacyRequestOptions = {},
+    ): Promise<Response> {
+      const request = privacyRequest(options);
+      return transport.requestRaw({
+        method: "GET",
+        path: `/v1/privacy/exports/${encodeURIComponent(id)}/download`,
+        options: request,
+      });
+    },
+    downloadAudio(
+      token: string,
+      request: RequestOptions = {},
+    ): Promise<Response> {
+      return transport.requestRaw({
+        method: "GET",
+        path: `/v1/privacy/audio/${encodeURIComponent(token)}`,
+        options: request,
+      });
+    },
+  };
+
   async function request<T>(
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
@@ -1367,6 +1456,7 @@ export function createSapClient(options: SapClientOptions) {
     reporting,
     contacts,
     email,
+    privacy,
     request,
     requestRaw,
   };

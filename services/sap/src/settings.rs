@@ -85,11 +85,31 @@ pub const REGISTRY: &[SettingKey] = &[
     },
     SettingKey {
         path: "retention.seconds",
-        description: "Finished job and audio retention in seconds (0 disables pruning)",
+        description: "Recording, transcript, and finished job retention in seconds (0 disables pruning)",
+    },
+    SettingKey {
+        path: "retention.conversations_seconds",
+        description: "Stopped conversation retention in seconds (0 disables pruning)",
+    },
+    SettingKey {
+        path: "retention.speech_requests_seconds",
+        description: "Speech request retention in seconds (0 disables pruning)",
+    },
+    SettingKey {
+        path: "retention.speaker_samples_seconds",
+        description: "Speaker sample retention in seconds (0 disables pruning)",
+    },
+    SettingKey {
+        path: "retention.usage_detail_seconds",
+        description: "Usage detail retention in seconds (0 keeps detail)",
+    },
+    SettingKey {
+        path: "retention.usage_rollup_seconds",
+        description: "Usage rollup retention in seconds (0 keeps rollups)",
     },
     SettingKey {
         path: "audit.retention_seconds",
-        description: "Model audit retention in seconds (0 disables pruning)",
+        description: "Model and admin audit retention in seconds (0 disables pruning)",
     },
     SettingKey {
         path: "compliance.default_level",
@@ -455,10 +475,16 @@ impl SettingsRuntime {
 
     /// Returns effective content retention seconds.
     pub async fn retention_seconds(&self, fallback: u64) -> u64 {
+        self.retention_key_seconds("retention.seconds", fallback)
+            .await
+    }
+
+    /// Returns an effective retention setting in seconds for a dotted key.
+    pub async fn retention_key_seconds(&self, key: &str, fallback: u64) -> u64 {
         let document = self.current_or_base().await;
         document
             .as_ref()
-            .and_then(|doc| doc.get("retention.seconds"))
+            .and_then(|doc| doc.get(key))
             .and_then(Value::as_u64)
             .unwrap_or(fallback)
     }
@@ -725,7 +751,15 @@ impl SettingsRuntime {
         {
             errors.push("reporting.dollars_enabled must be a boolean".into());
         }
-        for key in ["retention.seconds", "audit.retention_seconds"] {
+        for key in [
+            "retention.seconds",
+            "retention.conversations_seconds",
+            "retention.speech_requests_seconds",
+            "retention.speaker_samples_seconds",
+            "retention.usage_detail_seconds",
+            "retention.usage_rollup_seconds",
+            "audit.retention_seconds",
+        ] {
             if let Some(value) = candidate_owned.get(key)
                 && value.as_u64().is_none()
             {
@@ -1159,6 +1193,11 @@ pub fn base_document_from_config(config: &Config) -> Value {
         config.worker_concurrency,
         config.rolling_correction_concurrency,
         config.retention_seconds,
+        config.retention_conversations_seconds,
+        config.retention_speech_requests_seconds,
+        config.retention_speaker_samples_seconds,
+        config.usage.detail_retention_seconds,
+        config.usage.rollup_retention_seconds,
         config.audit.retention_seconds,
         config.compliance,
         &config.tenant_default_limits,
@@ -1230,6 +1269,26 @@ pub async fn base_document_from_state(state: &AppState) -> Value {
         1,
         1,
         state.settings.retention_seconds(0).await,
+        state
+            .settings
+            .retention_key_seconds("retention.conversations_seconds", 0)
+            .await,
+        state
+            .settings
+            .retention_key_seconds("retention.speech_requests_seconds", 0)
+            .await,
+        state
+            .settings
+            .retention_key_seconds("retention.speaker_samples_seconds", 0)
+            .await,
+        state
+            .settings
+            .retention_key_seconds("retention.usage_detail_seconds", 0)
+            .await,
+        state
+            .settings
+            .retention_key_seconds("retention.usage_rollup_seconds", 0)
+            .await,
         state.audit.retention_seconds,
         compliance,
         &tenant_default_limits,
@@ -1252,6 +1311,11 @@ fn document_from_parts(
     worker_concurrency: usize,
     rolling_correction_concurrency: usize,
     retention_seconds: u64,
+    retention_conversations_seconds: u64,
+    retention_speech_requests_seconds: u64,
+    retention_speaker_samples_seconds: u64,
+    retention_usage_detail_seconds: u64,
+    retention_usage_rollup_seconds: u64,
     audit_retention_seconds: u64,
     compliance: DeploymentCompliance,
     tenant_default_limits: &BTreeMap<String, i64>,
@@ -1277,6 +1341,26 @@ fn document_from_parts(
         json!(rolling_correction_concurrency),
     );
     map.insert("retention.seconds".into(), json!(retention_seconds));
+    map.insert(
+        "retention.conversations_seconds".into(),
+        json!(retention_conversations_seconds),
+    );
+    map.insert(
+        "retention.speech_requests_seconds".into(),
+        json!(retention_speech_requests_seconds),
+    );
+    map.insert(
+        "retention.speaker_samples_seconds".into(),
+        json!(retention_speaker_samples_seconds),
+    );
+    map.insert(
+        "retention.usage_detail_seconds".into(),
+        json!(retention_usage_detail_seconds),
+    );
+    map.insert(
+        "retention.usage_rollup_seconds".into(),
+        json!(retention_usage_rollup_seconds),
+    );
     map.insert(
         "audit.retention_seconds".into(),
         json!(audit_retention_seconds),

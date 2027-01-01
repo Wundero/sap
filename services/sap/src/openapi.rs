@@ -121,7 +121,13 @@ use crate::auth::{Action, AuthCaller};
         crate::spend::delete_spend_limit,
         crate::budget_alerts::get_budget_alerts,
         crate::budget_alerts::set_budget_alerts,
-        crate::budget_alerts::list_budget_alert_history
+        crate::budget_alerts::list_budget_alert_history,
+        crate::privacy::create_export,
+        crate::privacy::create_deletion,
+        crate::privacy::get_job,
+        crate::privacy::retry_job,
+        crate::privacy::download_export,
+        crate::privacy::download_audio
     ),
     components(schemas(
         crate::api::CreateJob,
@@ -294,8 +300,9 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::SetBudgetAlertsRequest,
         crate::wire::BudgetAlertHistoryItem,
         crate::wire::BudgetAlertHistory,
-        sap_domain::ResetUnit
-
+        sap_domain::ResetUnit,
+        crate::privacy::PrivacyJobCreated,
+        crate::privacy::PrivacyJobInfo
     )),
     modifiers(&ApiContract)
 )]

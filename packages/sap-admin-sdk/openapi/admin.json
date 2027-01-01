@@ -2430,6 +2430,17 @@
               "null"
             ]
           },
+          "retention": {
+            "additionalProperties": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "spend_reset_period": {
             "type": [
               "string",
@@ -2457,6 +2468,7 @@
           "markup_bps",
           "compliance_level",
           "allowed_models",
+          "retention",
           "reason",
           "updated_by",
           "updated_at"
@@ -2497,6 +2509,20 @@
           },
           "reason": {
             "type": "string"
+          },
+          "retention": {
+            "additionalProperties": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "spend_reset_period": {
             "type": "string"

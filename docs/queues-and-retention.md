@@ -63,15 +63,33 @@ each stream selects on its broadcast channel, avoiding a database query per audi
 
 ## Retention
 
-- Finished jobs and their transcripts/audio metadata are prunable after configured
-  `SAP_RETENTION_SECONDS`. Saved intermediate stage results are deleted with their job.
-  Jobs belonging to a recording are pruned atomically with the
-  recording and its session once every job in that session is eligible, so recordings
-  never remain as stale or dangling resources.
+- Retention is configured per data class globally and optionally overridden per tenant
+  through admin tenant settings (no named compliance presets). Classes are recordings
+  and transcripts/audio (`retention.seconds` / `SAP_RETENTION_SECONDS`), stopped
+  conversations (`retention.conversations_seconds`), speech request rows
+  (`retention.speech_requests_seconds`), speaker samples and empty speakers
+  (`retention.speaker_samples_seconds`), usage detail and rollups
+  (`retention.usage_detail_seconds` / `retention.usage_rollup_seconds`), and model/admin
+  audit (`audit.retention_seconds`). Zero keeps that class indefinitely.
+- Finished jobs and their transcripts/audio metadata are pruned after the recording
+  retention interval. Saved intermediate stage results are deleted with their job. Jobs
+  belonging to a recording are pruned atomically with the recording and its session once
+  every job in that session is eligible, so recordings never remain stale or dangling.
+  Recordings with no jobs are also eligible after their retention interval when their
+  session is closed. Queued/running jobs, open sessions (with or without chunks), and
+  active conversations are skipped until work finishes.
+- Conversation retention deletes only stopped conversations with no active jobs,
+  including their turns and session content. Speech request retention cancels active
+  streams before removing rows. Speaker retention removes expired samples and their
+  audio before removing empty old speakers.
 - After a session stream is assembled, its chunk metadata and chunk objects are deleted
   because the assembled audio object now contains the complete audio.
-- Final assembled audio remains an ordinary audio object. Deployments that want storage
-  lifecycle expiry can set bucket/object policies on the destination; missing objects are
-  handled as normal storage failures.
+- Final assembled audio remains an ordinary audio object. Deployments may set external
+  bucket/object lifecycle rules (`lifecycle_days` records the expected expiry). Periodic
+  storage metering detects external deletions first and preserves the actual lifetime for
+  costing; retention, export, and privacy deletion treat missing bytes as unavailable or
+  deleted instead of failing with integrity errors.
 - Active sessions, active work, and unreferenced blobs not yet cleaned after a crash may
-  require a periodic orphan scan.
+  require a periodic orphan scan. App-scoped user deletion cancels active work, removes
+  content across storage and Postgres, and removes the app user mapping while keeping
+  usage, cost, and audit rows under an internal user id.

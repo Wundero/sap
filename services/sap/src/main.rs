@@ -1411,10 +1411,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let store = store.clone();
         let audio_stores = audio_stores.clone();
-        let retention = std::time::Duration::from_secs(config.retention_seconds);
+        let retention = retention::RetentionDefaults {
+            recordings: config.retention_seconds,
+            conversations: config.retention_conversations_seconds,
+            speech_requests: config.retention_speech_requests_seconds,
+            speaker_samples: config.retention_speaker_samples_seconds,
+            usage_detail: config.usage.detail_retention_seconds,
+            usage_rollup: config.usage.rollup_retention_seconds,
+        };
         let retention_settings = settings_runtime.clone();
         tokio::spawn(async move {
             retention::run(store, audio_stores, retention, retention_settings).await;
+        });
+    }
+    {
+        let store = store.clone();
+        let audio_stores = audio_stores.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            sap_server::privacy::run_privacy_worker(store, audio_stores, shutdown).await;
         });
     }
     {
@@ -1449,14 +1464,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let shutdown = shutdown.clone();
         tokio::spawn(async move {
             sap_server::budget_alerts::run(store, email, shutdown).await;
-        });
-    }
-    if config.usage.detail_retention_seconds > 0 || config.usage.rollup_retention_seconds > 0 {
-        let store = store.clone();
-        let detail = std::time::Duration::from_secs(config.usage.detail_retention_seconds);
-        let rollups = std::time::Duration::from_secs(config.usage.rollup_retention_seconds);
-        tokio::spawn(async move {
-            retention::run_usage(store, detail, rollups).await;
         });
     }
 

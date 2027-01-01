@@ -49,15 +49,18 @@ Roles:
   but not create work, stream uploads, or manage grants.
 
 App scopes are `audio:write`, `jobs:read`, `live:use`, `snippets:write`, `tts:use`,
-`conversation:use`, `webhooks:manage`, `metrics:read`, `grants:manage`, and
-`compliance:override`. Tenant-level scopes are `apps:manage`, `clients:manage`,
+`conversation:use`, `webhooks:manage`, `metrics:read`, `grants:manage`,
+`compliance:override`, and `privacy:manage`. Tenant-level scopes are `apps:manage`, `clients:manage`,
 `usage:read`, and `limits:manage`. Role checks and scope checks are separate; both must pass.
 Revoking a grant requires `grants:manage`; loosening a session above the deployment default
 compliance level requires `compliance:override`. Tenant reporting routes require
 `metrics:read` for app credentials or `usage:read` (or `metrics:read`) for a
 `tenant_admin` credential; app callers are bounded to their app and tenant admins
 to their tenant. Delegated grants are rejected on reporting routes. See
-[tenant-reporting.md](tenant-reporting.md).
+[tenant-reporting.md](tenant-reporting.md). App-scoped `privacy:manage` allows an app
+credential to export or delete data for its own `Sap-User-Reference`; tenant credentials
+cannot use these routes and use each app's own credential separately. See
+[privacy.md](privacy.md) and [queues-and-retention.md](queues-and-retention.md).
 
 ## Tenants and lifecycle
 

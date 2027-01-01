@@ -71,6 +71,9 @@ pub struct Config {
     pub wake_backend: String,
     pub wake_model_path: Option<String>,
     pub retention_seconds: u64,
+    pub retention_conversations_seconds: u64,
+    pub retention_speech_requests_seconds: u64,
+    pub retention_speaker_samples_seconds: u64,
     pub shutdown_timeout: std::time::Duration,
     pub worker_id: String,
     pub worker_concurrency: usize,
@@ -597,6 +600,9 @@ struct WakeConfig {
 #[derive(Default, Deserialize)]
 struct RetentionConfig {
     seconds: Option<u64>,
+    conversations_seconds: Option<u64>,
+    speech_requests_seconds: Option<u64>,
+    speaker_samples_seconds: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -890,6 +896,15 @@ impl Config {
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
+        let retention_conversations_seconds = env_parse("SAP_RETENTION_CONVERSATIONS_SECONDS")?
+            .or(file.retention.conversations_seconds)
+            .unwrap_or(0);
+        let retention_speech_requests_seconds = env_parse("SAP_RETENTION_SPEECH_REQUESTS_SECONDS")?
+            .or(file.retention.speech_requests_seconds)
+            .unwrap_or(0);
+        let retention_speaker_samples_seconds = env_parse("SAP_RETENTION_SPEAKER_SAMPLES_SECONDS")?
+            .or(file.retention.speaker_samples_seconds)
+            .unwrap_or(0);
         let shutdown_timeout_seconds = env_parse("SAP_SHUTDOWN_TIMEOUT_SECONDS")?
             .or(file.server.shutdown_timeout_seconds)
             .unwrap_or(25);
@@ -1133,6 +1148,9 @@ impl Config {
             wake_backend,
             wake_model_path,
             retention_seconds,
+            retention_conversations_seconds,
+            retention_speech_requests_seconds,
+            retention_speaker_samples_seconds,
             shutdown_timeout: std::time::Duration::from_secs(shutdown_timeout_seconds),
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()

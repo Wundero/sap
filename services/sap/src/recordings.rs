@@ -822,10 +822,19 @@ pub(crate) async fn get_audio(
         .audio_stores
         .get(&audio.destination)
         .ok_or_else(|| ApiError::Unavailable("destination unavailable".into()))?;
-    let mut reader = store
-        .get(&audio.object_key)
-        .await
-        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    let mut reader = match store.get(&audio.object_key).await {
+        Ok(reader) => reader,
+        Err(sap_audio_store::AudioStoreError::NotFound(_)) => {
+            let _ = state
+                .store
+                .mark_storage_object_missing_by_key(&audio.destination, &audio.object_key)
+                .await;
+            return Err(ApiError::NotFound(
+                "recording audio no longer available".into(),
+            ));
+        }
+        Err(error) => return Err(ApiError::Internal(error.to_string())),
+    };
     let range = parse_range(
         headers
             .get(header::RANGE)

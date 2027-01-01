@@ -443,6 +443,24 @@ impl Store {
 
     /// Deletes detail records older than `retention`.
     pub async fn prune_usage_detail(&self, retention: Duration) -> Result<u64, StoreError> {
+        self.prune_usage_detail_scoped(retention, None).await
+    }
+
+    /// Deletes detail records older than `retention` for one tenant.
+    pub async fn prune_usage_detail_for_tenant(
+        &self,
+        retention: Duration,
+        tenant_id: TenantId,
+    ) -> Result<u64, StoreError> {
+        self.prune_usage_detail_scoped(retention, Some(tenant_id))
+            .await
+    }
+
+    async fn prune_usage_detail_scoped(
+        &self,
+        retention: Duration,
+        tenant_id: Option<TenantId>,
+    ) -> Result<u64, StoreError> {
         if retention.is_zero() {
             return Ok(0);
         }
@@ -450,9 +468,11 @@ impl Store {
             .map_err(|_| StoreError::Validation("usage retention is too long".into()))?;
         let result = sqlx::query(
             "DELETE FROM usage_records \
-             WHERE occurred_at < now() - ($1 * interval '1 millisecond')",
+             WHERE occurred_at < now() - ($1 * interval '1 millisecond') \
+               AND ($2::uuid IS NULL OR tenant_id = $2)",
         )
         .bind(retention_ms)
+        .bind(tenant_id.map(|id| id.0))
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
@@ -460,6 +480,24 @@ impl Store {
 
     /// Deletes rollup rows whose bucket starts older than `retention`.
     pub async fn prune_usage_rollups(&self, retention: Duration) -> Result<u64, StoreError> {
+        self.prune_usage_rollups_scoped(retention, None).await
+    }
+
+    /// Deletes rollup rows older than `retention` for one tenant.
+    pub async fn prune_usage_rollups_for_tenant(
+        &self,
+        retention: Duration,
+        tenant_id: TenantId,
+    ) -> Result<u64, StoreError> {
+        self.prune_usage_rollups_scoped(retention, Some(tenant_id))
+            .await
+    }
+
+    async fn prune_usage_rollups_scoped(
+        &self,
+        retention: Duration,
+        tenant_id: Option<TenantId>,
+    ) -> Result<u64, StoreError> {
         if retention.is_zero() {
             return Ok(0);
         }
@@ -467,9 +505,11 @@ impl Store {
             .map_err(|_| StoreError::Validation("usage retention is too long".into()))?;
         let result = sqlx::query(
             "DELETE FROM usage_rollups \
-             WHERE bucket_start < now() - ($1 * interval '1 millisecond')",
+             WHERE bucket_start < now() - ($1 * interval '1 millisecond') \
+               AND ($2::uuid IS NULL OR tenant_id = $2)",
         )
         .bind(retention_ms)
+        .bind(tenant_id.map(|id| id.0))
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

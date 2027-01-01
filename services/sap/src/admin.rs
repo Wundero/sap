@@ -480,6 +480,12 @@ pub(crate) async fn update_tenant(
         json!({"id": tenant.id.0, "name": tenant.name, "state": tenant.state}),
     )
     .await?;
+    if before.state == TenantState::Pending && tenant.state == TenantState::Active {
+        crate::signup::after_tenant_activated(&state, id).await;
+    }
+    if before.state == TenantState::Pending && tenant.state == TenantState::Rejected {
+        crate::signup::after_tenant_rejected(&state, id).await;
+    }
     Ok(Json(tenant_info(tenant)))
 }
 
@@ -565,6 +571,9 @@ pub(crate) async fn activate_tenant(
         json!({"state": tenant.state}),
     )
     .await?;
+    if before.state == TenantState::Pending && tenant.state == TenantState::Active {
+        crate::signup::after_tenant_activated(&state, id).await;
+    }
     Ok(Json(tenant_info(tenant)))
 }
 

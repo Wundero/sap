@@ -215,6 +215,8 @@ pub struct EmailVerificationResult {
     pub tenant_id: Option<TenantId>,
     /// Verified contact, when the token targeted a contact.
     pub contact_id: Option<Uuid>,
+    /// Sign-up request linked to this token, when present.
+    pub signup_id: Option<Uuid>,
     /// `contact` or `signup`.
     pub purpose: String,
     /// Keyed hash of the verified address.
@@ -592,6 +594,57 @@ impl Store {
         policy: EmailVerificationPolicy,
         enforce_resend: bool,
     ) -> Result<Option<String>, StoreError> {
+        self.issue_verification_token_tx(
+            tx,
+            tenant_id,
+            contact_id,
+            None,
+            purpose,
+            address_hash,
+            token,
+            policy,
+            enforce_resend,
+        )
+        .await
+    }
+
+    /// Issues a hashed verification token linked to a sign-up request.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn issue_signup_verification_token_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        signup_id: Uuid,
+        address_hash: &str,
+        policy: EmailVerificationPolicy,
+        enforce_resend: bool,
+    ) -> Result<Option<String>, StoreError> {
+        self.issue_verification_token_tx(
+            tx,
+            None,
+            None,
+            Some(signup_id),
+            "signup",
+            address_hash,
+            None,
+            policy,
+            enforce_resend,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn issue_verification_token_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        tenant_id: Option<TenantId>,
+        contact_id: Option<Uuid>,
+        signup_id: Option<Uuid>,
+        purpose: &str,
+        address_hash: &str,
+        token: Option<&str>,
+        policy: EmailVerificationPolicy,
+        enforce_resend: bool,
+    ) -> Result<Option<String>, StoreError> {
         if !matches!(purpose, "contact" | "signup") {
             return Err(StoreError::Validation(
                 "verification purpose must be contact or signup".into(),
@@ -642,12 +695,13 @@ impl Store {
         let token_hash = hash_email_token(&raw_token);
         sqlx::query(
             "INSERT INTO email_verification_tokens \
-             (id, tenant_id, contact_id, purpose, address_hash, token_hash, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, now() + ($7 * interval '1 second'))",
+             (id, tenant_id, contact_id, signup_id, purpose, address_hash, token_hash, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now() + ($8 * interval '1 second'))",
         )
         .bind(Uuid::now_v7())
         .bind(tenant_id.map(|tenant| tenant.0))
         .bind(contact_id)
+        .bind(signup_id)
         .bind(purpose)
         .bind(address_hash)
         .bind(&token_hash)
@@ -669,7 +723,7 @@ impl Store {
         let token_hash = hash_email_token(token);
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "SELECT id, tenant_id, contact_id, purpose, address_hash \
+            "SELECT id, tenant_id, contact_id, signup_id, purpose, address_hash \
              FROM email_verification_tokens \
              WHERE token_hash = $1 AND consumed_at IS NULL AND expires_at > now() \
              FOR UPDATE",
@@ -683,6 +737,7 @@ impl Store {
         let id: Uuid = row.try_get("id")?;
         let tenant_id: Option<Uuid> = row.try_get("tenant_id")?;
         let contact_id: Option<Uuid> = row.try_get("contact_id")?;
+        let signup_id: Option<Uuid> = row.try_get("signup_id")?;
         let purpose: String = row.try_get("purpose")?;
         let address_hash: String = row.try_get("address_hash")?;
         sqlx::query("UPDATE email_verification_tokens SET consumed_at = now() WHERE id = $1")
@@ -714,6 +769,7 @@ impl Store {
         Ok(Some(EmailVerificationResult {
             tenant_id: tenant_id.map(TenantId),
             contact_id,
+            signup_id,
             purpose,
             address_hash,
         }))

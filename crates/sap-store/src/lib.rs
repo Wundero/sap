@@ -22,6 +22,7 @@ mod quotas;
 mod recordings;
 mod reporting;
 mod settings;
+mod signup;
 mod storage;
 mod tenant_apps;
 mod tenant_reporting;
@@ -95,6 +96,10 @@ pub use reporting::{
 pub use settings::{
     ModelEvaluationGateRecord, NewSettingsVersion, SettingsAlertRecord, SettingsNodeRecord,
     SettingsVersionRecord, TenantSettingOverrideRecord,
+};
+pub use signup::{
+    NewSignupCredential, NewTenantInvite, OpenSignupPolicy, SignupCompletion, SignupPresets,
+    SignupRequestRecord, TenantInviteRecord,
 };
 pub use spend::{
     PendingSpendPeriod, SpendDefaultsInput, TenantSpendDefaults, TenantSpendRecord,

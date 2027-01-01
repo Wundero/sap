@@ -131,6 +131,42 @@ pub const REGISTRY: &[SettingKey] = &[
         path: "reporting.dollars_enabled",
         description: "Whether tenant reporting endpoints may return dollar amounts",
     },
+    SettingKey {
+        path: "signup.mode",
+        description: "Tenant sign-up mode: invite, approval, open, or closed",
+    },
+    SettingKey {
+        path: "signup.open_limits",
+        description: "Low quota limits applied to open-mode sign-ups",
+    },
+    SettingKey {
+        path: "signup.open_spend_limit_usd",
+        description: "Optional admin spend limit applied to open-mode sign-ups",
+    },
+    SettingKey {
+        path: "signup.open_cap",
+        description: "Maximum number of open-mode tenants that may be created",
+    },
+    SettingKey {
+        path: "signup.rate_limit_per_hour",
+        description: "Sign-up requests allowed per source address per hour",
+    },
+    SettingKey {
+        path: "signup.address_rate_limit_per_hour",
+        description: "Sign-up requests allowed per email address per hour",
+    },
+    SettingKey {
+        path: "signup.deployment_rate_limit_per_hour",
+        description: "Sign-up requests allowed deployment-wide per hour",
+    },
+    SettingKey {
+        path: "signup.invite_ttl_seconds",
+        description: "Default admin invite lifetime in seconds",
+    },
+    SettingKey {
+        path: "signup.admin_webhook_url",
+        description: "Optional webhook URL notified of new sign-ups",
+    },
 ];
 
 const SECRET_SETTING_MARKERS: &[&str] = &[
@@ -509,6 +545,12 @@ impl SettingsRuntime {
             .unwrap_or(fallback)
     }
 
+    /// Returns the effective deployment sign-up configuration.
+    pub async fn signup_config(&self) -> crate::config::SignupConfig {
+        let document = self.current_or_base().await.unwrap_or(Value::Null);
+        crate::config::SignupConfig::from_document(&document)
+    }
+
     /// Returns effective worker concurrency.
     pub async fn worker_concurrency(&self, fallback: usize) -> usize {
         let document = self.current_or_base().await;
@@ -798,6 +840,80 @@ impl SettingsRuntime {
                 loosest_level,
                 require_override_reason: require_override_reason.unwrap_or(false),
             });
+        }
+        if let Some(value) = candidate_owned.get("signup.mode") {
+            match value.as_str().and_then(crate::config::SignupMode::parse) {
+                Some(_) => {}
+                None => errors.push("signup.mode must be invite, approval, open, or closed".into()),
+            }
+        }
+        if let Some(Value::Object(limits)) = candidate_owned.get("signup.open_limits") {
+            for (dimension, limit) in limits {
+                if !crate::quotas::valid_dimension(dimension) {
+                    errors.push(format!("unknown signup open limit dimension '{dimension}'"));
+                }
+                match limit.as_i64() {
+                    Some(value) if value >= -1 => {}
+                    _ => errors.push(format!(
+                        "signup open limit for '{dimension}' must be -1 or greater"
+                    )),
+                }
+            }
+        } else if candidate_owned.get("signup.open_limits").is_some() {
+            errors.push("signup.open_limits must be an object of dimension to limit".into());
+        }
+        if let Some(value) = candidate_owned.get("signup.open_spend_limit_usd") {
+            let valid = value.is_null()
+                || value
+                    .as_str()
+                    .and_then(|text| sap_domain::cost::parse_decimal(text.trim()).ok())
+                    .is_some_and(|amount| amount >= rust_decimal::Decimal::ZERO);
+            if !valid {
+                errors.push(
+                    "signup.open_spend_limit_usd must be null or a non-negative decimal string"
+                        .into(),
+                );
+            }
+        }
+        if let Some(value) = candidate_owned.get("signup.open_cap")
+            && value.as_i64().is_none_or(|cap| cap < 0)
+        {
+            errors.push("signup.open_cap must be a non-negative integer".into());
+        }
+        for key in [
+            "signup.rate_limit_per_hour",
+            "signup.address_rate_limit_per_hour",
+            "signup.deployment_rate_limit_per_hour",
+        ] {
+            if let Some(value) = candidate_owned.get(key)
+                && value.as_i64().is_none_or(|limit| limit < 1)
+            {
+                errors.push(format!("{key} must be an integer of at least 1"));
+            }
+        }
+        if let Some(value) = candidate_owned.get("signup.invite_ttl_seconds")
+            && value.as_u64().is_none_or(|ttl| {
+                !(crate::config::MIN_INVITE_TTL_SECONDS..=crate::config::MAX_INVITE_TTL_SECONDS)
+                    .contains(&ttl)
+            })
+        {
+            errors.push(format!(
+                "signup.invite_ttl_seconds must be between {} and {}",
+                crate::config::MIN_INVITE_TTL_SECONDS,
+                crate::config::MAX_INVITE_TTL_SECONDS
+            ));
+        }
+        if let Some(value) = candidate_owned.get("signup.admin_webhook_url") {
+            let valid = value.is_null()
+                || value
+                    .as_str()
+                    .is_some_and(|url| crate::email::catalog::normalize_base_url(url).is_ok());
+            if !valid {
+                errors.push(
+                    "signup.admin_webhook_url must be null or an absolute http(s) URL without credentials, query, or fragment"
+                        .into(),
+                );
+            }
         }
         if let Some(Value::Object(limits)) = candidate_owned.get("tenants.default_limits") {
             for (dimension, limit) in limits {
@@ -1202,6 +1318,7 @@ pub fn base_document_from_config(config: &Config) -> Value {
         config.compliance,
         &config.tenant_default_limits,
         config.reporting.dollars_enabled,
+        &config.signup,
     )
 }
 
@@ -1293,6 +1410,7 @@ pub async fn base_document_from_state(state: &AppState) -> Value {
         compliance,
         &tenant_default_limits,
         reporting_dollars_enabled,
+        &crate::config::SignupConfig::default(),
     )
 }
 
@@ -1320,6 +1438,7 @@ fn document_from_parts(
     compliance: DeploymentCompliance,
     tenant_default_limits: &BTreeMap<String, i64>,
     reporting_dollars_enabled: bool,
+    signup: &crate::config::SignupConfig,
 ) -> Value {
     let mut map = Map::new();
     map.insert("pipeline.asr".into(), asr);
@@ -1384,6 +1503,39 @@ fn document_from_parts(
     map.insert(
         "reporting.dollars_enabled".into(),
         json!(reporting_dollars_enabled),
+    );
+    map.insert("signup.mode".into(), json!(signup.mode.as_str()));
+    map.insert("signup.open_limits".into(), json!(signup.open_limits));
+    map.insert(
+        "signup.open_spend_limit_usd".into(),
+        signup
+            .open_spend_limit_usd
+            .as_ref()
+            .map_or(Value::Null, |value| json!(value)),
+    );
+    map.insert("signup.open_cap".into(), json!(signup.open_cap));
+    map.insert(
+        "signup.rate_limit_per_hour".into(),
+        json!(signup.rate_limit_per_hour),
+    );
+    map.insert(
+        "signup.address_rate_limit_per_hour".into(),
+        json!(signup.address_rate_limit_per_hour),
+    );
+    map.insert(
+        "signup.deployment_rate_limit_per_hour".into(),
+        json!(signup.deployment_rate_limit_per_hour),
+    );
+    map.insert(
+        "signup.invite_ttl_seconds".into(),
+        json!(signup.invite_ttl_seconds),
+    );
+    map.insert(
+        "signup.admin_webhook_url".into(),
+        signup
+            .admin_webhook_url
+            .as_ref()
+            .map_or(Value::Null, |value| json!(value)),
     );
     Value::Object(map)
 }

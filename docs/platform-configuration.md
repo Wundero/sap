@@ -491,6 +491,7 @@ audio_snippet_column = "audio"
   also governs when retired model weights in the verified cache may be pruned.
   Outbox sinks (`cloudtrail_lake` or `webhook`) are delivered from Postgres after
   being written in the audit transaction. See [model-audit.md](model-audit.md).
+- `[signup]` configures tenant sign-up mode (`invite` default, `approval`, `open`, `closed`), open-mode low starting limits, deployment cap, per-source/per-address/deployment hourly rate limits, invite lifetime, and the optional admin notification webhook. Environment overrides use `SAP_SIGNUP_*`. The same values are runtime settings under `signup.*`. See [signup.md](signup.md).
 - `[email]` configures outbox-backed email delivery; it is off until `backend` is
   explicitly `ses` or `smtp`, with no automatic fallback. SES v2 uses the AWS SDK
   standard credential chain (ECS task role, EKS workload identity, EC2 instance
@@ -578,8 +579,8 @@ lists a key or prefix (for example `worker.qa_flag_threshold` or `compliance`), 
 wins and admin API changes to that setting are rejected as locked. Runtime-adjustable keys are
 the pipeline model slots, shadow/alignment models, review threshold and confidence calibration,
 transcription window, concurrency, echo and second-check thresholds, invented-text filtering,
-content retention, audit retention, compliance default/ceiling/reason policy, and deployment
-default tenant limits. File/environment-only values are never accepted by runtime settings:
+content retention, audit retention, compliance default/ceiling/reason policy, deployment
+default tenant limits, and tenant sign-up settings (`signup.*`). File/environment-only values are never accepted by runtime settings:
 database and listen addresses, authentication/OIDC, encryption keys, storage credentials,
 external API keys, cluster join secrets/keys, SMTP credentials, and audit sink secrets. Unknown
 or secret-looking keys are rejected.

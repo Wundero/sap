@@ -955,6 +955,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getSignupOptions: {
+    operationId: "getSignupOptions",
+    method: "GET",
+    path: "/v1/signup",
+    summary: "Get public tenant sign-up mode options",
+    tag: "signup",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getSpeaker: {
     operationId: "getSpeaker",
     method: "GET",
@@ -1345,6 +1360,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  recoverSignup: {
+    operationId: "recoverSignup",
+    method: "POST",
+    path: "/v1/signup/recover",
+    summary: "Re-verify a sign-up email to recover a lost credential response",
+    tag: "signup",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 202,
+    websocket: false,
+  },
   redeliverWebhook: {
     operationId: "redeliverWebhook",
     method: "POST",
@@ -1583,6 +1613,21 @@ export const operations = {
     requestContentType: "application/json",
     responseContentType: "application/json",
     successStatus: 200,
+    websocket: false,
+  },
+  startSignup: {
+    operationId: "startSignup",
+    method: "POST",
+    path: "/v1/signup",
+    summary: "Start a tenant sign-up or resend a sign-up verification email",
+    tag: "signup",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Sap-User-Reference"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 202,
     websocket: false,
   },
   stopConversation: {
@@ -1865,6 +1910,7 @@ export interface GeneratedClient {
   getRegistrationToken(...args: OperationArgs<"getRegistrationToken">): Promise<OperationResponse<"getRegistrationToken">>;
   getSession(...args: OperationArgs<"getSession">): Promise<OperationResponse<"getSession">>;
   getSessionTranscript(...args: OperationArgs<"getSessionTranscript">): Promise<OperationResponse<"getSessionTranscript">>;
+  getSignupOptions(...args: OperationArgs<"getSignupOptions">): Promise<OperationResponse<"getSignupOptions">>;
   getSpeaker(...args: OperationArgs<"getSpeaker">): Promise<OperationResponse<"getSpeaker">>;
   getSpendLimit(...args: OperationArgs<"getSpendLimit">): Promise<OperationResponse<"getSpendLimit">>;
   getUsage(...args: OperationArgs<"getUsage">): Promise<OperationResponse<"getUsage">>;
@@ -1891,6 +1937,7 @@ export interface GeneratedClient {
   oauthToken(...args: OperationArgs<"oauthToken">): Promise<OperationResponse<"oauthToken">>;
   openapiPublic(...args: OperationArgs<"openapiPublic">): Promise<OperationResponse<"openapiPublic">>;
   ready(...args: OperationArgs<"ready">): Promise<OperationResponse<"ready">>;
+  recoverSignup(...args: OperationArgs<"recoverSignup">): Promise<OperationResponse<"recoverSignup">>;
   redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
   registerOAuthClient(...args: OperationArgs<"registerOAuthClient">): Promise<OperationResponse<"registerOAuthClient">>;
   removeSpendLimit(...args: OperationArgs<"removeSpendLimit">): Promise<OperationResponse<"removeSpendLimit">>;
@@ -1907,6 +1954,7 @@ export interface GeneratedClient {
   sendPanelEmailMessage(...args: OperationArgs<"sendPanelEmailMessage">): Promise<OperationResponse<"sendPanelEmailMessage">>;
   setBudgetAlerts(...args: OperationArgs<"setBudgetAlerts">): Promise<OperationResponse<"setBudgetAlerts">>;
   setSpendLimit(...args: OperationArgs<"setSpendLimit">): Promise<OperationResponse<"setSpendLimit">>;
+  startSignup(...args: OperationArgs<"startSignup">): Promise<OperationResponse<"startSignup">>;
   stopConversation(...args: OperationArgs<"stopConversation">): Promise<OperationResponse<"stopConversation">>;
   streamExistingTts(...args: OperationArgs<"streamExistingTts">): Promise<OperationResponse<"streamExistingTts">>;
   streamRecordingEvents(...args: OperationArgs<"streamRecordingEvents">): Promise<OperationResponse<"streamRecordingEvents">>;
@@ -2062,6 +2110,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getRegistrationToken: (...args) => executeOperation(options, "getRegistrationToken", ...args),
     getSession: (...args) => executeOperation(options, "getSession", ...args),
     getSessionTranscript: (...args) => executeOperation(options, "getSessionTranscript", ...args),
+    getSignupOptions: (...args) => executeOperation(options, "getSignupOptions", ...args),
     getSpeaker: (...args) => executeOperation(options, "getSpeaker", ...args),
     getSpendLimit: (...args) => executeOperation(options, "getSpendLimit", ...args),
     getUsage: (...args) => executeOperation(options, "getUsage", ...args),
@@ -2088,6 +2137,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     oauthToken: (...args) => executeOperation(options, "oauthToken", ...args),
     openapiPublic: (...args) => executeOperation(options, "openapiPublic", ...args),
     ready: (...args) => executeOperation(options, "ready", ...args),
+    recoverSignup: (...args) => executeOperation(options, "recoverSignup", ...args),
     redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),
     registerOAuthClient: (...args) => executeOperation(options, "registerOAuthClient", ...args),
     removeSpendLimit: (...args) => executeOperation(options, "removeSpendLimit", ...args),
@@ -2104,6 +2154,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     sendPanelEmailMessage: (...args) => executeOperation(options, "sendPanelEmailMessage", ...args),
     setBudgetAlerts: (...args) => executeOperation(options, "setBudgetAlerts", ...args),
     setSpendLimit: (...args) => executeOperation(options, "setSpendLimit", ...args),
+    startSignup: (...args) => executeOperation(options, "startSignup", ...args),
     stopConversation: (...args) => executeOperation(options, "stopConversation", ...args),
     streamExistingTts: (...args) => executeOperation(options, "streamExistingTts", ...args),
     streamRecordingEvents: (...args) => executeOperation(options, "streamRecordingEvents", ...args),

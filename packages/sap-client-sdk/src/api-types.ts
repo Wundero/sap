@@ -1295,6 +1295,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/signup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get public tenant sign-up mode options */
+        get: operations["getSignupOptions"];
+        put?: never;
+        /** Start a tenant sign-up or resend a sign-up verification email */
+        post: operations["startSignup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/signup/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-verify a sign-up email to recover a lost credential response */
+        post: operations["recoverSignup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/speakers": {
         parameters: {
             query?: never;
@@ -2107,6 +2142,15 @@ export interface components {
                 remote: components["schemas"]["TrackRef"];
             }[];
         };
+        /** @description Public sign-up request. */
+        CreateSignupRequest: {
+            /** @description Email address to verify before activation or credential release. */
+            email: string;
+            /** @description Single-use admin invite token for invite mode. */
+            invite_token?: string | null;
+            /** @description Requested tenant display name. */
+            tenant_name: string;
+        };
         CreateSpeaker: {
             candidate_names?: null | components["schemas"]["CandidateNames"];
             display_name?: string | null;
@@ -2363,8 +2407,11 @@ export interface components {
              * @description Verified contact, when the token targeted a contact.
              */
             contact_id: string | null;
+            credential?: null | components["schemas"]["SignupCredential"];
             /** @description `contact` or `signup`. */
             purpose: string;
+            /** @description Sign-up state after completing a sign-up verification, when applicable. */
+            signup_status?: string | null;
             /**
              * Format: uuid
              * @description Owning tenant, when the token was tenant-scoped.
@@ -3263,6 +3310,11 @@ export interface components {
             stream_id: number;
             transcript: null | components["schemas"]["Transcript"];
         };
+        /** @description Public sign-up credential recovery request. */
+        RecoverSignupRequest: {
+            /** @description Email address previously used for sign-up. */
+            email: string;
+        };
         RedeliveredWebhook: {
             /** Format: uuid */
             id: string;
@@ -3439,6 +3491,50 @@ export interface components {
         SetSpendLimitRequest: {
             limit_usd: string | null;
             reason?: string;
+        };
+        /** @description Uniform accepted response for public sign-up requests. */
+        SignupAccepted: {
+            /** @description Always true for a well-formed request. */
+            accepted: boolean;
+        };
+        /** @description Show-once tenant credential returned after email verification. */
+        SignupCredential: {
+            /**
+             * Format: uuid
+             * @description API key identifier.
+             */
+            id: string;
+            /** @description One-time secret value; the server stores only its hash. */
+            key: string;
+            /**
+             * Format: uuid
+             * @description Principal owning the key.
+             */
+            principal_id: string;
+            /** @description Granted tenant administrator scopes. */
+            scopes: string[];
+            /**
+             * Format: uuid
+             * @description Tenant identifier.
+             */
+            tenant_id: string;
+        };
+        /** @description Public sign-up mode options. */
+        SignupOptions: {
+            /** @description Whether an invite token is required to start sign-up. */
+            invite_required: boolean;
+            /** @description `invite`, `approval`, `open`, or `closed`. */
+            mode: string;
+        };
+        /** @description Result of completing a verified sign-up request. */
+        SignupVerificationOutcome: {
+            /** @description `active`, `pending`, or `unavailable`. */
+            status: string;
+            /**
+             * Format: uuid
+             * @description Tenant identifier, when a tenant exists.
+             */
+            tenant_id: string | null;
         };
         Speaker: {
             candidate_names: components["schemas"]["CandidateNames"];
@@ -8344,6 +8440,160 @@ export interface operations {
             };
             /** @description Permission denied */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getSignupOptions: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupOptions"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    startSignup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSignupRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted uniformly */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupAccepted"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sign-up is closed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    recoverSignup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecoverSignupRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted uniformly */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignupAccepted"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rate limited */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

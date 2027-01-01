@@ -102,7 +102,7 @@ async fn defaults_in_tx(
         .collect()
 }
 
-async fn create_tenant_tx(
+pub(crate) async fn create_tenant_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: TenantId,
     name: &str,
@@ -704,7 +704,9 @@ impl Store {
             "DELETE FROM quota_policies WHERE tenant_id = $1",
             "DELETE FROM email_unsubscribe_tokens WHERE tenant_id = $1",
             "DELETE FROM email_message_preferences WHERE tenant_id = $1",
-            "DELETE FROM email_verification_tokens WHERE tenant_id = $1",
+            "DELETE FROM email_verification_tokens WHERE tenant_id = $1 \
+                 OR signup_id IN (SELECT id FROM signup_requests WHERE tenant_id = $1)",
+            "DELETE FROM signup_requests WHERE tenant_id = $1",
             "DELETE FROM email_contacts WHERE tenant_id = $1",
             "DELETE FROM rate_limit_counters WHERE tenant_id = $1",
             "DELETE FROM oauth_registration_tokens WHERE tenant_id = $1",

@@ -137,6 +137,14 @@ pub(crate) struct EmailVerificationConfirmed {
     /// Verified contact, when the token targeted a contact.
     #[schema(required = true)]
     pub contact_id: Option<Uuid>,
+    /// Sign-up state after completing a sign-up verification, when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub signup_status: Option<String>,
+    /// Show-once tenant credential issued after a verified sign-up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub credential: Option<crate::signup::SignupCredential>,
 }
 
 /// Request to apply an unsubscribe token.
@@ -398,6 +406,67 @@ async fn enqueue_verification_tx(
         EmailMessageKind::VerifyEmail,
         recipient,
         Some(&raw_token),
+        None,
+    )
+    .await?;
+    let id = store.enqueue_email_tx(tx, &message).await?;
+    Ok(Some(id))
+}
+
+/// Enqueues a sign-up verification email linked to a sign-up request in the caller transaction.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn enqueue_signup_verification_tx(
+    store: &Store,
+    config: &EmailMessagesConfig,
+    tx: &mut Transaction<'_, Postgres>,
+    signup_id: Uuid,
+    recipient: &str,
+    address_hash: &str,
+    enforce_resend: bool,
+) -> Result<Option<Uuid>, EmailMessageError> {
+    let policy = verification_policy(config);
+    let raw_token = store
+        .issue_signup_verification_token_tx(tx, signup_id, address_hash, policy, enforce_resend)
+        .await?;
+    let Some(raw_token) = raw_token else {
+        return Ok(None);
+    };
+    let message = build_message_tx(
+        store,
+        config,
+        tx,
+        None,
+        EmailMessageKind::VerifyEmail,
+        recipient,
+        Some(&raw_token),
+        None,
+    )
+    .await?;
+    let id = store.enqueue_email_tx(tx, &message).await?;
+    Ok(Some(id))
+}
+
+/// Enqueues an invitation email with a show-once token in the caller transaction.
+pub(crate) async fn enqueue_tenant_invite_tx(
+    store: &Store,
+    config: &EmailMessagesConfig,
+    tx: &mut Transaction<'_, Postgres>,
+    recipient: &str,
+    token: &str,
+) -> Result<Option<Uuid>, EmailMessageError> {
+    let normalized = normalize_email_address(recipient)
+        .map_err(|error| EmailMessageError::Validation(error.to_string()))?;
+    if store.is_email_suppressed(&normalized).await? {
+        return Ok(None);
+    }
+    let message = build_message_tx(
+        store,
+        config,
+        tx,
+        None,
+        EmailMessageKind::TenantInvite,
+        &normalized,
+        Some(token),
         None,
     )
     .await?;
@@ -1213,11 +1282,25 @@ pub(crate) async fn confirm_email_verification(
         .confirm_email_verification(&request.token)
         .await?
         .ok_or_else(|| ApiError::BadRequest("invalid or expired verification link".into()))?;
+    if let Some(signup_id) = result.signup_id {
+        let (outcome, credential) =
+            crate::signup::complete_signup_verification(&state, signup_id).await?;
+        return Ok(Json(EmailVerificationConfirmed {
+            verified: true,
+            purpose: result.purpose,
+            tenant_id: outcome.tenant_id,
+            contact_id: result.contact_id,
+            signup_status: Some(outcome.status),
+            credential,
+        }));
+    }
     Ok(Json(EmailVerificationConfirmed {
         verified: true,
         purpose: result.purpose,
         tenant_id: result.tenant_id.map(|id| id.0),
         contact_id: result.contact_id,
+        signup_status: None,
+        credential: None,
     }))
 }
 

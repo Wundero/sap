@@ -48,6 +48,7 @@ pub mod scheduling;
 pub mod session;
 pub mod settings;
 pub mod shutdown;
+pub mod signup;
 pub mod snippets;
 pub mod speaker_sources;
 pub mod spend;

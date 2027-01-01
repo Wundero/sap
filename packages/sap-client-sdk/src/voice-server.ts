@@ -186,6 +186,7 @@ export function createServerVoiceTranscriber(
 ): VoiceTranscriber {
   return {
     supportsStreaming: false,
+    supportsEndOfTurn: false,
     async transcribe(audio, callOptions = {}) {
       const { samples, sampleRate } = normalizeAudio(audio);
       const wav = encodeWav(samples, sampleRate);

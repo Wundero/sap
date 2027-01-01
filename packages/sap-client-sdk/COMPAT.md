@@ -46,13 +46,16 @@ an in-memory recordings mock server:
 
 Legacy capture/delivery specs (`capture.spec.ts`, `delivery.spec.ts`),
 `opfs.spec.ts`, the live controller suite (`live.spec.ts`, which needs
-`MediaRecorder` plus host audio), and the voice push-to-talk suite
-(`voice.spec.ts`, which exercises real browser PCM capture with a fake
-`AudioContext` oscillator stream) run on Chromium only. The live controller
+`MediaRecorder` plus host audio), and the voice suite (`voice.spec.ts`, which
+exercises real browser PCM capture with a fake `AudioContext` oscillator stream
+for push-to-talk and real Web Audio conversation/barge-in interruption) run on
+Chromium only. The live controller
 tests cover PCM capture, committed local draft submission, lag/error fallback,
 finalization, and successful local cleanup. The voice suite covers microphone
-constraints, local-adapter partials/full pass, and the sap-server adapter
-upload/finalize/transcript/delete flow against the mock server. Chromium
+constraints, local-adapter partials/full pass, the sap-server adapter
+upload/finalize/transcript/delete flow against the mock server, and a
+conversation turn with real Web Audio playback, pause latency measurement, and
+barge-in interruption. Chromium
 headless has no real microphone, so the harness captures audio through a fake
 `AudioContext` oscillator stream. WebKit headless lacks `MediaRecorder`, and
 Safari's `navigator.storage.persist` is not exposed in the same way in headless

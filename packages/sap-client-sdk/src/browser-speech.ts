@@ -40,6 +40,8 @@ export interface BrowserSpeechSynthesisLike {
   getVoices(): BrowserSpeechVoiceLike[];
   speak(utterance: BrowserUtteranceLike): void;
   cancel(): void;
+  pause?(): void;
+  resume?(): void;
   addEventListener?(type: "voiceschanged", listener: () => void): void;
   removeEventListener?(type: "voiceschanged", listener: () => void): void;
 }
@@ -120,8 +122,22 @@ export function createBrowserSpeechSynthesizer(
     return available;
   };
 
+  const completedSentences: string[] = [];
+  let currentSentence = "";
   const synthesizer: SpeechSynthesizer & { readonly privacyCaveat: string } = {
     privacyCaveat: BROWSER_SPEECH_PRIVACY_CAVEAT,
+    get spokenText(): string {
+      return [...completedSentences, currentSentence]
+        .map((sentence) => sentence.trim())
+        .filter((sentence) => sentence.length > 0)
+        .join(" ");
+    },
+    pause(): void {
+      if (!closed) speech.pause?.();
+    },
+    resume(): void {
+      if (!closed) speech.resume?.();
+    },
     get languages(): string[] {
       return readLanguages();
     },
@@ -129,10 +145,13 @@ export function createBrowserSpeechSynthesizer(
       return readVoices();
     },
     sampleRate: 0,
-    async *stream(
+    stream(
       text: string | AsyncIterable<string>,
       streamOptions: SpeechStreamOptions = {},
     ): AsyncGenerator<SpeechChunk> {
+      completedSentences.length = 0;
+      currentSentence = "";
+      return (async function* () {
       if (closed) {
         throw new SpeechSynthesisError("browser speech synthesizer is closed", {
           code: "closed",
@@ -200,6 +219,7 @@ export function createBrowserSpeechSynthesizer(
         }
         throwIfSpeechAborted(streamOptions.signal);
         const textId = String(sentenceIndex++);
+        currentSentence = sentence;
         const utterance = new Utterance(sentence);
         utterance.text = sentence;
         utterance.lang = selectedVoice?.lang ?? requestedLanguage ?? "";
@@ -215,6 +235,7 @@ export function createBrowserSpeechSynthesizer(
             settled = true;
             cleanup();
             speech.cancel();
+            speech.resume?.();
             reject(speechAbortError(streamOptions.signal));
           };
           const onClose = (error: SpeechSynthesisError): void => {
@@ -222,6 +243,7 @@ export function createBrowserSpeechSynthesizer(
             settled = true;
             cleanup();
             speech.cancel();
+            speech.resume?.();
             reject(error);
           };
           cancelActiveUtterance = onClose;
@@ -235,6 +257,8 @@ export function createBrowserSpeechSynthesizer(
             if (settled) return;
             settled = true;
             cleanup();
+            speech.cancel();
+            speech.resume?.();
             if (event.error === "not-allowed") {
               reject(
                 new SpeechSynthesisError(
@@ -271,6 +295,8 @@ export function createBrowserSpeechSynthesizer(
           speech.speak(utterance);
         });
         throwIfSpeechAborted(streamOptions.signal);
+        completedSentences.push(sentence);
+        currentSentence = "";
         yield {
           audio: new Float32Array(0),
           sampleRate: 0,
@@ -279,6 +305,7 @@ export function createBrowserSpeechSynthesizer(
           external: true,
         };
       }
+      })();
     },
     async close(): Promise<void> {
       if (closed) return;

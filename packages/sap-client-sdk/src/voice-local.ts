@@ -28,6 +28,7 @@ export function createLocalVoiceTranscriber(
 ): VoiceTranscriber {
   return {
     supportsStreaming: true,
+    supportsEndOfTurn: true,
     async transcribe(audio, options = {}): Promise<VoiceTranscriptionResult> {
       const result = await transcriber.transcribe(audio, {
         ...(options.signal === undefined ? {} : { signal: options.signal }),

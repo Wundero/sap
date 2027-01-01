@@ -1,7 +1,6 @@
 ---
 sap-server: minor
 "@sam-audio/server-sdk": minor
-"@sam-audio/admin-sdk": minor
 "@sam-audio/client-sdk": minor
 ---
 

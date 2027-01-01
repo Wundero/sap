@@ -218,8 +218,7 @@ for dir in \
     "$FUNASR_DIR" \
     "$ZIPF_DIR" \
     "$VAD_DIR" \
-    "$LID_DIR" \
-    "$QWEN_DIR"; do
+    "$LID_DIR"; do
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
         file_count=$(find "$dir" -type f | wc -l)
         echo "  OK: $dir ($file_count files)"

@@ -44,11 +44,12 @@ One migration file per PR is normally enough; it may contain several statements.
 | 19 | `mt/19-budget-alerts` | 0055 | #124 |
 | 20 | `mt/20-privacy` | 0056 | GDPR, retention, compliance |
 | 21 | `mt/21-signup` | 0057 | #116 |
-| 22 | `mt/22-admin-panel-auth` | none in sap-store | #119 |
-| 23 | `mt/23-admin-panel-reporting` | none | #120 |
-| 24 | `mt/24-admin-panel-operations` | none | #120 |
-| 25 | `mt/25-tenant-panel-auth` | none in sap-store | #121 |
-| 26 | `mt/26-tenant-panel-apps` | none | #121 |
+| 22 | `mt/22-recording-credentials` | 0058 | browser recording credentials |
+| 23 | `mt/23-admin-panel-auth` | none in sap-store | #119 |
+| 24 | `mt/24-admin-panel-reporting` | none | #120 |
+| 25 | `mt/25-admin-panel-operations` | none | #120 |
+| 26 | `mt/26-tenant-panel-auth` | none in sap-store | #121 |
+| 27 | `mt/27-tenant-panel-apps` | none | #121 |
 
 ## Slices
 
@@ -130,20 +131,28 @@ One migration file per PR is normally enough; it may contain several statements.
     rate limits and deployment cap, verified email before activation or
     credential release, lost-response recovery, indistinct responses, admin
     notifications and panel skeleton support.
-22. **Admin panel auth (#119).** `apps/*` workspace, Next.js admin shell,
+22. **Recording credentials.** App-minted, short-lived capabilities bound to
+    tenant, app, user, recording and one operation. HTTP uses bearer auth;
+    WebSockets authenticate with a one-time first message, one ticket per socket,
+    and hashed rotating reconnect tokens for the exact same operation with a
+    15-minute offline window. Reconnect resumes from the acknowledged upload
+    position; reuse closes connections. Downloads use a separate credential.
+    Replace the query-string live-ticket browser flow while retaining non-browser
+    header authentication where appropriate.
+23. **Admin panel auth (#119).** `apps/*` workspace, Next.js admin shell,
     Better Auth schema, OIDC/SAML including IAM Identity Center, local simulated
     provider, role-to-scope credential selection on the server, reported actor,
     sign-in protections, container and off-by-default deployment.
-23. **Admin panel reporting pages (#120).** Overview, usage/costs, overhead,
+24. **Admin panel reporting pages (#120).** Overview, usage/costs, overhead,
     performance, machines and audit pages through the admin API only, with URL
     filters, CSV, states, accessibility and browser tests.
-24. **Admin panel operations pages (#120).** Tenants/detail/defaults, email,
+25. **Admin panel operations pages (#120).** Tenants/detail/defaults, email,
     models/settings and admin access pages, including previews, restores,
     conflicts, dangerous confirmations, role-aware UI and browser tests.
-25. **Tenant panel shell and access (#121).** Separate Next app and database,
+26. **Tenant panel shell and access (#121).** Separate Next app and database,
     email/OIDC sign-in, sign-up modes, team roles, quick start, config file,
     public-API-only guard and off-by-default container.
-26. **Tenant panel API demos (#121).** Apps, clients, registration tokens, API
+27. **Tenant panel API demos (#121).** Apps, clients, registration tokens, API
     keys, budget, contacts and usage/cost pages demonstrating the public API and
     server SDK, with browser tests and replaceability docs.
 

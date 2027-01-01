@@ -935,7 +935,8 @@ fn registration_response(
             .external_client_id
             .clone()
             .unwrap_or_else(|| record.id.to_string()),
-        client_id_issued_at: Utc::now().timestamp(),
+        client_id_issued_at: chrono::DateTime::parse_from_rfc3339(&record.created_at)
+            .map_or_else(|_| Utc::now().timestamp(), |created| created.timestamp()),
         client_name: record.name.clone(),
         client_type: record.client_type,
         token_endpoint_auth_method: token_endpoint_auth_method.into(),

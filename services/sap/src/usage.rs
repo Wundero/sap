@@ -83,21 +83,34 @@ pub fn ledger_records_for_event(event: &MeasurementEvent) -> Vec<NewUsageRecord>
         Some(cause) => UsageBilling::Overhead(cause),
         None => UsageBilling::Billable,
     };
-    let identity = event
-        .trace_id
-        .as_deref()
-        .zip(event.span_id.as_deref())
-        .map(|(trace, span)| format!("{trace}:{span}"))
-        .unwrap_or_else(|| format!("t:{}", event.timestamp_unix_ms));
-    let sequence = report
-        .streaming
-        .as_ref()
-        .map_or(0, |streaming| streaming.sequence);
     let prefix = attribution
         .key_prefix
         .as_deref()
         .filter(|value| !value.is_empty())
         .unwrap_or("model");
+    let identity = event
+        .trace_id
+        .as_deref()
+        .zip(event.span_id.as_deref())
+        .map(|(trace, span)| format!("{trace}:{span}"))
+        .unwrap_or_else(|| {
+            let mut parts = vec![prefix.to_owned()];
+            if let Some(session_id) = attribution.session_id {
+                parts.push(format!("s{}", session_id.0));
+            }
+            if let Some(conversation_id) = attribution.conversation_id {
+                parts.push(format!("c{}", conversation_id.0));
+            }
+            parts.push(format!("a{}", attribution.attempt));
+            if let Some(stage) = attribution.stage.as_deref() {
+                parts.push(stage.to_owned());
+            }
+            format!("k:{}", parts.join(":"))
+        });
+    let sequence = report
+        .streaming
+        .as_ref()
+        .map_or(0, |streaming| streaming.sequence);
     let model = if report.model.is_empty() {
         event.model.clone()
     } else {

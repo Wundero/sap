@@ -984,7 +984,7 @@ async fn admin_alerts_and_direct_message_seams_use_fixed_templates() {
     .fetch_one(server.store.pool())
     .await
     .unwrap();
-    assert!(body.contains(&format!("{ADMIN_URL}/signups")));
+    assert!(body.contains(&format!("{ADMIN_URL}/tenants")));
     let unsubscribe_token = token_from_body(&body);
     server
         .client

@@ -470,41 +470,51 @@ impl Store {
         &self,
         usage: &StorageRequestUsage,
     ) -> Result<Option<i64>, StoreError> {
-        let mut records = vec![
-            NewUsageRecord::new(
+        let mut first_record = NewUsageRecord::new(
+            usage.owner,
+            "storage_object_request",
+            usage_dimensions::OBJECT_REQUESTS,
+            usage.count,
+            UsageQuality::Measured,
+        )
+        .key(&usage.idempotency_key)
+        .user_ref(usage.user_ref.as_deref())
+        .destination(&usage.destination)
+        .request_type(usage.request_type)
+        .machine(usage.machine.clone().unwrap_or_default())
+        .occurred_at(usage.occurred_at.clone().unwrap_or_default());
+        if let Some(session_id) = usage.session_id {
+            first_record = first_record.session(session_id.0);
+        }
+        if let Some(recording_id) = usage.recording_id {
+            first_record = first_record.recording(recording_id.0);
+        }
+        let mut records = vec![first_record];
+        if let (Some(direction), Some(class)) = (usage.transfer_direction, usage.network_class)
+            && usage.transfer_bytes > 0
+        {
+            let mut transfer = NewUsageRecord::new(
                 usage.owner,
-                "storage_object_request",
-                usage_dimensions::OBJECT_REQUESTS,
-                usage.count,
+                "network_transfer",
+                usage_dimensions::NETWORK_BYTES,
+                usage.transfer_bytes as f64,
                 UsageQuality::Measured,
             )
             .key(&usage.idempotency_key)
             .user_ref(usage.user_ref.as_deref())
             .destination(&usage.destination)
-            .request_type(usage.request_type)
+            .direction(direction)
+            .network_class(class)
+            .stage_name("object_storage")
             .machine(usage.machine.clone().unwrap_or_default())
-            .occurred_at(usage.occurred_at.clone().unwrap_or_default()),
-        ];
-        if let (Some(direction), Some(class)) = (usage.transfer_direction, usage.network_class)
-            && usage.transfer_bytes > 0
-        {
-            records.push(
-                NewUsageRecord::new(
-                    usage.owner,
-                    "network_transfer",
-                    usage_dimensions::NETWORK_BYTES,
-                    usage.transfer_bytes as f64,
-                    UsageQuality::Measured,
-                )
-                .key(&usage.idempotency_key)
-                .user_ref(usage.user_ref.as_deref())
-                .destination(&usage.destination)
-                .direction(direction)
-                .network_class(class)
-                .stage_name("object_storage")
-                .machine(usage.machine.clone().unwrap_or_default())
-                .occurred_at(usage.occurred_at.clone().unwrap_or_default()),
-            );
+            .occurred_at(usage.occurred_at.clone().unwrap_or_default());
+            if let Some(session_id) = usage.session_id {
+                transfer = transfer.session(session_id.0);
+            }
+            if let Some(recording_id) = usage.recording_id {
+                transfer = transfer.recording(recording_id.0);
+            }
+            records.push(transfer);
         }
         // Empty strings above mean "use now"; strip them so SQL COALESCE applies.
         for record in &mut records {
@@ -541,7 +551,31 @@ impl Store {
         machine: Option<&str>,
         occurred_at: Option<&str>,
     ) -> Result<(), StoreError> {
-        let Some(record) = self.storage_object_by_key(destination, object_key).await? else {
+        let record = match self.storage_object_by_key(destination, object_key).await? {
+            Some(record) => Some(record),
+            None if request_type == ObjectRequestKind::List => {
+                let pattern = if object_key.is_empty() {
+                    "%".to_owned()
+                } else {
+                    format!("{object_key}%")
+                };
+                let row = sqlx::query(
+                    "SELECT id, destination, object_key, kind, tenant_id, app_id, user_ref, \
+                            session_id, recording_id, lifecycle_seconds, size_bytes, \
+                            created_at, last_request_at, external_lifecycle_at \
+                     FROM storage_objects \
+                     WHERE destination = $1 AND object_key LIKE $2 \
+                     ORDER BY created_at LIMIT 1",
+                )
+                .bind(destination)
+                .bind(pattern)
+                .fetch_optional(&self.pool)
+                .await?;
+                row.as_ref().map(storage_object_from_row).transpose()?
+            }
+            None => None,
+        };
+        let Some(record) = record else {
             return Ok(());
         };
         let owner = ResourceOwner {

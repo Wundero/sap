@@ -227,6 +227,8 @@ mod tests {
                 words: Vec::new(),
                 keyterms: Vec::new(),
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 echo: None,
@@ -248,6 +250,67 @@ mod tests {
             replace,
             keys: None,
         }
+    }
+
+    #[test]
+    fn find_replace_and_filler_removal_remap_contested_spans() {
+        let mut transcript = transcript("um hello acme report");
+        transcript.utterances[0].words = vec![
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 100,
+                text: "um".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 100,
+                end_ms: 300,
+                text: "hello".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 300,
+                end_ms: 600,
+                text: "acme".into(),
+                confidence: Some(0.2),
+                estimated: false,
+            },
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 600,
+                end_ms: 900,
+                text: "report".into(),
+                confidence: Some(0.2),
+                estimated: false,
+            },
+        ];
+        transcript.utterances[0].contested_spans = vec![sap_domain::ContestedSpan {
+            start_word: 2,
+            end_word: 3,
+            start_ms: 300,
+            end_ms: 900,
+            text: "acme report".into(),
+            margin: 0.2,
+        }];
+        transcript.utterances[0].language = Some("en".into());
+        postprocess_with_filler(
+            &mut transcript,
+            None,
+            Some(&[find_replace("acme", "ACME Corp", true)]),
+            true,
+        );
+        assert_eq!(transcript.utterances[0].text, "hello ACME Corp report");
+        assert_eq!(transcript.utterances[0].words.len(), 3);
+        let span = &transcript.utterances[0].contested_spans[0];
+        assert_eq!((span.start_word, span.end_word), (1, 2));
+        assert_eq!(span.text, "ACME Corp report");
+        assert_eq!(span.start_ms, 300);
+        assert_eq!(span.end_ms, 900);
     }
 
     #[test]
@@ -653,6 +716,8 @@ mod tests {
             words: Vec::new(),
             keyterms: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             language: Some("fr".into()),
@@ -669,6 +734,8 @@ mod tests {
             words: Vec::new(),
             keyterms: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             language: None,
@@ -685,6 +752,8 @@ mod tests {
             words: Vec::new(),
             keyterms: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             language: Some("en-US".into()),
@@ -701,6 +770,8 @@ mod tests {
             words: Vec::new(),
             keyterms: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             language: Some("   ".into()),

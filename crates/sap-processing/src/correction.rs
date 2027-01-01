@@ -312,6 +312,8 @@ mod tests {
                         })
                         .collect(),
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -347,6 +349,8 @@ mod tests {
                 })
                 .collect(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -452,6 +456,8 @@ mod tests {
                 speaker: None,
                 words: Vec::new(),
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),

@@ -5,7 +5,7 @@
 //! edits updates both an utterance's text and its word list so text, words,
 //! timestamps, and speakers stay consistent.
 
-use sap_domain::{Utterance, Word};
+use sap_domain::{ContestedSpan, Utterance, Word};
 
 /// A single replacement of source chars `[start, end)` with `replacement`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +84,8 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
         return;
     }
     let original: Vec<char> = utterance.text.chars().collect();
+    let old_word_ids: Vec<uuid::Uuid> = utterance.words.iter().map(|word| word.id).collect();
+    let old_spans = utterance.contested_spans.clone();
     let mut current = original.clone();
     let mut shift: isize = 0;
     let mut aligned = align_words(&original, &utterance.words);
@@ -94,6 +96,7 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
             .into_iter()
             .collect();
         utterance.words.clear();
+        utterance.contested_spans.clear();
         return;
     };
 
@@ -254,6 +257,62 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
     }
     utterance.words = rebuilt;
     utterance.text = current.into_iter().collect();
+    utterance.contested_spans = remap_word_spans(&old_spans, &old_word_ids, &utterance.words);
+}
+
+fn remap_word_spans(
+    spans: &[ContestedSpan],
+    old_word_ids: &[uuid::Uuid],
+    new_words: &[Word],
+) -> Vec<ContestedSpan> {
+    if spans.is_empty() {
+        return Vec::new();
+    }
+    if old_word_ids.is_empty() || new_words.is_empty() {
+        return Vec::new();
+    }
+    spans
+        .iter()
+        .filter_map(|span| {
+            if span.start_word >= old_word_ids.len() || span.end_word >= old_word_ids.len() {
+                return None;
+            }
+            let mapped: Vec<usize> = (span.start_word..=span.end_word)
+                .filter_map(|old_index| {
+                    let id = old_word_ids.get(old_index)?;
+                    new_words.iter().position(|word| word.id == *id)
+                })
+                .collect();
+            let start_word = *mapped.iter().min()?;
+            let end_word = *mapped.iter().max()?;
+            let slice = new_words.get(start_word..=end_word)?;
+            let first = slice.first()?;
+            let last = slice.last()?;
+            Some(ContestedSpan {
+                start_word,
+                end_word,
+                start_ms: first.start_ms,
+                end_ms: last.end_ms,
+                text: span_text(slice),
+                margin: span.margin,
+            })
+        })
+        .collect()
+}
+
+fn span_text(words: &[Word]) -> String {
+    let mut text = String::new();
+    for word in words {
+        let trimmed = word.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !crate::rover::joins_without_space(&text, trimmed, false) {
+            text.push(' ');
+        }
+        text.push_str(trimmed);
+    }
+    text
 }
 
 #[derive(Clone)]
@@ -393,6 +452,8 @@ mod tests {
                 .collect(),
             keyterms: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             echo: None,
@@ -505,5 +566,44 @@ mod tests {
         assert_eq!(utterance.text, "the ACME Corp report");
         assert!(utterance.words.is_empty());
         assert_eq!((utterance.start_ms, utterance.end_ms), (0, 1000));
+    }
+    #[test]
+    fn word_edits_remap_contested_spans_with_new_indices_times_and_text() {
+        let mut utterance = utterance(
+            "um hello brave",
+            &[("um", 0, 100), (" hello", 100, 400), (" brave", 400, 800)],
+        );
+        utterance.contested_spans = vec![ContestedSpan {
+            start_word: 1,
+            end_word: 2,
+            start_ms: 100,
+            end_ms: 800,
+            text: "hello brave".into(),
+            margin: 0.4,
+        }];
+        apply_utterance_edits(&mut utterance, &[TextEdit::new(0, 3, "")]);
+        assert_eq!(utterance.text, "hello brave");
+        assert_eq!(utterance.contested_spans.len(), 1);
+        let span = &utterance.contested_spans[0];
+        assert_eq!((span.start_word, span.end_word), (0, 1));
+        assert_eq!((span.start_ms, span.end_ms), (100, 800));
+        assert_eq!(span.text, "hello brave");
+        assert_eq!(span.margin, 0.4);
+    }
+
+    #[test]
+    fn cleared_words_clear_stale_contested_spans() {
+        let mut utterance = utterance("hello acme", &[("hello", 0, 400), (" acme!", 400, 800)]);
+        utterance.contested_spans = vec![ContestedSpan {
+            start_word: 0,
+            end_word: 1,
+            start_ms: 0,
+            end_ms: 800,
+            text: "hello acme!".into(),
+            margin: 0.4,
+        }];
+        apply_utterance_edits(&mut utterance, &[TextEdit::new(6, 10, "ACME")]);
+        assert!(utterance.words.is_empty());
+        assert!(utterance.contested_spans.is_empty());
     }
 }

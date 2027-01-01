@@ -90,7 +90,7 @@ asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
-qa_flag_threshold = 0.7 # consensus utterance review threshold, 0..=1
+qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1
 echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
 echo_max_level_db = -10.0 # echo must be at least this much quieter than remote
 echo_max_residual_ratio = 0.25 # max local energy left unexplained by delayed remote audio
@@ -104,6 +104,19 @@ asr_tertiary_weight = 1.0
 diarization_url = "http://onnx-diarization:8082" # optional
 concurrency = 2
 queues = ["default", "premium"]
+
+# Optional per-model single-model review calibration; unspecified fields inherit defaults.
+[worker.confidence.models."qwen3-asr"]
+threshold = 0.7
+low_word_confidence = 0.6
+low_language_confidence = 0.6
+max_repetition_ratio = 0.35
+min_chars_per_second = 0.5
+max_chars_per_second = 25.0
+word_confidence_available = true
+
+[worker.confidence.models."whisper-large-v3"]
+word_confidence_available = false # conservative disable; manifest capability also controls availability
 
 [audio]
 default_destination = "local"
@@ -208,10 +221,19 @@ audio_snippet_column = "audio"
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds the maximum transcription segment (default 30000 ms); without a caller language, speech detection chunks are 3–10 seconds and same-language transcript results are merged up to this bound. Model weights tune ROVER.
-- `SAP_QA_FLAG_THRESHOLD` or `worker.qa_flag_threshold` sets the global consensus review
-  threshold (default `0.7`, range `0..=1`). A job, session, or recording `policy` may set
-  `qa_flag_threshold` to override it for that request. See
-  [qa-calibration.md](qa-calibration.md).
+- `SAP_QA_FLAG_THRESHOLD` or `worker.qa_flag_threshold` sets the default review threshold
+  for agreement and single-model confidence flags (default `0.7`, range `0..=1`). A job,
+  session, or recording `policy` may set `qa_flag_threshold` to override it for that
+  request. `[worker.confidence.models."<model>"]` calibrates per-model single-model
+  thresholds and signal limits (`threshold`, `low_word_confidence`,
+  `low_language_confidence`, `max_repetition_ratio`, `min_chars_per_second`,
+  `max_chars_per_second`, `word_confidence_available`); `threshold` defaults to the global
+  review threshold. Multi-slot `[pipeline]` model builds receive the same calibration and
+  threshold. Word-confidence availability comes from model manifest
+  `capabilities.word_confidence` (or direct client model metadata), not the model name;
+  unavailable confidence produces `confidence_score: null` and reason
+  `unknown_word_confidence` without flagging on its own. Defaults are starting points and
+  require corpus calibration; see [qa-calibration.md](qa-calibration.md).
 - `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
   `-10`, range `-60..=0`), `SAP_ECHO_MAX_RESIDUAL_RATIO` (default `0.25`, range `0..=1`),
   `SAP_ECHO_MIN_ENVELOPE_CORRELATION` (default `0.7`, range `0..=1`),

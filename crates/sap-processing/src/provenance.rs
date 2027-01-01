@@ -11,6 +11,8 @@ pub struct ModelInfo {
     pub version: String,
     /// Optional model registry manifest identifier.
     pub manifest_id: Option<String>,
+    /// Whether this backend/runtime emits calibrated per-word confidence.
+    pub word_confidence: bool,
 }
 
 impl ModelInfo {
@@ -21,6 +23,7 @@ impl ModelInfo {
             model: model.into(),
             version: version.into(),
             manifest_id: None,
+            word_confidence: false,
         }
     }
 
@@ -34,6 +37,13 @@ impl ModelInfo {
     #[must_use]
     pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
         self.manifest_id = Some(manifest_id.into());
+        self
+    }
+
+    /// Declares whether the backend/runtime emits calibrated word confidence.
+    #[must_use]
+    pub fn with_word_confidence(mut self, word_confidence: bool) -> Self {
+        self.word_confidence = word_confidence;
         self
     }
 

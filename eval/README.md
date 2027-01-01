@@ -107,6 +107,25 @@ file resumes and skips items already present in all systems; use `--overwrite` t
 fresh. A resume is refused when the corpus version, selected item set/filters, settings,
 mode, language mode, stage, window, or models differ from the saved run.
 
+### Review flag comparison
+
+Saved runs include per-utterance `confidence_score`, `flag_reasons`, and agreement
+metadata. `review-report` compares today's agreement flags with single-model confidence
+flags by language and overall (catch rate, false-positive rate, and error-word capture):
+
+```bash
+target/debug/sap-asr-eval review-report \
+  --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
+  --run /srv/sap-eval/runs/dev.json --split dev --thresholds 0.5,0.6,0.7,0.8
+```
+
+`review-report` defaults to `--split dev`. Passing `--thresholds` enforces the shared
+allowed-use check for `tuning`, requires the `dev` split, excludes disallowed items (fails
+instead with `--strict`, and always fails if no items remain), and reports the exclusions.
+Without `--thresholds` the report filters for `evaluation` allowed use and compares saved
+flags. See
+[qa-calibration.md](../docs/qa-calibration.md) for the manual calibration workflow.
+
 Compare two or more saved runs side by side (filters and split match `report`):
 
 ```bash

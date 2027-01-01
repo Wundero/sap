@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use sap_domain::{Transcript, Word};
+use sap_domain::{FlagReason, Transcript, Word};
 use sap_processing::{AudioInput, TranscribeError, TranscribePolicy, Transcriber};
 use serde::{Deserialize, Serialize};
 
-/// Saved utterance-level agreement metadata for threshold calibration.
+/// Saved utterance-level review metadata for flag comparison and threshold calibration.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapturedUtterance {
     /// Recognized text for this utterance.
@@ -17,9 +17,18 @@ pub struct CapturedUtterance {
     /// Consensus agreement score, or `None` when unscored.
     #[serde(default)]
     pub agreement_score: Option<f64>,
-    /// Whether agreement was below the review threshold.
+    /// Single-model confidence score, or `None` when unscored.
+    #[serde(default)]
+    pub confidence_score: Option<f64>,
+    /// Whether agreement or confidence fell below the review threshold.
     #[serde(default)]
     pub flagged_for_review: bool,
+    /// Reasons the utterance was flagged.
+    #[serde(default)]
+    pub flag_reasons: Vec<FlagReason>,
+    /// Utterance language when known.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 /// Saved word-level hypothesis for one chunk or consensus output.
@@ -69,18 +78,24 @@ impl CapturedTranscript {
                 })
                 .collect();
         }
-        let qa_utterances = if transcript
-            .utterances
-            .iter()
-            .any(|utterance| utterance.agreement_score.is_some())
-        {
+        let qa_utterances = if transcript.utterances.iter().any(|utterance| {
+            utterance.agreement_score.is_some()
+                || utterance.confidence_score.is_some()
+                || utterance.flagged_for_review
+        }) {
             transcript
                 .utterances
                 .iter()
                 .map(|utterance| CapturedUtterance {
                     text: utterance.text.clone(),
                     agreement_score: utterance.agreement_score,
+                    confidence_score: utterance.confidence_score,
                     flagged_for_review: utterance.flagged_for_review,
+                    flag_reasons: utterance.flag_reasons.clone(),
+                    language: utterance
+                        .language
+                        .clone()
+                        .or_else(|| transcript.language.clone()),
                 })
                 .collect()
         } else {
@@ -273,5 +288,41 @@ impl Transcriber for RecordingTranscriber {
 
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
         self.inner.supported_languages()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_single_model_confidence_metadata() {
+        let transcript: Transcript = serde_json::from_value(serde_json::json!({
+            "status": "final",
+            "language": "en",
+            "utterances": [{
+                "id": uuid::Uuid::nil(),
+                "start_ms": 0,
+                "end_ms": 1000,
+                "text": "hello",
+                "speaker": null,
+                "words": [],
+                "confidence_score": 0.42,
+                "flagged_for_review": true,
+                "flag_reasons": ["low_word_confidence"],
+                "language": "en"
+            }]
+        }))
+        .unwrap();
+        let captured = CapturedTranscript::from_transcript(0, &transcript);
+        assert_eq!(captured.qa_utterances.len(), 1);
+        let utterance = &captured.qa_utterances[0];
+        assert_eq!(utterance.confidence_score, Some(0.42));
+        assert!(utterance.flagged_for_review);
+        assert_eq!(utterance.flag_reasons, vec![FlagReason::LowWordConfidence]);
+        assert_eq!(utterance.language.as_deref(), Some("en"));
+        let encoded = serde_json::to_value(utterance).unwrap();
+        assert_eq!(encoded["flag_reasons"][0], "low_word_confidence");
+        assert_eq!(encoded["confidence_score"], 0.42);
     }
 }

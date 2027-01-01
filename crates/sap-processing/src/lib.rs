@@ -28,13 +28,16 @@ pub use postprocess::{
     postprocess_transcript, postprocess_with, postprocess_with_filler, process_utterance,
 };
 pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance};
+pub use qa::{
+    ConfidenceCalibration, ConfidenceCalibrationOverride, ConfidenceConfig, SingleModelReview,
+    score_single_model_utterance,
+};
 pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
-    rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
+    rover_vote_hypotheses, rover_vote_hypotheses_with_review, rover_vote_hypotheses_with_threshold,
 };
 
-use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use rover::{language_supported, normalize_language};
 
 mod benchmark;
@@ -1539,6 +1542,16 @@ fn merge_segment_utterances(utterances: Vec<Utterance>) -> Option<Utterance> {
             (Some(value), None) | (None, Some(value)) => Some(value),
             (None, None) => None,
         };
+        merged.confidence_score = match (merged.confidence_score, next.confidence_score) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (Some(value), None) | (None, Some(value)) => Some(value),
+            (None, None) => None,
+        };
+        for reason in next.flag_reasons {
+            if !merged.flag_reasons.contains(&reason) {
+                merged.flag_reasons.push(reason);
+            }
+        }
         merged.flagged_for_review |= next.flagged_for_review;
         if merged.speaker.is_none() {
             merged.speaker = next.speaker;
@@ -1623,7 +1636,7 @@ fn offset_transcript(transcript: &mut Transcript, offset_ms: u64) {
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
 pub struct MultiModelTranscriber {
     models: Vec<(Box<dyn Transcriber>, f32)>,
-    qa_flag_threshold: f64,
+    confidence_config: ConfidenceConfig,
 }
 
 impl MultiModelTranscriber {
@@ -1632,25 +1645,36 @@ impl MultiModelTranscriber {
     pub fn new(models: Vec<(Box<dyn Transcriber>, f32)>) -> Self {
         Self {
             models,
-            qa_flag_threshold: DEFAULT_QA_FLAG_THRESHOLD,
+            confidence_config: ConfidenceConfig::default(),
         }
     }
 
     /// Sets the default review threshold used when a request does not override it.
     #[must_use]
     pub fn with_qa_flag_threshold(mut self, threshold: f64) -> Self {
-        self.qa_flag_threshold = threshold;
+        self.confidence_config.default.threshold = threshold;
         self
     }
 
-    fn qa_flag_threshold(&self, policy: &TranscribePolicy) -> Result<f64, TranscribeError> {
-        let threshold = policy.qa_flag_threshold.unwrap_or(self.qa_flag_threshold);
-        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+    /// Sets the per-model confidence calibration and default review threshold.
+    #[must_use]
+    pub fn with_confidence_config(mut self, config: ConfidenceConfig) -> Self {
+        self.confidence_config = config;
+        self
+    }
+
+    fn review_threshold_override(
+        &self,
+        policy: &TranscribePolicy,
+    ) -> Result<Option<f64>, TranscribeError> {
+        if let Some(threshold) = policy.qa_flag_threshold
+            && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+        {
             return Err(TranscribeError::new(
                 "qa_flag_threshold must be between 0 and 1",
             ));
         }
-        Ok(threshold)
+        Ok(policy.qa_flag_threshold)
     }
 
     fn eligible_models<'a>(
@@ -1693,11 +1717,15 @@ impl MultiModelTranscriber {
         for (result, (model, weight)) in results.into_iter().zip(active) {
             match result {
                 Ok(mut transcript) => {
-                    ensure_model_provenance(&mut transcript, &model.models(), ModelPurpose::Asr);
+                    let model_infos = model.models();
+                    ensure_model_provenance(&mut transcript, &model_infos, ModelPurpose::Asr);
                     hypotheses.push(WeightedHypothesis {
                         transcript,
                         weight: *weight,
                         supported_languages: model.supported_languages(),
+                        word_confidence_available: model_infos
+                            .iter()
+                            .any(|info| info.word_confidence),
                     });
                 }
                 Err(error) => {
@@ -1728,7 +1756,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
-        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
+        let qa_flag_threshold = self.review_threshold_override(policy)?;
         let mut errors = Vec::new();
         let mut failures = Vec::new();
         let active = self.eligible_models(policy, &mut errors, &mut failures);
@@ -1753,7 +1781,11 @@ impl Transcriber for MultiModelTranscriber {
         for hypothesis in &hypotheses {
             push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
         }
-        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
+        let mut transcript = rover_vote_hypotheses_with_review(
+            hypotheses,
+            &self.confidence_config,
+            qa_flag_threshold,
+        )?;
         push_unique(&mut transcript.warnings, warnings);
         merge_model_provenance(&mut transcript.model_provenance, failures);
         Ok(transcript)
@@ -1788,7 +1820,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
-        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
+        let qa_flag_threshold = self.review_threshold_override(policy)?;
         let mut errors = Vec::new();
         let mut failures = Vec::new();
         let active = self.eligible_models(policy, &mut errors, &mut failures);
@@ -1813,10 +1845,179 @@ impl Transcriber for MultiModelTranscriber {
         for hypothesis in &hypotheses {
             push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
         }
-        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
+        let mut transcript = rover_vote_hypotheses_with_review(
+            hypotheses,
+            &self.confidence_config,
+            qa_flag_threshold,
+        )?;
         push_unique(&mut transcript.warnings, warnings);
         merge_model_provenance(&mut transcript.model_provenance, failures);
         Ok(transcript)
+    }
+}
+
+/// Applies single-model review scoring to transcripts that were not scored by ROVER.
+pub struct ReviewFlagTranscriber {
+    inner: Box<dyn Transcriber>,
+    confidence_config: ConfidenceConfig,
+}
+
+impl ReviewFlagTranscriber {
+    /// Wraps a transcriber with per-model confidence review scoring.
+    #[must_use]
+    pub fn new(inner: Box<dyn Transcriber>, confidence_config: ConfidenceConfig) -> Self {
+        Self {
+            inner,
+            confidence_config,
+        }
+    }
+
+    fn apply(
+        &self,
+        mut transcript: Transcript,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        if let Some(threshold) = policy.qa_flag_threshold
+            && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+        {
+            return Err(TranscribeError::new(
+                "qa_flag_threshold must be between 0 and 1",
+            ));
+        }
+        let models = self.inner.models();
+        let model = transcript_model_name(&transcript, &models);
+        let model_word_confidence = models
+            .iter()
+            .find(|info| info.model == model)
+            .or_else(|| models.first())
+            .is_some_and(|info| info.word_confidence);
+        let warnings = transcript.warnings.clone();
+        for utterance in &mut transcript.utterances {
+            if utterance.agreement_score.is_some() || utterance.confidence_score.is_some() {
+                continue;
+            }
+            if !model_word_confidence {
+                for word in &mut utterance.words {
+                    word.confidence = None;
+                }
+            }
+            let review = score_single_model_utterance(
+                utterance,
+                &model,
+                model_word_confidence,
+                &warnings,
+                &self.confidence_config,
+                policy.qa_flag_threshold,
+            );
+            utterance.confidence_score = review.confidence_score;
+            utterance.flagged_for_review = review.flagged;
+            utterance.flag_reasons = review.reasons;
+            utterance.contested_spans = review
+                .spans
+                .iter()
+                .filter_map(|span| rover::contested_span(span, &utterance.words))
+                .collect();
+        }
+        Ok(transcript)
+    }
+}
+
+fn transcript_model_name(transcript: &Transcript, models: &[ModelInfo]) -> String {
+    transcript
+        .model_provenance
+        .iter()
+        .find(|entry| entry.purpose == ModelPurpose::Asr && entry.status == ModelStatus::Succeeded)
+        .or_else(|| {
+            transcript
+                .model_provenance
+                .iter()
+                .find(|entry| entry.purpose == ModelPurpose::Asr)
+        })
+        .map(|entry| entry.model.clone())
+        .or_else(|| models.first().map(|info| info.model.clone()))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+#[async_trait]
+impl Transcriber for ReviewFlagTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self.inner.transcribe(audio, policy).await?;
+        self.apply(transcript, policy)
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self.inner.transcribe_tracked(audio, policy, stages).await?;
+        self.apply(transcript, policy)
+    }
+
+    async fn transcribe_with_boundaries(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self
+            .inner
+            .transcribe_with_boundaries(audio, policy, stages, speaker_boundaries_ms)
+            .await?;
+        self.apply(transcript, policy)
+    }
+
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<TranscriptionOutput, TranscribeError> {
+        let mut output = self.inner.transcribe_output(audio, policy, stages).await?;
+        output.transcript = self.apply(output.transcript, policy)?;
+        Ok(output)
+    }
+
+    fn model_identity(&self) -> Value {
+        self.inner.model_identity()
+    }
+
+    fn supports_source(&self) -> bool {
+        self.inner.supports_source()
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self.inner.transcribe_source(url, policy).await?;
+        self.apply(transcript, policy)
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn streaming::StreamingSession>, TranscribeError> {
+        self.inner.open_stream(language).await
     }
 }
 
@@ -2269,7 +2470,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                 }),
                 words,
                 agreement_score,
+                confidence_score: utterance.confidence_score,
                 flagged_for_review,
+                flag_reasons: utterance.flag_reasons.clone(),
                 contested_spans: split_spans,
                 keyterms: Vec::new(),
                 echo: None,
@@ -3025,7 +3228,7 @@ impl PrimaryHttpTranscriber {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
-            model: ModelInfo::new("qwen3-asr", "1.7b"),
+            model: ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true),
         }
     }
 
@@ -3039,7 +3242,8 @@ impl PrimaryHttpTranscriber {
     /// Overrides the model name and version recorded in transcript provenance.
     #[must_use]
     pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
-        self.model = ModelInfo::new(model, version);
+        let word_confidence = self.model.word_confidence;
+        self.model = ModelInfo::new(model, version).with_word_confidence(word_confidence);
         self
     }
 
@@ -3063,6 +3267,8 @@ struct ChatChoice {
     message: ChatMessage,
     #[serde(default)]
     logprobs: Vec<LogprobEntry>,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3159,6 +3365,10 @@ impl Transcriber for PrimaryHttpTranscriber {
             .into_iter()
             .next()
             .ok_or_else(|| TranscribeError::new("primary ASR returned no choices"))?;
+        let truncated = choice
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason.eq_ignore_ascii_case("length"));
         let text = match &choice.message.content {
             serde_json::Value::String(text) => text.clone(),
             serde_json::Value::Array(items) => items
@@ -3190,7 +3400,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 } else {
                     format!(" {token}")
                 },
-                confidence: Some(confidences[index]),
+                confidence: confidences[index],
                 estimated: true,
             })
             .collect::<Vec<_>>();
@@ -3206,6 +3416,8 @@ impl Transcriber for PrimaryHttpTranscriber {
                 speaker: None,
                 words,
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -3220,7 +3432,11 @@ impl Transcriber for PrimaryHttpTranscriber {
                 None,
             )],
             skipped_speaker_ids: Vec::new(),
-            warnings: Vec::new(),
+            warnings: if truncated {
+                vec!["primary ASR output truncated at max_tokens".into()]
+            } else {
+                Vec::new()
+            },
             languages: Vec::new(),
         };
         if let Some(utterance) = transcript.utterances.first_mut()
@@ -3251,15 +3467,13 @@ impl Transcriber for PrimaryHttpTranscriber {
     }
 }
 
-fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<f32> {
+fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<Option<f32>> {
     if word_count == 0 {
         return Vec::new();
     }
-    let average = if entries.is_empty() {
-        1.0
-    } else {
-        entries.iter().map(|entry| entry.logprob.exp()).sum::<f64>() / entries.len() as f64
-    };
+    let average = (!entries.is_empty()).then(|| {
+        (entries.iter().map(|entry| entry.logprob.exp()).sum::<f64>() / entries.len() as f64) as f32
+    });
     let mut groups: Vec<(f64, u32)> = Vec::new();
     for entry in entries {
         if entry.token.trim().is_empty() {
@@ -3275,11 +3489,11 @@ fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<
         }
     }
     if groups.len() != word_count {
-        return vec![average as f32; word_count];
+        return vec![average; word_count];
     }
     groups
         .into_iter()
-        .map(|(sum, count)| ((sum / f64::from(count)).exp()) as f32)
+        .map(|(sum, count)| Some(((sum / f64::from(count)).exp()) as f32))
         .collect()
 }
 
@@ -3294,6 +3508,7 @@ impl TertiaryHttpTranscriber {
     pub fn new(base_url: impl Into<String>) -> Self {
         let inner = SecondaryHttpTranscriber::new(base_url)
             .with_model("parakeet-tdt", "0.6b-v3-int8")
+            .with_word_confidence(true)
             .with_label("tertiary ASR");
         Self { inner }
     }
@@ -3394,7 +3609,15 @@ impl SecondaryHttpTranscriber {
     /// Overrides the model name and version recorded in transcript provenance.
     #[must_use]
     pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
-        self.model = ModelInfo::new(model, version);
+        let word_confidence = self.model.word_confidence;
+        self.model = ModelInfo::new(model, version).with_word_confidence(word_confidence);
+        self
+    }
+
+    /// Declares whether the runtime emits calibrated word confidence.
+    #[must_use]
+    pub fn with_word_confidence(mut self, word_confidence: bool) -> Self {
+        self.model = self.model.with_word_confidence(word_confidence);
         self
     }
 
@@ -3425,7 +3648,7 @@ struct Token {
     #[serde(default)]
     text: String,
     #[serde(default)]
-    confidence: f64,
+    confidence: Option<f64>,
     #[serde(default)]
     start: f64,
     #[serde(default)]
@@ -3493,6 +3716,8 @@ impl Transcriber for SecondaryHttpTranscriber {
                 speaker: None,
                 words,
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -3565,6 +3790,8 @@ impl Transcriber for SecondaryHttpTranscriber {
                 speaker: None,
                 words,
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -3603,7 +3830,7 @@ fn response_language(language: &str) -> Option<String> {
 }
 
 fn response_words(tokens: &[Token]) -> Vec<Word> {
-    let mut words: Vec<(Word, u32)> = Vec::new();
+    let mut words: Vec<(Word, u32, u32)> = Vec::new();
     let mut boundary = true;
     for token in tokens {
         let trimmed = token.text.trim();
@@ -3619,15 +3846,16 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
             continue;
         }
         if (punctuation_only || (!starts_word && !words.is_empty()))
-            && let Some((word, count)) = words.last_mut()
+            && let Some((word, count, known_count)) = words.last_mut()
         {
             word.text.push_str(trimmed);
             word.end_ms = word.end_ms.max(end_ms);
-            let old_count = *count;
             *count += 1;
-            let old_confidence = word.confidence.unwrap_or(1.0);
-            word.confidence =
-                Some((old_confidence * old_count as f32 + token.confidence as f32) / *count as f32);
+            if let Some(confidence) = token.confidence {
+                let current = word.confidence.unwrap_or(0.0) * *known_count as f32;
+                *known_count += 1;
+                word.confidence = Some((current + confidence as f32) / *known_count as f32);
+            }
             continue;
         }
         boundary = false;
@@ -3637,13 +3865,14 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
                 start_ms,
                 end_ms,
                 text: trimmed.to_owned(),
-                confidence: Some(token.confidence as f32),
+                confidence: token.confidence.map(|confidence| confidence as f32),
                 estimated: false,
             },
             1,
+            u32::from(token.confidence.is_some()),
         ));
     }
-    words.into_iter().map(|(word, _)| word).collect()
+    words.into_iter().map(|(word, _, _)| word).collect()
 }
 
 fn seconds_to_ms(seconds: f64) -> u64 {
@@ -3951,6 +4180,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -4092,18 +4323,28 @@ mod tests {
     #[test]
     fn http_clients_expose_and_override_model_provenance() {
         let primary = PrimaryHttpTranscriber::new("http://example.invalid");
-        assert_eq!(primary.models(), vec![ModelInfo::new("qwen3-asr", "1.7b")]);
+        assert_eq!(
+            primary.models(),
+            vec![ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true)]
+        );
         assert_eq!(
             primary
                 .with_model("custom-qwen", "2.0")
                 .with_manifest_id("manifest-qwen")
                 .models(),
-            vec![ModelInfo::new("custom-qwen", "2.0").with_manifest_id("manifest-qwen")]
+            vec![
+                ModelInfo::new("custom-qwen", "2.0")
+                    .with_manifest_id("manifest-qwen")
+                    .with_word_confidence(true)
+            ]
         );
         let tertiary = TertiaryHttpTranscriber::new("http://example.invalid");
         assert_eq!(
             tertiary.models(),
-            vec![ModelInfo::new("parakeet-tdt", "0.6b-v3-int8")]
+            vec![ModelInfo::new("parakeet-tdt", "0.6b-v3-int8").with_word_confidence(true)]
+        );
+        assert!(
+            !SecondaryHttpTranscriber::new("http://example.invalid").models()[0].word_confidence
         );
         let diarizer = HttpDiarizer::new("http://example.invalid")
             .with_model("diarizer", "2")
@@ -4156,6 +4397,8 @@ mod tests {
             text: "hello world".into(),
             speaker: None,
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             words: vec![
@@ -4221,6 +4464,8 @@ mod tests {
                 },
             ],
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -4275,6 +4520,8 @@ mod tests {
                 },
             ],
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -4323,6 +4570,8 @@ mod tests {
             speaker: None,
             words,
             agreement_score: Some(0.5),
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: true,
             contested_spans: vec![
                 ContestedSpan {
@@ -4433,6 +4682,8 @@ mod tests {
                 },
             ],
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -4469,6 +4720,8 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -4519,11 +4772,12 @@ mod tests {
             },
         ];
         let confidence = primary_word_confidences(&entries, 2);
-        assert!((f64::from(confidence[0]) - (0.8_f64 * 0.6).sqrt()).abs() < 1e-5);
-        assert!((f64::from(confidence[1]) - 0.5).abs() < 1e-5);
+        assert!((f64::from(confidence[0].unwrap()) - (0.8_f64 * 0.6).sqrt()).abs() < 1e-5);
+        assert!((f64::from(confidence[1].unwrap()) - 0.5).abs() < 1e-5);
         let fallback = primary_word_confidences(&entries[..1], 2);
-        assert!((f64::from(fallback[0]) - 0.8).abs() < 1e-5);
+        assert!((f64::from(fallback[0].unwrap()) - 0.8).abs() < 1e-5);
         assert_eq!(fallback[0], fallback[1]);
+        assert!(primary_word_confidences(&[], 2).iter().all(Option::is_none));
     }
 
     #[tokio::test]
@@ -4558,6 +4812,38 @@ mod tests {
                 .all(|word| word.estimated)
         );
         assert_eq!(transcript.language, None);
+    }
+
+    #[tokio::test]
+    async fn primary_client_warns_when_finish_reason_is_length() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "hello"},
+                    "logprobs": [{"logprob": -0.1}],
+                    "finish_reason": "length"
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let transcript = PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            transcript
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("truncated"))
+        );
     }
 
     #[tokio::test]
@@ -4969,25 +5255,25 @@ mod tests {
         let tokens = vec![
             Token {
                 text: " W".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.0,
                 end: 0.2,
             },
             Token {
                 text: "hen".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.2,
                 end: 0.4,
             },
             Token {
                 text: " you".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.4,
                 end: 0.6,
             },
             Token {
                 text: ",".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.6,
                 end: 0.7,
             },
@@ -5008,19 +5294,19 @@ mod tests {
         let tokens = vec![
             Token {
                 text: " es".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.0,
                 end: 0.2,
             },
             Token {
                 text: " ".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.2,
                 end: 0.3,
             },
             Token {
                 text: "8".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.3,
                 end: 0.4,
             },
@@ -5040,19 +5326,19 @@ mod tests {
         let tokens = vec![
             Token {
                 text: " When".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.0,
                 end: 0.2,
             },
             Token {
                 text: " you".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.2,
                 end: 0.4,
             },
             Token {
                 text: ".".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.4,
                 end: 0.5,
             },
@@ -5191,6 +5477,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5399,6 +5687,8 @@ mod tests {
                     speaker: None,
                     words: Vec::new(),
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5556,6 +5846,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5753,6 +6045,8 @@ mod tests {
                     speaker: None,
                     words,
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5934,6 +6228,117 @@ mod tests {
             TertiaryHttpTranscriber::new("http://example.test").supported_languages(),
             Some(PARAKEET_LANGUAGES)
         );
+    }
+
+    struct LowConfidenceTranscriber;
+
+    #[async_trait::async_trait]
+    impl Transcriber for LowConfidenceTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "hello brave world".into(),
+                    speaker: None,
+                    words: vec![
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 300,
+                            text: "hello".into(),
+                            confidence: Some(0.95),
+                            estimated: false,
+                        },
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 300,
+                            end_ms: 600,
+                            text: "brave".into(),
+                            confidence: Some(0.2),
+                            estimated: false,
+                        },
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 600,
+                            end_ms: 900,
+                            text: "world".into(),
+                            confidence: Some(0.2),
+                            estimated: false,
+                        },
+                    ],
+                    agreement_score: None,
+                    confidence_score: None,
+                    flagged_for_review: false,
+                    flag_reasons: Vec::new(),
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: Some("en".into()),
+                    language_confidence: Some(1.0),
+                    language_source: Some(LanguageSource::Detected),
+                    echo: None,
+                }],
+                model_provenance: vec![ModelProvenance {
+                    model: "qwen3-asr".into(),
+                    version: "1.7b".into(),
+                    purpose: ModelPurpose::Asr,
+                    status: ModelStatus::Succeeded,
+                    error: None,
+                    manifest_id: None,
+                }],
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: Vec::new(),
+            })
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true)]
+        }
+    }
+
+    #[tokio::test]
+    async fn review_flag_wrapper_flags_direct_single_model_output() {
+        let transcriber = ReviewFlagTranscriber::new(
+            Box::new(LowConfidenceTranscriber),
+            ConfidenceConfig::default(),
+        );
+        let audio = AudioInput {
+            bytes: &[],
+            media_type: "audio/wav",
+        };
+        let result = transcriber
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        let utterance = &result.utterances[0];
+        assert_eq!(utterance.agreement_score, None);
+        assert!(utterance.confidence_score.unwrap() < 0.6);
+        assert!(utterance.flagged_for_review);
+        assert_eq!(
+            utterance.flag_reasons,
+            vec![sap_domain::FlagReason::LowWordConfidence]
+        );
+        assert_eq!(utterance.contested_spans.len(), 1);
+
+        let lenient = transcriber
+            .transcribe(
+                audio,
+                &TranscribePolicy {
+                    qa_flag_threshold: Some(0.1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!lenient.utterances[0].flagged_for_review);
     }
 
     #[test]
@@ -6141,6 +6546,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -6369,6 +6776,8 @@ mod tests {
                 speaker: None,
                 words: Vec::new(),
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -6485,6 +6894,8 @@ mod tests {
                     speaker: None,
                     words: Vec::new(),
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -6610,7 +7021,9 @@ mod tests {
                 },
             ],
             agreement_score: None,
-            flagged_for_review: false,
+            confidence_score: Some(0.4),
+            flag_reasons: vec![sap_domain::FlagReason::LowWordConfidence],
+            flagged_for_review: true,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             language: Some("fr".into()),
@@ -6641,6 +7054,12 @@ mod tests {
                 utterance.language_source,
                 Some(sap_domain::LanguageSource::Detected)
             );
+            assert_eq!(utterance.confidence_score, Some(0.4));
+            assert_eq!(
+                utterance.flag_reasons,
+                vec![sap_domain::FlagReason::LowWordConfidence]
+            );
+            assert!(utterance.flagged_for_review);
         }
     }
     #[test]
@@ -6892,6 +7311,8 @@ mod tests {
                     speaker: None,
                     words,
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -7053,7 +7474,9 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
-            flagged_for_review: false,
+            confidence_score: Some(0.8),
+            flag_reasons: vec![sap_domain::FlagReason::LowWordConfidence],
+            flagged_for_review: true,
             contested_spans: Vec::new(),
             keyterms: vec![sap_domain::KeytermMatch {
                 key: "hello".into(),
@@ -7076,6 +7499,8 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: Some(0.5),
+            flag_reasons: vec![sap_domain::FlagReason::Repetition],
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: vec![sap_domain::KeytermMatch {
@@ -7102,5 +7527,14 @@ mod tests {
         let end = usize::try_from(merged.keyterms[1].end_index).unwrap();
         let slice: String = merged.text.chars().skip(start).take(end - start).collect();
         assert_eq!(slice, "world");
+        assert_eq!(merged.confidence_score, Some(0.5));
+        assert!(merged.flagged_for_review);
+        assert_eq!(
+            merged.flag_reasons,
+            vec![
+                sap_domain::FlagReason::LowWordConfidence,
+                sap_domain::FlagReason::Repetition
+            ]
+        );
     }
 }

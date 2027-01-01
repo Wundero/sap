@@ -4935,6 +4935,8 @@ mod tests {
             language: None,
             language_confidence: None,
             language_source: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
         }
     }
 

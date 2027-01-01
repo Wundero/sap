@@ -30,6 +30,15 @@ export interface TranscriptEchoInfo {
 
 export type LanguageSource = "detected" | "inherited" | "caller";
 
+export type FlagReason =
+  | "low_agreement"
+  | "low_word_confidence"
+  | "uncertain_language"
+  | "repetition"
+  | "implausible_text_length"
+  | "unknown_word_confidence"
+  | "truncated_output";
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -38,6 +47,11 @@ export interface TranscriptUtterance {
   speaker?: Record<string, unknown> | null;
   words?: TranscriptWord[];
   echo?: TranscriptEchoInfo | null;
+  agreement_score?: number | null;
+  confidence_score?: number | null;
+  flagged_for_review?: boolean;
+  flag_reasons?: FlagReason[];
+  contested_spans?: Record<string, unknown>[];
   language?: string | null;
   language_confidence?: number | null;
   language_source?: LanguageSource | null;

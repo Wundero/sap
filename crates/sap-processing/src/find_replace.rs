@@ -125,6 +125,8 @@ mod tests {
             words: Vec::new(),
             keyterms: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             echo: None,

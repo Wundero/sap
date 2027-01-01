@@ -26,6 +26,7 @@ streaming = false
 word_timestamps = true
 language_detection = true
 source_url = false
+word_confidence = true # true only when this backend/runtime returns calibrated token confidence
 
 [license]
 spdx = "Apache-2.0"
@@ -53,6 +54,12 @@ size_bytes = 123456789
   capability stage, licence, or safe weight path fails validation. `capabilities.source_url`
   is descriptive metadata for discovery/audit; the server's pipeline stages currently
   ignore it and decide direct-source support from the stage implementation.
+  `capabilities.word_confidence` controls single-model review confidence for this exact
+  model version/runtime: set it true only when the configured backend emits calibrated
+  token confidence (for example Qwen on vLLM log-probabilities), and false when the
+  runtime reports placeholders (sherpa-onnx Whisper). The same model id can differ by
+  runtime, so #146 shared GPU `transcribe-cpp` manifests must declare the capability for
+  that runtime rather than inheriting assumptions from another server.
 - Republishing an existing `id` + `version` with different content is rejected; publish a
   new version instead. Model ids are unique within a registry snapshot.
 - `commercial_use = "not_allowed"` models can be catalogued, but a pipeline that selects

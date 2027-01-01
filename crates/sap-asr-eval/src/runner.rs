@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 use sap_processing::{
-    AudioInput, ChunkedTranscriber, DiarizationTurn, Diarizer, HttpDiarizer, MultiModelTranscriber,
-    PARAKEET_LANGUAGES, PrimaryHttpTranscriber, QWEN3_LANGUAGES, SecondaryHttpTranscriber,
-    TertiaryHttpTranscriber, TranscribeError, TranscribePolicy, Transcriber, WHISPER_LANGUAGES,
-    WeightedHypothesis, audio_duration_ms, rover_vote_hypotheses,
+    AudioInput, ChunkedTranscriber, ConfidenceConfig, DiarizationTurn, Diarizer, HttpDiarizer,
+    MultiModelTranscriber, PARAKEET_LANGUAGES, PrimaryHttpTranscriber, QWEN3_LANGUAGES,
+    ReviewFlagTranscriber, SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribeError,
+    TranscribePolicy, Transcriber, WHISPER_LANGUAGES, WeightedHypothesis, audio_duration_ms,
+    rover_vote_hypotheses,
 };
 use serde::{Deserialize, Serialize};
 
@@ -957,8 +958,12 @@ pub async fn run_with_transcribers_options(
                     languages: spec.languages.clone(),
                     item_languages: item_languages.clone(),
                 });
+                let reviewed = Box::new(ReviewFlagTranscriber::new(
+                    guarded,
+                    ConfidenceConfig::default(),
+                ));
                 weighted.push((
-                    Box::new(RecordingTranscriber::new(guarded, capture.clone()))
+                    Box::new(RecordingTranscriber::new(reviewed, capture.clone()))
                         as Box<dyn Transcriber>,
                     spec.weight,
                 ));
@@ -1299,6 +1304,14 @@ impl Transcriber for SharedTranscriber {
         self.0.model_identity()
     }
 
+    fn models(&self) -> Vec<sap_processing::ModelInfo> {
+        self.0.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.0.supported_languages()
+    }
+
     fn supports_source(&self) -> bool {
         self.0.supports_source()
     }
@@ -1336,6 +1349,14 @@ impl Transcriber for LanguageGuard {
             }
         }
         self.inner.transcribe(audio, policy).await
+    }
+
+    fn models(&self) -> Vec<sap_processing::ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
     }
 }
 
@@ -1427,6 +1448,10 @@ pub fn rescore_with_config_strict(
                         transcript: transcript_from_chunk(chunk),
                         weight: spec.weight,
                         supported_languages: model_languages(&spec.kind),
+                        word_confidence_available: matches!(
+                            spec.kind,
+                            ModelKind::Primary | ModelKind::Tertiary
+                        ),
                     });
             }
         }
@@ -1478,6 +1503,10 @@ pub fn rescore_with_config_strict(
                             transcript: transcript_from_chunk(chunk),
                             weight: spec.weight,
                             supported_languages: model_languages(&spec.kind),
+                            word_confidence_available: matches!(
+                                spec.kind,
+                                ModelKind::Primary | ModelKind::Tertiary
+                            ),
                         });
                 }
             }
@@ -1594,6 +1623,8 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             speaker: None,
             words,
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -1819,6 +1850,8 @@ mod tests {
                     speaker: None,
                     words,
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -1871,6 +1904,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -2144,6 +2179,92 @@ mod tests {
         assert_eq!(record.peak_gpu_memory_mb, Some(512));
         assert_eq!(*languages.lock().unwrap(), vec![None]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    struct LowConfidence;
+
+    #[async_trait]
+    impl Transcriber for LowConfidence {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: 1_000,
+                        text: "hello".into(),
+                        confidence: Some(0.2),
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: Some("en".into()),
+                    language_confidence: Some(1.0),
+                    language_source: Some(sap_domain::LanguageSource::Detected),
+                    echo: None,
+                }],
+                model_provenance: vec![sap_domain::ModelProvenance {
+                    model: "qwen3-asr".into(),
+                    version: "1.7b".into(),
+                    purpose: sap_domain::ModelPurpose::Asr,
+                    status: sap_domain::ModelStatus::Succeeded,
+                    error: None,
+                    manifest_id: None,
+                }],
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: vec!["en".into()],
+            })
+        }
+
+        fn models(&self) -> Vec<sap_processing::ModelInfo> {
+            vec![sap_processing::ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true)]
+        }
+    }
+
+    #[tokio::test]
+    async fn single_model_run_captures_confidence_review_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> =
+            vec![(spec("only", 1.0), Box::new(LowConfidence))];
+        let record = run_with_transcribers_options(
+            &corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            models,
+            RunOptions {
+                mode: EvaluationMode::Single,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        let qa = &record.systems["only"]["one"].chunks[0].qa_utterances;
+        assert_eq!(qa.len(), 1);
+        assert!((qa[0].confidence_score.unwrap() - 0.2).abs() < 1e-6);
+        assert!(qa[0].flagged_for_review);
+        assert_eq!(
+            qa[0].flag_reasons,
+            vec![sap_domain::FlagReason::LowWordConfidence]
+        );
+        assert_eq!(qa[0].language.as_deref(), Some("en"));
     }
 
     #[tokio::test]
@@ -3319,6 +3440,8 @@ mod tests {
                     language: None,
                     language_confidence: None,
                     language_source: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),

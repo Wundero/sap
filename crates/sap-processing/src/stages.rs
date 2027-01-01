@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use sap_domain::{ModelProvenance, ModelPurpose, ModelStatus};
+
+use crate::provenance::ModelInfo;
 use crate::registry::{BackendKind, ModelBinding, ModelError, SidecarProtocol, StageKind};
 use crate::{
     AudioInput, DiarizationTurn, Diarizer, HttpDiarizer, PrimaryHttpTranscriber,
@@ -86,6 +89,29 @@ impl BoundAsr {
     pub fn new(binding: ModelBinding, inner: Box<dyn Transcriber>) -> Self {
         Self { binding, inner }
     }
+
+    fn model_info(&self) -> ModelInfo {
+        ModelInfo::new(self.binding.id.clone(), self.binding.version.clone())
+            .with_word_confidence(self.binding.capabilities.word_confidence)
+    }
+
+    fn stamp_provenance(&self, transcript: &mut sap_domain::Transcript) {
+        transcript
+            .model_provenance
+            .retain(|entry| entry.purpose != ModelPurpose::Asr);
+        let info = self.model_info();
+        transcript.model_provenance.insert(
+            0,
+            ModelProvenance {
+                model: info.model,
+                version: info.version,
+                purpose: ModelPurpose::Asr,
+                status: ModelStatus::Succeeded,
+                error: None,
+                manifest_id: info.manifest_id,
+            },
+        );
+    }
 }
 
 impl StageIdentity for BoundAsr {
@@ -101,11 +127,27 @@ impl Transcriber for BoundAsr {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        self.inner.transcribe(audio, policy).await
+        let mut transcript = self.inner.transcribe(audio, policy).await?;
+        self.stamp_provenance(&mut transcript);
+        Ok(transcript)
     }
 
     fn supports_source(&self) -> bool {
         self.inner.supports_source()
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![self.model_info()]
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "bound_asr",
+            "model": self.binding.id,
+            "version": self.binding.version,
+            "backend": self.binding.backend.as_str(),
+            "checksum": self.binding.checksum,
+        })
     }
 
     async fn transcribe_source(
@@ -113,15 +155,9 @@ impl Transcriber for BoundAsr {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        self.inner.transcribe_source(url, policy).await
-    }
-
-    fn model_identity(&self) -> serde_json::Value {
-        self.inner.model_identity()
-    }
-
-    fn models(&self) -> Vec<crate::ModelInfo> {
-        self.inner.models()
+        let mut transcript = self.inner.transcribe_source(url, policy).await?;
+        self.stamp_provenance(&mut transcript);
+        Ok(transcript)
     }
 
     fn supported_languages(&self) -> Option<&'static [&'static str]> {

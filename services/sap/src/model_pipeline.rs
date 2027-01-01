@@ -80,11 +80,12 @@ impl ModelPipelineRuntime {
         } else {
             let weights = prepare_pipeline_weights(&pipeline, &cache).await?;
             let built = pipeline
-                .build_with_weights(
+                .build_with_weights_and_confidence(
                     &backends,
                     internal_token.as_deref(),
                     config.window_ms,
                     &weights,
+                    &config.confidence,
                 )
                 .await?;
             let supports_source = built.transcriber.supports_source();
@@ -269,11 +270,12 @@ impl ModelPipelineRuntime {
         weights: &BTreeMap<String, PathBuf>,
     ) -> Result<BuiltPipeline, ModelError> {
         pipeline
-            .build_with_weights(
+            .build_with_weights_and_confidence(
                 &self.backends,
                 self.internal_token.as_deref(),
                 self.config.window_ms,
                 weights,
+                &self.config.confidence,
             )
             .await
     }
@@ -487,7 +489,13 @@ async fn build_snapshot_with_pipeline(
 ) -> Result<BuiltPipeline, ModelError> {
     let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build_with_weights(backends, internal_token, config.window_ms, &weights)
+        .build_with_weights_and_confidence(
+            backends,
+            internal_token,
+            config.window_ms,
+            &weights,
+            &config.confidence,
+        )
         .await
 }
 
@@ -962,6 +970,7 @@ sha256 = "{checksum}"
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1128,6 +1137,7 @@ sha256 = "{checksum}"
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1314,6 +1324,7 @@ sha256 = "{checksum}"
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1413,21 +1424,28 @@ sha256 = "{checksum}"
             .map(|entry| entry.model.as_str())
             .collect();
         assert!(
-            open_models.contains(&"qwen3-asr"),
+            open_models.contains(&"private-asr"),
             "open models: {open_models:?}"
         );
         assert!(
-            open_models.contains(&"whisper-large-v3"),
+            open_models.contains(&"third-party-asr"),
             "open models: {open_models:?}"
         );
         assert!(
-            private_models.contains(&"qwen3-asr"),
+            private_models.contains(&"private-asr"),
             "private models: {private_models:?}"
         );
         assert!(
-            !private_models.contains(&"whisper-large-v3"),
+            !private_models.contains(&"third-party-asr"),
             "private job provenance must not receive a model that did not run: {private_models:?}"
         );
+        for output in [&open_output, &private_output] {
+            for entry in &output.transcript.model_provenance {
+                if entry.purpose == ModelPurpose::Asr {
+                    assert_eq!(entry.version, "1.0.0");
+                }
+            }
+        }
         assert_eq!(
             dynamic.models().len(),
             full_model_count,
@@ -1534,6 +1552,7 @@ sha256 = "{checksum}"
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1628,6 +1647,7 @@ sha256 = "{checksum}"
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
         };
         std::fs::remove_file(&manifest_path).unwrap();
 
@@ -1702,6 +1722,7 @@ sha256 = "{checksum}"
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
         };
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let runtime = ModelPipelineRuntime {

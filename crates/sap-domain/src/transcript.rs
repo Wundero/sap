@@ -64,7 +64,7 @@ pub struct Speaker {
     pub name: Option<String>,
 }
 
-/// A run of words where consensus models disagreed.
+/// A run of words where consensus models disagreed or one model was uncertain.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = TranscriptContestedSpan)]
 pub struct ContestedSpan {
@@ -78,7 +78,7 @@ pub struct ContestedSpan {
     pub end_ms: u64,
     /// Text of the contested words.
     pub text: String,
-    /// Mean vote margin across the span, below `0.6`.
+    /// Mean vote margin (below `0.6` for consensus) or mean word confidence for single-model uncertain words.
     pub margin: f64,
 }
 
@@ -96,6 +96,26 @@ pub struct EchoInfo {
     pub residual_ratio: f32,
     /// Transcript token similarity to the overlapping remote utterance.
     pub text_similarity: f32,
+}
+
+/// Why an utterance was flagged for review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FlagReason {
+    /// Multi-model agreement fell below the review threshold.
+    LowAgreement,
+    /// Mean word confidence fell below the per-model threshold.
+    LowWordConfidence,
+    /// Language detection confidence was low or missing.
+    UncertainLanguage,
+    /// The utterance contains repeated words or phrases.
+    Repetition,
+    /// The amount of text is implausible for the utterance duration.
+    ImplausibleTextLength,
+    /// Word confidence was unavailable, so certainty could not be verified.
+    UnknownWordConfidence,
+    /// The model stopped early (for example at the token limit).
+    TruncatedOutput,
 }
 
 /// How an utterance's language was determined.
@@ -131,11 +151,19 @@ pub struct Utterance {
     #[serde(default)]
     #[schema(required = true)]
     pub agreement_score: Option<f64>,
-    /// Whether agreement fell below the review threshold.
+    /// Single-model confidence score in `[0.0, 1.0]`, or `None` when not scored.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub confidence_score: Option<f64>,
+    /// Whether agreement or single-model confidence fell below the review threshold.
     #[serde(default)]
     #[schema(required = true)]
     pub flagged_for_review: bool,
-    /// Contested word runs detected by multi-model consensus.
+    /// Reasons explaining why this utterance was flagged for review.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub flag_reasons: Vec<FlagReason>,
+    /// Contested word runs from consensus or uncertain word runs from one model.
     #[serde(default)]
     #[schema(required = true)]
     pub contested_spans: Vec<ContestedSpan>,
@@ -300,6 +328,8 @@ mod tests {
             language: None,
             language_confidence: None,
             language_source: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
         };
         let mut marked = kept.clone();
         marked.id = Uuid::new_v4();
@@ -365,6 +395,44 @@ mod tests {
     }
 
     #[test]
+    fn legacy_transcript_without_review_confidence_fields_deserializes() {
+        let transcript: Transcript = serde_json::from_value(serde_json::json!({
+            "status": "final",
+            "language": "en",
+            "utterances": [{
+                "id": uuid::Uuid::nil(),
+                "start_ms": 0,
+                "end_ms": 100,
+                "text": "hello",
+                "speaker": null,
+                "words": []
+            }]
+        }))
+        .unwrap();
+        assert_eq!(transcript.utterances[0].confidence_score, None);
+        assert!(transcript.utterances[0].flag_reasons.is_empty());
+    }
+
+    #[test]
+    fn flag_reason_round_trips_as_snake_case() {
+        for (reason, expected) in [
+            (FlagReason::LowAgreement, "low_agreement"),
+            (FlagReason::LowWordConfidence, "low_word_confidence"),
+            (FlagReason::UncertainLanguage, "uncertain_language"),
+            (FlagReason::Repetition, "repetition"),
+            (FlagReason::ImplausibleTextLength, "implausible_text_length"),
+            (FlagReason::UnknownWordConfidence, "unknown_word_confidence"),
+            (FlagReason::TruncatedOutput, "truncated_output"),
+        ] {
+            assert_eq!(serde_json::to_value(reason).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<FlagReason>(serde_json::json!(expected)).unwrap(),
+                reason
+            );
+        }
+    }
+
+    #[test]
     fn language_source_round_trips_as_snake_case() {
         for (source, expected) in [
             (LanguageSource::Detected, "detected"),
@@ -389,7 +457,9 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
             flagged_for_review: false,
+            flag_reasons: Vec::new(),
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             language: language.map(str::to_owned),

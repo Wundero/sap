@@ -101,6 +101,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     session_token: None,
                 },
                 window_ms: 30_000,
+                confidence: Default::default(),
             },
             None,
             sap_processing::DeploymentCompliance::default(),

@@ -6,8 +6,8 @@ use std::sync::Arc;
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{ModelPolicy, ReplicaCount};
 use sap_processing::{
-    ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
-    S3WeightConfig, ValidatedPipeline,
+    ComplianceLevel, CompliancePolicy, ConfidenceConfig, DeploymentCompliance, ModelRegistry,
+    PipelineSpec, S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -30,6 +30,7 @@ pub struct Config {
     pub asr_window_ms: u64,
     pub qa_flag_threshold: f64,
     pub echo: sap_processing::EchoConfig,
+    pub confidence: ConfidenceConfig,
     pub diarization: Option<DiarizationBackendConfig>,
     pub embedding_url: Option<String>,
     pub embedding_model: Option<String>,
@@ -185,6 +186,8 @@ pub struct ModelPipelineConfig {
     pub s3: S3WeightConfig,
     /// Worker ASR window bound.
     pub window_ms: u64,
+    /// Per-model single-model review calibration.
+    pub confidence: ConfidenceConfig,
 }
 
 /// Diarization backend selected in configuration.
@@ -410,11 +413,22 @@ struct WorkerConfig {
     echo_min_envelope_correlation: Option<f32>,
     echo_min_text_similarity: Option<f32>,
     echo_text_window_ms: Option<u64>,
+    confidence: Option<ConfidenceConfig>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
     rolling_correction_concurrency: Option<usize>,
     queues: Option<Vec<String>>,
+}
+
+fn build_confidence(
+    configured: Option<ConfidenceConfig>,
+    qa_flag_threshold: f64,
+) -> Result<ConfidenceConfig, String> {
+    let mut confidence = configured.unwrap_or_default();
+    confidence.default.threshold = qa_flag_threshold;
+    confidence.validate()?;
+    Ok(confidence)
 }
 
 impl Config {
@@ -584,6 +598,7 @@ impl Config {
                 .unwrap_or(echo_defaults.text_window_ms),
         };
         echo.validate()?;
+        let confidence = build_confidence(file.worker.confidence, qa_flag_threshold)?;
         let diarization_backend = env_nonempty("SAP_DIARIZATION_BACKEND")
             .or(file.diarization.backend)
             .unwrap_or_else(|| "http".into());
@@ -637,6 +652,7 @@ impl Config {
             file.pipeline,
             config_dir.as_deref(),
             asr_window_ms,
+            confidence.clone(),
         )?;
         let cluster = build_cluster_config(file.cluster)?;
         if worker
@@ -684,6 +700,7 @@ impl Config {
             asr_window_ms,
             qa_flag_threshold,
             echo,
+            confidence,
             diarization,
             embedding_url,
             embedding_model,
@@ -1033,6 +1050,7 @@ fn build_model_pipeline(
     pipeline: Option<PipelineSpec>,
     config_dir: Option<&Path>,
     window_ms: u64,
+    confidence: ConfidenceConfig,
 ) -> Result<Option<ModelPipelineConfig>, String> {
     let Some(spec) = pipeline else {
         if models.manifest_dir.is_some() || models.manifests.is_some() {
@@ -1106,6 +1124,7 @@ fn build_model_pipeline(
         pipeline,
         s3,
         window_ms,
+        confidence,
     }))
 }
 
@@ -1641,6 +1660,7 @@ sha256 = "{}"
             Some(pipeline.clone()),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1656,6 +1676,7 @@ sha256 = "{}"
             Some(unknown),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .err()
         .unwrap();
@@ -1666,6 +1687,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .err()
         .unwrap();
@@ -1778,6 +1800,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1804,6 +1827,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1835,6 +1859,7 @@ sha256 = "{}"
             Some(pipeline.clone()),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .err()
         .unwrap();
@@ -1844,6 +1869,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap();
         assert!(allowed.is_some());
@@ -1882,6 +1908,45 @@ sha256 = "{}"
         assert_eq!(config.worker.echo_min_envelope_correlation, Some(0.75));
         assert_eq!(config.worker.echo_min_text_similarity, Some(0.85));
         assert_eq!(config.worker.echo_text_window_ms, Some(800));
+    }
+
+    #[test]
+    fn parses_per_model_confidence_calibration_and_rejects_invalid_ranges() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            qa_flag_threshold = 0.65
+
+            [worker.confidence.models."qwen3-asr"]
+            threshold = 0.6
+            low_word_confidence = 0.5
+            max_repetition_ratio = 0.25
+
+            [worker.confidence.models."whisper-large-v3"]
+            word_confidence_available = false
+            "#,
+        )
+        .unwrap();
+        let confidence = build_confidence(config.worker.confidence, 0.65).unwrap();
+        let qwen = confidence.calibration_for("qwen3-asr");
+        assert!((qwen.threshold - 0.6).abs() < 1e-9);
+        assert!((qwen.low_word_confidence - 0.5).abs() < 1e-9);
+        assert!((qwen.max_repetition_ratio - 0.25).abs() < 1e-9);
+        assert!(
+            !confidence
+                .calibration_for("whisper-large-v3")
+                .word_confidence_available
+        );
+        assert!((confidence.calibration_for("other").threshold - 0.65).abs() < 1e-9);
+
+        let invalid: FileConfig = toml::from_str(
+            r#"
+            [worker.confidence.models."qwen3-asr"]
+            threshold = 1.5
+            "#,
+        )
+        .unwrap();
+        assert!(build_confidence(invalid.worker.confidence, 0.7).is_err());
     }
 
     #[test]
@@ -1968,10 +2033,15 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
         .unwrap();
         let (file, config_dir) = load_config_file(&config_path).unwrap();
         assert_eq!(config_dir.as_deref(), Some(directory.as_path()));
-        let pipeline =
-            build_model_pipeline(file.models, file.pipeline, config_dir.as_deref(), 30_000)
-                .unwrap()
-                .unwrap();
+        let pipeline = build_model_pipeline(
+            file.models,
+            file.pipeline,
+            config_dir.as_deref(),
+            30_000,
+            ConfidenceConfig::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(pipeline.manifests, vec![models.join("asr.toml")]);
         if std::env::var_os("SAP_WEIGHT_CACHE_DIR").is_none() {
             assert_eq!(pipeline.cache_dir, directory.join("weights"));

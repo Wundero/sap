@@ -12,8 +12,8 @@ use crate::registry::{ModelBinding, ModelError, ModelRegistry, StageKind};
 use crate::stages::{BackendOptions, BackendRegistry, DiarizationPipeline};
 use crate::weights::ModelCache;
 use crate::{
-    AudioInput, ChunkedTranscriber, Diarizer, MultiModelTranscriber, ProcessingPipeline,
-    TranscribeError, TranscribePolicy, Transcriber,
+    AudioInput, ChunkedTranscriber, ConfidenceConfig, Diarizer, MultiModelTranscriber,
+    ProcessingPipeline, TranscribeError, TranscribePolicy, Transcriber,
 };
 
 /// Raw pipeline configuration parsed from TOML.
@@ -328,6 +328,26 @@ impl ValidatedPipeline {
         window_ms: u64,
         weights: &BTreeMap<String, PathBuf>,
     ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights_and_confidence(
+            backends,
+            internal_token,
+            window_ms,
+            weights,
+            &ConfidenceConfig::default(),
+        )
+        .await
+    }
+
+    /// Builds runtime stages with per-model review calibration and weight paths.
+    pub async fn build_with_weights_and_confidence(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+        confidence: &ConfidenceConfig,
+    ) -> Result<BuiltPipeline, ModelError> {
+        confidence.validate().map_err(ModelError::InvalidPipeline)?;
         let mut asr_models = Vec::with_capacity(self.asr.len());
         for slot in &self.asr {
             let factory = bindings_factory(backends, &slot.model, StageKind::Asr)?;
@@ -362,7 +382,10 @@ impl ValidatedPipeline {
                 .expect("validated pipeline has at least one ASR model")
                 .0
         } else {
-            Box::new(MultiModelTranscriber::new(voting_models))
+            Box::new(
+                MultiModelTranscriber::new(voting_models)
+                    .with_confidence_config(confidence.clone()),
+            )
         };
         let chunked: Box<dyn Transcriber> = Box::new(ChunkedTranscriber::new(base, window_ms));
         let diarizer = if let Some(diarization) = &self.diarization {
@@ -427,6 +450,14 @@ impl Transcriber for SharedTranscriber {
 
     fn model_identity(&self) -> serde_json::Value {
         self.0.model_identity()
+    }
+
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        self.0.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.0.supported_languages()
     }
 
     async fn transcribe_tracked(
@@ -788,6 +819,7 @@ backend = "{backend}"
 {protocol}
 [capabilities]
 stages = [{stages}]
+word_confidence = true
 
 [license]
 spdx = "Apache-2.0"
@@ -1307,6 +1339,176 @@ clustering = { model = "native-cluster" }
             .await
             .unwrap();
         assert_eq!(*seen.lock().unwrap(), Some(path));
+    }
+
+    struct ConfidenceAsr {
+        emit: bool,
+    }
+
+    #[async_trait]
+    impl Transcriber for ConfidenceAsr {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            if !self.emit {
+                return Ok(sap_domain::Transcript {
+                    status: sap_domain::TranscriptStatus::Final,
+                    language: Some("en".into()),
+                    utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
+                    languages: Vec::new(),
+                });
+            }
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![sap_domain::Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: 1_000,
+                        text: "hello".into(),
+                        confidence: Some(0.65),
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: Some("en".into()),
+                    language_confidence: Some(1.0),
+                    language_source: Some(sap_domain::LanguageSource::Detected),
+                    echo: None,
+                }],
+                model_provenance: vec![sap_domain::ModelProvenance {
+                    model: "whisper-large-v3".into(),
+                    version: "placeholder".into(),
+                    purpose: sap_domain::ModelPurpose::Asr,
+                    status: sap_domain::ModelStatus::Succeeded,
+                    error: None,
+                    manifest_id: None,
+                }],
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: vec!["en".into()],
+            })
+        }
+    }
+
+    struct ConfidenceFactory;
+
+    #[async_trait]
+    impl BackendFactory for ConfidenceFactory {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &ModelBinding,
+            _stage: StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn build_asr(
+            &self,
+            binding: ModelBinding,
+            _options: &BackendOptions,
+        ) -> Result<Box<dyn AsrStage>, ModelError> {
+            let emit = binding.id == "first";
+            Ok(Box::new(crate::BoundAsr::new(
+                binding,
+                Box::new(ConfidenceAsr { emit }),
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn pipeline_applies_configured_per_model_confidence_thresholds() {
+        let registry = registry(&[
+            ("first", "native", None, &["asr"]),
+            ("second", "native", None, &["asr"]),
+        ]);
+        let mut backends = BackendRegistry::new();
+        backends.register(Arc::new(ConfidenceFactory));
+        let source = r#"
+asr = [
+  { model = "first", weight = 1.0 },
+  { model = "second", weight = 1.0 },
+]
+"#;
+        let validated = ValidatedPipeline::from_toml(source, &registry, &backends).unwrap();
+        let samples: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        let wav = crate::pcm16k_to_wav(&samples).unwrap();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+
+        let mut default_config = ConfidenceConfig::default();
+        default_config.default.max_repetition_ratio = 1.0;
+        let built = validated
+            .build_with_weights_and_confidence(
+                &backends,
+                None,
+                30_000,
+                &BTreeMap::new(),
+                &default_config,
+            )
+            .await
+            .unwrap();
+        let transcript = built
+            .transcriber
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert!(transcript.utterances[0].flagged_for_review);
+        assert!((transcript.utterances[0].confidence_score.unwrap() - 0.65).abs() < 1e-6);
+        assert!(
+            transcript
+                .model_provenance
+                .iter()
+                .any(|entry| entry.model == "first" && entry.version == "1.0.0")
+        );
+        assert!(built.transcriber.models().iter().any(|model| {
+            model.model == "first" && model.version == "1.0.0" && model.word_confidence
+        }));
+
+        let mut custom = default_config.clone();
+        custom.models.insert(
+            "first".into(),
+            crate::ConfidenceCalibrationOverride {
+                threshold: Some(0.5),
+                ..Default::default()
+            },
+        );
+        let built = validated
+            .build_with_weights_and_confidence(&backends, None, 30_000, &BTreeMap::new(), &custom)
+            .await
+            .unwrap();
+        let transcript = built
+            .transcriber
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert!(!transcript.utterances[0].flagged_for_review);
+        assert!(transcript.utterances[0].flag_reasons.is_empty());
     }
 
     #[tokio::test]

@@ -285,6 +285,8 @@ export const ModelProvenanceSchema = z.object({
   version: z.string()
 }).loose();
 
+export const FlagReasonSchema = z.enum(["low_agreement","low_word_confidence","uncertain_language","repetition","implausible_text_length","unknown_word_confidence","truncated_output"]);
+
 export const KeytermMatchSchema = z.object({
   confidence: z.number(),
   end_index: z.number().int(),
@@ -330,9 +332,11 @@ export const TranscriptWordSchema = z.object({
 
 export const TranscriptUtteranceSchema = z.object({
   agreement_score: z.number().nullable(),
+  confidence_score: z.number().nullable(),
   contested_spans: z.array(TranscriptContestedSpanSchema),
   echo: TranscriptEchoInfoSchema.nullable().optional(),
   end_ms: z.number().int().min(0),
+  flag_reasons: z.array(FlagReasonSchema),
   flagged_for_review: z.boolean(),
   id: z.uuid(),
   keyterms: z.array(KeytermMatchSchema).optional(),

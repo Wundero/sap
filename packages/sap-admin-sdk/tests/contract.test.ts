@@ -92,4 +92,37 @@ describe("generated typed admin client", () => {
     await plain.listAdminCredentials();
     expect(calls).toBe(1);
   });
+
+  test("sends typed JSON request bodies for admin mutations", async () => {
+    let captured: { url?: string; method?: string; body?: string; contentType?: string | null } = {};
+    const client = createAdminClient({
+      baseUrl: "https://sap.example.com",
+      credential: "panel-secret",
+      actor: "person-1",
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        captured = {
+          url: String(input),
+          method: init?.method,
+          body: typeof init?.body === "string" ? init.body : undefined,
+          contentType: headers.get("content-type"),
+        };
+        return new Response(
+          JSON.stringify({ id: "tenant-1", state: "active" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    const created = await client.createTenant({
+      body: { name: "Example", state: "active" },
+    });
+    expect(created.id).toBe("tenant-1");
+    expect(captured.url).toBe("https://sap.example.com/v1/admin/tenants");
+    expect(captured.method).toBe("POST");
+    expect(captured.contentType).toBe("application/json");
+    expect(JSON.parse(captured.body ?? "{}")).toEqual({
+      name: "Example",
+      state: "active",
+    });
+  });
 });

@@ -1568,6 +1568,11 @@ async fn grant_revocation_requires_management_scope_and_ticket_handshakes_are_ra
         )
         .await
         .unwrap();
+    sqlx::query("DELETE FROM rate_limit_counters WHERE tenant_id = $1")
+        .bind(tenant.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
     let first = client
         .get(format!(
             "{base}/v1/recordings/{recording_id}/stream?ticket={}",

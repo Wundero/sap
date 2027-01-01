@@ -489,6 +489,7 @@ impl Transcriber for CapturingCorrector {
             })
             .collect();
         Ok(Transcript {
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             languages: Vec::new(),
@@ -1027,6 +1028,7 @@ async fn corrupt_cache_segment_length_falls_back_to_full_decode() {
 
 fn empty_provisional() -> Transcript {
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Provisional,
         language: None,
         languages: Vec::new(),

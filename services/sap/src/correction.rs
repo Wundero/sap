@@ -199,6 +199,7 @@ impl CorrectionHandler {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Provisional,
             language: accurate.language.clone(),
             utterances: window.fast_utterances.clone(),
@@ -451,6 +452,7 @@ mod tests {
 
     fn transcript(text: &str) -> Transcript {
         Transcript {
+            language_evidence: None,
             invented_text_removed: InventedTextRemovals::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),

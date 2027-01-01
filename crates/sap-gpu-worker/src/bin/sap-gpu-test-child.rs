@@ -204,6 +204,7 @@ impl Engine for FakeEngine {
 
 fn transcript(text: &str, clip: &Clip) -> Transcript {
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: clip.policy.language.clone(),
         languages: Vec::new(),

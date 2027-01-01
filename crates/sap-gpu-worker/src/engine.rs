@@ -3,7 +3,9 @@
 #[cfg(any(test, feature = "engine"))]
 use crate::protocol::ClipPolicy;
 #[cfg(any(test, feature = "engine"))]
-use sap_domain::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{LanguageEvidence, Speaker, Transcript, TranscriptStatus, Utterance, Word};
+#[cfg(any(test, feature = "engine"))]
+use sap_processing::ExpectedLanguagesMode;
 #[cfg(any(test, feature = "engine"))]
 use uuid::Uuid;
 
@@ -90,8 +92,47 @@ pub(crate) struct WordRow {
 pub(crate) struct EngineTranscript {
     pub text: String,
     pub language: Option<String>,
+    pub language_allowed_mass: Option<f32>,
+    pub language_fell_back: bool,
     pub segments: Vec<SegmentRow>,
     pub words: Vec<WordRow>,
+}
+
+/// Whether expected languages were requested and how the loaded model applies them.
+#[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ExpectedLanguagesContext {
+    pub requested: bool,
+    pub mode: ExpectedLanguagesMode,
+    pub review_threshold: f32,
+}
+
+#[cfg(any(test, feature = "engine"))]
+impl ExpectedLanguagesContext {
+    /// Context for requests without an expected language list.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn none() -> Self {
+        Self {
+            requested: false,
+            mode: ExpectedLanguagesMode::Unsupported,
+            review_threshold: sap_processing::DEFAULT_EXPECTED_LANGUAGES_REVIEW_THRESHOLD,
+        }
+    }
+}
+
+/// Returns the allowed-languages list sent to the model, if the family uses it.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn expected_languages_for(
+    policy: &ClipPolicy,
+    mode: ExpectedLanguagesMode,
+) -> Option<Vec<String>> {
+    if mode == ExpectedLanguagesMode::Unsupported {
+        return None;
+    }
+    policy
+        .effective_expected_languages()
+        .map(sap_processing::canonical_language_list)
 }
 
 /// Engine-neutral outcome variants for successful and degraded transcriptions.
@@ -246,6 +287,7 @@ pub(crate) fn build_transcript(
         }
     }
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: language.or_else(|| fallback_language.map(str::to_owned)),
         languages: Vec::new(),
@@ -277,16 +319,68 @@ fn empty_transcript(fallback_language: Option<&str>) -> Transcript {
 }
 
 #[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, Copy)]
+struct RawLanguageEvidence {
+    allowed_mass: Option<f32>,
+    fell_back: bool,
+}
+
+#[cfg(any(test, feature = "engine"))]
 fn degraded_transcript(
     partial: Option<Box<EngineTranscript>>,
     fallback_language: Option<&str>,
     warning: &str,
-) -> Transcript {
-    let mut transcript = partial.map_or_else(
-        || empty_transcript(fallback_language),
-        |data| transcript_from_engine(*data, fallback_language),
+) -> (Transcript, Option<RawLanguageEvidence>) {
+    let (mut transcript, raw) = partial.map_or_else(
+        || (empty_transcript(fallback_language), None),
+        |data| {
+            let raw = Some(RawLanguageEvidence {
+                allowed_mass: data.language_allowed_mass,
+                fell_back: data.language_fell_back,
+            });
+            (transcript_from_engine(*data, fallback_language), raw)
+        },
     );
     transcript.warnings.push(warning.to_owned());
+    (transcript, raw)
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn apply_expected_language_outcome(
+    mut transcript: Transcript,
+    raw: Option<RawLanguageEvidence>,
+    context: ExpectedLanguagesContext,
+    model_id: &str,
+) -> Transcript {
+    if !context.requested {
+        return transcript;
+    }
+    match context.mode {
+        ExpectedLanguagesMode::Unsupported => transcript.warnings.push(format!(
+            "{model_id} does not support expected_languages; expected_languages ignored"
+        )),
+        ExpectedLanguagesMode::Pick => {
+            let Some(raw) = raw else {
+                return transcript;
+            };
+            if raw.allowed_mass.is_none() && !raw.fell_back {
+                return transcript;
+            }
+            let allowed_mass = raw.allowed_mass;
+            let fallback_used = raw.fell_back;
+            let low_score =
+                fallback_used || allowed_mass.is_some_and(|mass| mass < context.review_threshold);
+            transcript.language_evidence = Some(LanguageEvidence {
+                allowed_mass,
+                fallback_used,
+                low_score,
+            });
+            sap_processing::apply_language_review_flag(&mut transcript);
+        }
+        ExpectedLanguagesMode::Script => {
+            transcript.language_evidence = Some(LanguageEvidence::default());
+        }
+    }
     transcript
 }
 
@@ -301,25 +395,32 @@ fn degraded_transcript(
 pub(crate) fn map_transcribe_result(
     result: Result<EngineTranscript, EngineError>,
     fallback_language: Option<&str>,
+    context: ExpectedLanguagesContext,
+    model_id: &str,
 ) -> Result<Transcript, String> {
-    match result {
-        Ok(data) => Ok(transcript_from_engine(data, fallback_language)),
-        Err(EngineError::OutputTruncated { partial, .. }) => Ok(degraded_transcript(
-            partial,
-            fallback_language,
-            "output_truncated",
-        )),
-        Err(EngineError::OutputRepetition { partial, .. }) => Ok(degraded_transcript(
-            partial,
-            fallback_language,
-            "output_repetition",
-        )),
-        Err(EngineError::InputTooShort(_)) => Ok(empty_transcript(fallback_language)),
-        Err(EngineError::Aborted { message, .. }) => {
-            Err(format!("transcription aborted: {message}"))
+    let (transcript, raw) = match result {
+        Ok(data) => {
+            let raw = Some(RawLanguageEvidence {
+                allowed_mass: data.language_allowed_mass,
+                fell_back: data.language_fell_back,
+            });
+            (transcript_from_engine(data, fallback_language), raw)
         }
-        Err(EngineError::Other(message)) => Err(message),
-    }
+        Err(EngineError::OutputTruncated { partial, .. }) => {
+            degraded_transcript(partial, fallback_language, "output_truncated")
+        }
+        Err(EngineError::OutputRepetition { partial, .. }) => {
+            degraded_transcript(partial, fallback_language, "output_repetition")
+        }
+        Err(EngineError::InputTooShort(_)) => (empty_transcript(fallback_language), None),
+        Err(EngineError::Aborted { message, .. }) => {
+            return Err(format!("transcription aborted: {message}"));
+        }
+        Err(EngineError::Other(message)) => return Err(message),
+    };
+    Ok(apply_expected_language_outcome(
+        transcript, raw, context, model_id,
+    ))
 }
 
 /// Maps a batch of engine-neutral outcomes through the shared single-clip mapping.
@@ -330,13 +431,15 @@ pub(crate) fn map_transcribe_result(
 pub(crate) fn map_batch_results(
     results: Vec<Result<EngineTranscript, EngineError>>,
     fallback_languages: &[Option<&str>],
+    context: ExpectedLanguagesContext,
+    model_id: &str,
 ) -> Vec<Result<Transcript, String>> {
     results
         .into_iter()
         .enumerate()
         .map(|(index, result)| {
             let fallback = fallback_languages.get(index).copied().flatten();
-            map_transcribe_result(result, fallback)
+            map_transcribe_result(result, fallback, context, model_id)
         })
         .collect()
 }
@@ -347,17 +450,21 @@ mod native {
     use std::sync::Mutex;
 
     use super::{
-        BatchStrategy, EngineError, EngineTranscript, SegmentRow, WordRow, batch_groups,
-        batch_strategy, map_batch_results, map_transcribe_result, vocabulary, word_confidence,
+        BatchStrategy, EngineError, EngineTranscript, ExpectedLanguagesContext, SegmentRow,
+        WordRow, batch_groups, batch_strategy, expected_languages_for, map_batch_results,
+        map_transcribe_result, vocabulary, word_confidence,
     };
     use crate::child::{CancelHandle, Engine};
     use crate::protocol::{Clip, LoadedModel, ModelSpec};
     use sap_domain::Transcript;
+    use sap_processing::ExpectedLanguagesMode;
     use transcribe_cpp::{Backend, Device, ModelOptions, RunOptions, Session};
 
     struct LoadedEngineModel {
         session: Session,
         strategy: BatchStrategy,
+        expected_languages_mode: ExpectedLanguagesMode,
+        expected_languages_threshold: f32,
     }
 
     /// `transcribe-cpp` engine. One session per loaded model; `transcribe-cpp`
@@ -440,6 +547,8 @@ mod native {
         EngineTranscript {
             text: result.text.clone(),
             language: result.language.clone(),
+            language_allowed_mass: result.language_allowed_mass,
+            language_fell_back: result.language_fell_back,
             segments,
             words,
         }
@@ -484,11 +593,12 @@ mod native {
             .collect())
     }
 
-    fn run_options(clip: &Clip) -> RunOptions {
+    fn run_options(clip: &Clip, expected_mode: ExpectedLanguagesMode) -> RunOptions {
         RunOptions {
             language: clip.policy.language.clone(),
             prompt: clip.policy.prompt.clone(),
             vocabulary: vocabulary(&clip.policy),
+            allowed_languages: expected_languages_for(&clip.policy, expected_mode),
             ..RunOptions::default()
         }
     }
@@ -509,14 +619,15 @@ mod native {
         clip: &Clip,
         pcm: &[f32],
         cancel: &CancelHandle,
+        expected: ExpectedLanguagesContext,
     ) -> Result<Transcript, String> {
         session.set_cancel_token(cancel);
         let outcome = session
-            .run(pcm, &run_options(clip))
+            .run(pcm, &run_options(clip, expected.mode))
             .map(|result| engine_transcript(&result))
             .map_err(|error| engine_error(model_id, error));
         session.clear_cancel_token();
-        map_transcribe_result(outcome, clip.policy.language.as_deref())
+        map_transcribe_result(outcome, clip.policy.language.as_deref(), expected, model_id)
     }
 
     impl Engine for TranscribeCppEngine {
@@ -572,6 +683,16 @@ mod native {
                 }),
             };
             let arch = model.arch();
+            let capabilities = model
+                .capabilities()
+                .map_err(|error| format!("read capabilities for '{}': {error}", spec.id))?;
+            let expected_languages_mode = match capabilities.allowed_languages {
+                transcribe_cpp::AllowedLanguages::Pick => ExpectedLanguagesMode::Pick,
+                transcribe_cpp::AllowedLanguages::Script => ExpectedLanguagesMode::Script,
+                transcribe_cpp::AllowedLanguages::None => ExpectedLanguagesMode::Unsupported,
+            };
+            let expected_languages_threshold =
+                sap_processing::expected_languages_support(Some(&arch)).review_threshold;
             let session = model
                 .session()
                 .map_err(|error| format!("open session for '{}': {error}", spec.id))?;
@@ -580,7 +701,15 @@ mod native {
                 .models
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            models.insert(spec.id.clone(), LoadedEngineModel { session, strategy });
+            models.insert(
+                spec.id.clone(),
+                LoadedEngineModel {
+                    session,
+                    strategy,
+                    expected_languages_mode,
+                    expected_languages_threshold,
+                },
+            );
             drop(models);
             Ok(loaded)
         }
@@ -611,7 +740,12 @@ mod native {
             let loaded = models
                 .get_mut(model_id)
                 .ok_or_else(|| format!("model '{model_id}' is not loaded"))?;
-            transcribe_one(&mut loaded.session, model_id, clip, &pcm, cancel)
+            let expected = ExpectedLanguagesContext {
+                requested: clip.policy.effective_expected_languages().is_some(),
+                mode: loaded.expected_languages_mode,
+                review_threshold: loaded.expected_languages_threshold,
+            };
+            transcribe_one(&mut loaded.session, model_id, clip, &pcm, cancel, expected)
         }
 
         #[allow(clippy::too_many_lines, clippy::significant_drop_tightening)]
@@ -652,6 +786,8 @@ mod native {
                     .collect();
             };
             let strategy = loaded.strategy;
+            let expected_mode = loaded.expected_languages_mode;
+            let expected_threshold = loaded.expected_languages_threshold;
             for group in groups {
                 let indexes: Vec<usize> = group
                     .into_iter()
@@ -664,6 +800,14 @@ mod native {
                     .iter()
                     .map(|index| clips[*index].policy.language.as_deref())
                     .collect();
+                let expected = ExpectedLanguagesContext {
+                    requested: clips[indexes[0]]
+                        .policy
+                        .effective_expected_languages()
+                        .is_some(),
+                    mode: expected_mode,
+                    review_threshold: expected_threshold,
+                };
                 if strategy == BatchStrategy::SerialFallback || indexes.len() == 1 {
                     for index in indexes {
                         let clip = &clips[index];
@@ -674,6 +818,7 @@ mod native {
                             clip,
                             pcm,
                             cancel,
+                            expected,
                         ));
                     }
                     continue;
@@ -682,7 +827,7 @@ mod native {
                     .iter()
                     .map(|index| pcms[*index].as_deref().unwrap_or(&[]))
                     .collect();
-                let options = run_options(&clips[indexes[0]]);
+                let options = run_options(&clips[indexes[0]], expected_mode);
                 loaded.session.set_cancel_token(cancel);
                 let outcome = loaded.session.run_batch(&pcm_refs, &options);
                 loaded.session.clear_cancel_token();
@@ -700,7 +845,8 @@ mod native {
                             };
                             mapped_outcomes.push(outcome);
                         }
-                        let mapped = map_batch_results(mapped_outcomes, &fallbacks);
+                        let mapped =
+                            map_batch_results(mapped_outcomes, &fallbacks, expected, model_id);
                         for (index, result) in indexes.iter().zip(mapped) {
                             results[*index] = Some(result);
                         }
@@ -713,7 +859,8 @@ mod native {
                         if is_oom || matches!(mapped_error, EngineError::Aborted { .. }) {
                             let mapped_outcomes =
                                 indexes.iter().map(|_| Err(mapped_error.clone())).collect();
-                            let mapped = map_batch_results(mapped_outcomes, &fallbacks);
+                            let mapped =
+                                map_batch_results(mapped_outcomes, &fallbacks, expected, model_id);
                             for (index, result) in indexes.iter().zip(mapped) {
                                 results[*index] = Some(result);
                             }
@@ -727,6 +874,7 @@ mod native {
                                     clip,
                                     pcm,
                                     cancel,
+                                    expected,
                                 ));
                             }
                         }
@@ -759,6 +907,8 @@ mod tests {
         EngineTranscript {
             text: PARTIAL_TEXT.into(),
             language: Some("en".into()),
+            language_allowed_mass: None,
+            language_fell_back: false,
             segments: Vec::new(),
             words: Vec::new(),
         }
@@ -771,6 +921,7 @@ mod tests {
             prompt: Some("context".into()),
             keyterms: vec!["CBT".into(), " ".into()],
             hints: vec!["see BT".into()],
+            ..ClipPolicy::default()
         };
         assert_eq!(vocabulary(&policy), vec!["CBT", "see BT"]);
     }
@@ -909,6 +1060,8 @@ mod tests {
                 partial: Some(Box::new(partial_transcript())),
             }),
             Some("fr"),
+            ExpectedLanguagesContext::none(),
+            "test",
         )
         .unwrap();
         assert_eq!(transcript.utterances.len(), 1);
@@ -925,6 +1078,8 @@ mod tests {
                 partial: None,
             }),
             Some("fr"),
+            ExpectedLanguagesContext::none(),
+            "test",
         )
         .unwrap();
         assert_eq!(transcript.utterances.len(), 0);
@@ -940,6 +1095,8 @@ mod tests {
                 partial: Some(Box::new(partial_transcript())),
             }),
             None,
+            ExpectedLanguagesContext::none(),
+            "test",
         )
         .unwrap();
         assert_eq!(transcript.utterances.len(), 1);
@@ -955,6 +1112,8 @@ mod tests {
                 partial: None,
             }),
             Some("de"),
+            ExpectedLanguagesContext::none(),
+            "test",
         )
         .unwrap();
         assert_eq!(transcript.utterances.len(), 0);
@@ -967,6 +1126,8 @@ mod tests {
         let transcript = map_transcribe_result(
             Err(EngineError::InputTooShort("too short".into())),
             Some("en"),
+            ExpectedLanguagesContext::none(),
+            "test",
         )
         .unwrap();
         assert_eq!(transcript.utterances.len(), 0);
@@ -982,6 +1143,8 @@ mod tests {
                 partial: Some(Box::new(partial_transcript())),
             }),
             None,
+            ExpectedLanguagesContext::none(),
+            "test",
         )
         .unwrap_err();
         assert!(aborted_partial.contains("aborted"), "{aborted_partial}");
@@ -991,11 +1154,18 @@ mod tests {
                 partial: None,
             }),
             None,
+            ExpectedLanguagesContext::none(),
+            "test",
         )
         .unwrap_err();
         assert!(aborted.contains("aborted"), "{aborted}");
-        let genuine =
-            map_transcribe_result(Err(EngineError::Other("boom".into())), None).unwrap_err();
+        let genuine = map_transcribe_result(
+            Err(EngineError::Other("boom".into())),
+            None,
+            ExpectedLanguagesContext::none(),
+            "test",
+        )
+        .unwrap_err();
         assert_eq!(genuine, "boom");
     }
 
@@ -1004,6 +1174,8 @@ mod tests {
         let data = EngineTranscript {
             text: "hello".into(),
             language: Some("en".into()),
+            language_allowed_mass: None,
+            language_fell_back: false,
             segments: Vec::new(),
             words: vec![WordRow {
                 start_ms: 0,
@@ -1013,9 +1185,188 @@ mod tests {
                 confidence: word_confidence(&[f32::NAN], 0, 1),
             }],
         };
-        let transcript = map_transcribe_result(Ok(data), None).unwrap();
+        let transcript =
+            map_transcribe_result(Ok(data), None, ExpectedLanguagesContext::none(), "test")
+                .unwrap();
         assert_eq!(transcript.utterances[0].words[0].confidence, None);
         assert_eq!(transcript.warnings.len(), 0);
+        assert_eq!(transcript.language_evidence, None);
+    }
+
+    #[test]
+    fn expected_languages_for_only_applies_to_supported_models_without_language_hint() {
+        let policy = ClipPolicy {
+            expected_languages: vec!["iw".into(), "EN-us".into(), "es_MX".into(), "he".into()],
+            ..ClipPolicy::default()
+        };
+        assert_eq!(
+            expected_languages_for(&policy, ExpectedLanguagesMode::Pick),
+            Some(vec!["he".to_owned(), "en".to_owned(), "es".to_owned()])
+        );
+        assert_eq!(
+            expected_languages_for(&policy, ExpectedLanguagesMode::Script),
+            Some(vec!["he".to_owned(), "en".to_owned(), "es".to_owned()])
+        );
+        assert_eq!(
+            expected_languages_for(&policy, ExpectedLanguagesMode::Unsupported),
+            None
+        );
+        let with_language = ClipPolicy {
+            language: Some("fr".into()),
+            expected_languages: vec!["en".into()],
+            ..ClipPolicy::default()
+        };
+        assert_eq!(
+            expected_languages_for(&with_language, ExpectedLanguagesMode::Pick),
+            None
+        );
+    }
+
+    #[test]
+    fn supported_pick_evidence_flags_low_allowed_mass() {
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: Some(0.4),
+            language_fell_back: false,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let context = ExpectedLanguagesContext {
+            requested: true,
+            mode: ExpectedLanguagesMode::Pick,
+            review_threshold: 0.7,
+        };
+        let transcript = map_transcribe_result(Ok(data), None, context, "qwen3-asr").unwrap();
+        let evidence = transcript.language_evidence.expect("pick evidence");
+        assert_eq!(evidence.allowed_mass, Some(0.4));
+        assert!(!evidence.fallback_used);
+        assert!(evidence.low_score);
+        assert!(transcript.utterances[0].flagged_for_review);
+        assert_eq!(transcript.warnings.len(), 0);
+
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: Some(0.95),
+            language_fell_back: false,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let transcript = map_transcribe_result(Ok(data), None, context, "qwen3-asr").unwrap();
+        let evidence = transcript.language_evidence.expect("pick evidence");
+        assert!(!evidence.low_score);
+        assert!(!transcript.utterances[0].flagged_for_review);
+    }
+
+    #[test]
+    fn pick_with_ignored_language_list_or_short_input_omits_evidence() {
+        let context = ExpectedLanguagesContext {
+            requested: true,
+            mode: ExpectedLanguagesMode::Pick,
+            review_threshold: 0.7,
+        };
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: None,
+            language_fell_back: false,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let transcript = map_transcribe_result(Ok(data), None, context, "qwen3-asr").unwrap();
+        assert_eq!(transcript.language_evidence, None);
+        assert!(!transcript.utterances[0].flagged_for_review);
+        assert_eq!(transcript.warnings.len(), 0);
+
+        let too_short = map_transcribe_result(
+            Err(EngineError::InputTooShort("short".into())),
+            None,
+            context,
+            "qwen3-asr",
+        )
+        .unwrap();
+        assert_eq!(too_short.language_evidence, None);
+        assert!(too_short.utterances.is_empty());
+
+        let fallback_data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: None,
+            language_fell_back: true,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let fallback =
+            map_transcribe_result(Ok(fallback_data), None, context, "qwen3-asr").unwrap();
+        let evidence = fallback.language_evidence.expect("fallback pick evidence");
+        assert_eq!(evidence.allowed_mass, None);
+        assert!(evidence.fallback_used);
+        assert!(evidence.low_score);
+    }
+
+    #[test]
+    fn script_evidence_has_no_mass_and_unsupported_model_warns() {
+        let script_context = ExpectedLanguagesContext {
+            requested: true,
+            mode: ExpectedLanguagesMode::Script,
+            review_threshold: 0.7,
+        };
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: None,
+            language_allowed_mass: None,
+            language_fell_back: false,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let transcript = map_transcribe_result(Ok(data), None, script_context, "parakeet").unwrap();
+        assert_eq!(
+            transcript.language_evidence,
+            Some(LanguageEvidence::default())
+        );
+        assert_eq!(transcript.warnings.len(), 0);
+
+        let unsupported = ExpectedLanguagesContext {
+            requested: true,
+            mode: ExpectedLanguagesMode::Unsupported,
+            review_threshold: 0.7,
+        };
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: Some(0.1),
+            language_fell_back: false,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let transcript = map_transcribe_result(Ok(data), None, unsupported, "canary").unwrap();
+        assert_eq!(transcript.language_evidence, None);
+        assert!(!transcript.utterances[0].flagged_for_review);
+        assert_eq!(
+            transcript.warnings,
+            vec![
+                "canary does not support expected_languages; expected_languages ignored".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn no_expected_languages_context_leaves_evidence_and_flags_unchanged() {
+        let data = EngineTranscript {
+            text: "hello".into(),
+            language: Some("en".into()),
+            language_allowed_mass: Some(0.1),
+            language_fell_back: true,
+            segments: Vec::new(),
+            words: Vec::new(),
+        };
+        let transcript =
+            map_transcribe_result(Ok(data), None, ExpectedLanguagesContext::none(), "whisper")
+                .unwrap();
+        assert_eq!(transcript.language_evidence, None);
+        assert_eq!(transcript.warnings.len(), 0);
+        assert!(!transcript.utterances[0].flagged_for_review);
     }
     #[test]
     fn batch_strategy_covers_qwen_parakeet_cohere_whisper_and_unknown() {
@@ -1067,11 +1418,15 @@ mod tests {
                 Ok(EngineTranscript {
                     text: "finished".into(),
                     language: Some("en".into()),
+                    language_allowed_mass: None,
+                    language_fell_back: false,
                     segments: Vec::new(),
                     words: Vec::new(),
                 }),
             ],
             &[Some("fr"), Some("fr"), Some("en")],
+            ExpectedLanguagesContext::none(),
+            "test",
         );
         assert_eq!(results.len(), 3);
         let truncated = results[0].as_ref().expect("truncated clip must succeed");

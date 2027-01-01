@@ -23,6 +23,7 @@ impl Transcriber for PanicOnce {
             panic!("simulated tinyasr panic");
         }
         Ok(Transcript {
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: Vec::new(),

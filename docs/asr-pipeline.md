@@ -34,6 +34,71 @@ large-v3 reports 5.27 FLEURS, 8.62 MLS, and 10.77 CommonVoice in the Qwen compar
 so it receives the lower 0.8 weight. The weights are starting points and should be tuned
 on a development corpus.
 
+## Expected languages
+
+A processing policy on jobs, sessions, recordings, and retry requests can limit automatic
+language detection to the languages a speaker may use:
+
+```json
+{ "expected_languages": ["en", "es-MX"] }
+```
+
+`expected_languages` accepts 1 to 100 known ISO 639-1/BCP 47 tags. At the acceptance
+boundary, API requests and worker/session policy loads canonicalize every entry to its
+lowercase primary subtag and deduplicate in first-seen order before storing or forwarding:
+`en-US`/`EN_us`→`en`, `es_MX`→`es`, `iw`→`he`, `jw`→`jv`, `fil`→`tl`, `nb`→`no`, and
+additionally `cmn`→`zh`. Malformed, whitespace-padded, empty, oversized, or unknown codes
+are rejected with an `expected_languages` error. A single `language` hint takes precedence:
+when `language` is set, the list is ignored and no model receives it. Results without a
+list are unchanged.
+
+The normalized canonical-primary list is sent to the GPU worker and passed through the
+pinned `transcribe-cpp` fork's `allowed_languages` option. The fork's
+`src/transcribe-allowed-languages.cpp` canonicalizes requested codes to lowercase primary
+subtags with aliases (`iw`→`he`, `jw`→`jv`, `in`→`id`, `ji`→`yi`, `nb`→`no`, `fil`→`tl`)
+and matches model codes by canonical primary subtag, so the forwarded canonical list is
+accepted without loss; it rejects empty/NULL entries and ignores codes a model does not
+know. Per-family support is mapped in `crates/sap-processing/src/expected_languages.rs`:
+
+| Family | Mode | What the list does |
+| --- | --- | --- |
+| Whisper (GPU fork and native Candle), Qwen3-ASR, Cohere Transcribe 2 | `Pick` | Restricts the model's language choice to the list; GPU fork and native Candle Whisper report `language_evidence.allowed_mass` (share of language score inside the list) and `fallback_used` |
+| Parakeet, Granite Speech 5 CTC (including `granite`, `granite_speech`, `granite_speech_nar`) | `Script` | Masks letters from writing systems the listed languages do not use; evidence has `allowed_mass: null` |
+| Everything else | `Unsupported` | Ignores the list and appends a warning such as `canary does not support expected_languages; expected_languages ignored` |
+
+Legacy HTTP sidecar transcribers and live streaming paths report that they ignore
+`expected_languages` (for example `live streaming does not support expected_languages;
+expected_languages ignored`) because those protocols carry only a single language hint.
+Unsupported families, HTTP sidecars, and streaming keep their existing output other than
+the warning. Native Candle Whisper applies the list using its tokenizer language tokens;
+English-only checkpoints that cannot apply a list report an ignored warning.
+
+Supported `Pick` models record `Transcript.language_evidence` with `allowed_mass`,
+`fallback_used`, and `low_score`. A model that knows none of the listed codes runs plain
+auto without restricted-pick evidence (matching the fork), and `Script` models record an
+evidence object with `allowed_mass: null`. Unsupported models, streaming paths, and
+English-only Candle Whisper ignore-warnings omit `language_evidence`. Initial review
+thresholds are the upstream fork defaults (Whisper `0.7`, Qwen3/Cohere `0.9`) and are not
+yet tuned on SAP's own data; low scores set the existing `flagged_for_review` flag on the
+transcript's utterances so they feed the review-flag work in #135. These thresholds and the
+choice of fallback need measurement on `dev` data that allows `tuning` (see
+[qa-calibration.md](qa-calibration.md)); do not treat the defaults as calibrated.
+
+Issue #133's detector and #134's router are not on this branch. Their integration seam is
+`TranscribePolicy::effective_expected_languages()` for the effective list and
+`LanguageEvidence::low_score` for routing speech outside the list to "something else"
+instead of trusting a forced listed language. The worker deliberately does not set the
+fork's `fallback_language`, because a fallback would still force a listed language. Until
+those pieces land, the transcript carries the chosen listed language plus the evidence and
+review flag for downstream handling.
+
+The fork is pinned by `[patch.crates-io]` to
+`anomalyco/transcribe.cpp@e5570b1e4584eacfb075d245366dc22a940e0f6e` and recorded in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), including the plan to drop the patch
+once upstream includes `allowed_languages` (or after a manual fork-vs-minimal-patch
+decision). The fork also changes Parakeet, Cohere, and Metal code, so compare it with
+plain `transcribe-cpp` 0.6.0 on the local corpus before production GPU rollout.
+
 ## Keyterms and prompts
 
 A processing policy (on jobs, sessions, recordings, and retry requests) may include:

@@ -1062,7 +1062,7 @@ async fn admin_alerts_and_direct_message_seams_use_fixed_templates() {
     let body = latest_outbox_body(&server.store, server.tenant, "tenant_invite")
         .await
         .unwrap();
-    assert!(body.contains(&format!("{PANEL_URL}/invite?token=invite")));
+    assert!(body.contains(&format!("{PANEL_URL}/sign-up?token=invite")));
 
     // Preview and catalogue privacy: no transcript, recording, speaker, user or patient fields.
     let preview =

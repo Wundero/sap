@@ -274,6 +274,266 @@
         ],
         "type": "object"
       },
+      "AdminCostReport": {
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/AdminReportIndicators"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AdminCostRow"
+            },
+            "type": "array"
+          },
+          "step": {
+            "type": "string"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/AdminCostTotals"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "step",
+          "group_by",
+          "rows",
+          "next_cursor",
+          "totals",
+          "indicators"
+        ],
+        "type": "object"
+      },
+      "AdminCostRow": {
+        "properties": {
+          "app_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attributed_raw_cost_usd": {
+            "type": "string"
+          },
+          "billing_class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bucket_start": {
+            "type": "string"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dimension": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "estimated_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_raw_cost_usd": {
+            "type": "string"
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "markup_usd": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overhead_cause": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overhead_raw_cost_usd": {
+            "type": "string"
+          },
+          "provisional_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_cost_usd": {
+            "type": "string"
+          },
+          "record_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "recording_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settling": {
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_price_usd": {
+            "type": "string"
+          },
+          "unpriced": {
+            "type": "boolean"
+          },
+          "unpriced_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket_start",
+          "tenant_id",
+          "app_id",
+          "user_id",
+          "recording_id",
+          "model",
+          "machine",
+          "resource_type",
+          "category",
+          "billing_class",
+          "overhead_cause",
+          "operation",
+          "dimension",
+          "raw_cost_usd",
+          "markup_usd",
+          "tenant_price_usd",
+          "attributed_raw_cost_usd",
+          "overhead_raw_cost_usd",
+          "idle_raw_cost_usd",
+          "record_count",
+          "unpriced_records",
+          "provisional_records",
+          "estimated_records",
+          "estimated",
+          "unpriced",
+          "settling"
+        ],
+        "type": "object"
+      },
+      "AdminCostTotals": {
+        "properties": {
+          "attributed_raw_cost_usd": {
+            "type": "string"
+          },
+          "estimated_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_raw_cost_usd": {
+            "type": "string"
+          },
+          "markup_usd": {
+            "type": "string"
+          },
+          "overhead_raw_cost_usd": {
+            "type": "string"
+          },
+          "provisional_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_cost_usd": {
+            "type": "string"
+          },
+          "record_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tenant_price_usd": {
+            "type": "string"
+          },
+          "unpriced_records": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "raw_cost_usd",
+          "markup_usd",
+          "tenant_price_usd",
+          "attributed_raw_cost_usd",
+          "overhead_raw_cost_usd",
+          "idle_raw_cost_usd",
+          "record_count",
+          "unpriced_records",
+          "provisional_records",
+          "estimated_records"
+        ],
+        "type": "object"
+      },
       "AdminCredentialList": {
         "properties": {
           "credentials": {
@@ -485,6 +745,136 @@
           "viewer"
         ],
         "type": "string"
+      },
+      "AdminMachineCostReport": {
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/AdminReportIndicators"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AdminMachineCostRow"
+            },
+            "type": "array"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/AdminCostTotals"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "rows",
+          "next_cursor",
+          "totals",
+          "indicators"
+        ],
+        "type": "object"
+      },
+      "AdminMachineCostRow": {
+        "properties": {
+          "attributed_raw_cost_usd": {
+            "type": "string"
+          },
+          "attributed_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "estimated_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "idle_raw_cost_usd": {
+            "type": "string"
+          },
+          "idle_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "markup_usd": {
+            "type": "string"
+          },
+          "overhead_raw_cost_usd": {
+            "type": "string"
+          },
+          "provisional_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_cost_usd": {
+            "type": "string"
+          },
+          "record_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settling": {
+            "type": "boolean"
+          },
+          "tenant_price_usd": {
+            "type": "string"
+          },
+          "unpriced": {
+            "type": "boolean"
+          },
+          "unpriced_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uptime_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "utilization": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "machine",
+          "attributed_seconds",
+          "idle_seconds",
+          "uptime_seconds",
+          "utilization",
+          "raw_cost_usd",
+          "markup_usd",
+          "tenant_price_usd",
+          "attributed_raw_cost_usd",
+          "overhead_raw_cost_usd",
+          "idle_raw_cost_usd",
+          "record_count",
+          "unpriced_records",
+          "provisional_records",
+          "estimated_records",
+          "estimated",
+          "unpriced",
+          "settling"
+        ],
+        "type": "object"
       },
       "AdminModelAuditCompliance": {
         "properties": {
@@ -998,6 +1388,603 @@
         ],
         "type": "object"
       },
+      "AdminOverheadReport": {
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/AdminReportIndicators"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AdminOverheadRow"
+            },
+            "type": "array"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/AdminCostTotals"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "rows",
+          "next_cursor",
+          "totals",
+          "indicators"
+        ],
+        "type": "object"
+      },
+      "AdminOverheadRow": {
+        "properties": {
+          "cause": {
+            "type": "string"
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "estimated_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "markup_usd": {
+            "type": "string"
+          },
+          "provisional_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "raw_cost_usd": {
+            "type": "string"
+          },
+          "record_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settling": {
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_price_usd": {
+            "type": "string"
+          },
+          "unpriced": {
+            "type": "boolean"
+          },
+          "unpriced_records": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cause",
+          "tenant_id",
+          "raw_cost_usd",
+          "markup_usd",
+          "tenant_price_usd",
+          "record_count",
+          "unpriced_records",
+          "provisional_records",
+          "estimated_records",
+          "estimated",
+          "unpriced",
+          "settling"
+        ],
+        "type": "object"
+      },
+      "AdminPerformanceCapacity": {
+        "properties": {
+          "active_leases": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "active_workers": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "machines": {
+            "items": {
+              "$ref": "#/components/schemas/AdminPerformanceMachine"
+            },
+            "type": "array"
+          },
+          "queues": {
+            "items": {
+              "$ref": "#/components/schemas/AdminPerformanceQueueDepth"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "queues",
+          "machines",
+          "active_workers",
+          "active_leases"
+        ],
+        "type": "object"
+      },
+      "AdminPerformanceErrorRow": {
+        "properties": {
+          "bucket_start": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "format": "double",
+            "type": "number"
+          },
+          "error_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "service_role": {
+            "type": "string"
+          },
+          "status_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "work_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket_start",
+          "metric",
+          "service_name",
+          "service_role",
+          "operation",
+          "model",
+          "queue",
+          "work_kind",
+          "route",
+          "method",
+          "status_code",
+          "error_type",
+          "count"
+        ],
+        "type": "object"
+      },
+      "AdminPerformanceLatencyRow": {
+        "properties": {
+          "average_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "bucket_start": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "p50_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "p90_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "p95_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "p99_seconds": {
+            "format": "double",
+            "type": "number"
+          },
+          "queue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "service_role": {
+            "type": "string"
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "work_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket_start",
+          "metric",
+          "service_name",
+          "service_role",
+          "operation",
+          "model",
+          "queue",
+          "work_kind",
+          "route",
+          "stage",
+          "status",
+          "count",
+          "average_seconds",
+          "p50_seconds",
+          "p90_seconds",
+          "p95_seconds",
+          "p99_seconds",
+          "max_seconds"
+        ],
+        "type": "object"
+      },
+      "AdminPerformanceMachine": {
+        "properties": {
+          "cpu_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gpu_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "gpu_device_share": {
+            "format": "double",
+            "type": "number"
+          },
+          "gpu_memory_mb": {
+            "format": "double",
+            "type": "number"
+          },
+          "instance_type": {
+            "type": "string"
+          },
+          "machine_id": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "service_role": {
+            "type": "string"
+          },
+          "uptime_seconds": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "machine_id",
+          "service_name",
+          "service_role",
+          "instance_type",
+          "uptime_seconds",
+          "gpu_device_share",
+          "cpu_count",
+          "memory_bytes",
+          "gpu_count",
+          "gpu_memory_mb"
+        ],
+        "type": "object"
+      },
+      "AdminPerformanceQueueDepth": {
+        "properties": {
+          "leased": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "oldest_pending_seconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "work_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "queue",
+          "work_kind",
+          "pending",
+          "leased",
+          "oldest_pending_seconds"
+        ],
+        "type": "object"
+      },
+      "AdminPerformanceReport": {
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/AdminPerformanceCapacity"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/AdminPerformanceErrorRow"
+            },
+            "type": "array"
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/AdminReportIndicators"
+          },
+          "latency": {
+            "items": {
+              "$ref": "#/components/schemas/AdminPerformanceLatencyRow"
+            },
+            "type": "array"
+          },
+          "queue_delay": {
+            "items": {
+              "$ref": "#/components/schemas/AdminPerformanceLatencyRow"
+            },
+            "type": "array"
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "throughput": {
+            "items": {
+              "$ref": "#/components/schemas/AdminPerformanceThroughputRow"
+            },
+            "type": "array"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "step",
+          "throughput",
+          "latency",
+          "queue_delay",
+          "errors",
+          "capacity",
+          "indicators"
+        ],
+        "type": "object"
+      },
+      "AdminPerformanceThroughputRow": {
+        "properties": {
+          "average": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "bucket_start": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "route": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "service_role": {
+            "type": "string"
+          },
+          "total": {
+            "format": "double",
+            "type": "number"
+          },
+          "work_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket_start",
+          "metric",
+          "service_name",
+          "service_role",
+          "operation",
+          "model",
+          "queue",
+          "work_kind",
+          "route",
+          "count",
+          "total",
+          "average"
+        ],
+        "type": "object"
+      },
+      "AdminReportIndicators": {
+        "properties": {
+          "estimated": {
+            "type": "boolean"
+          },
+          "estimated_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "provisional_records": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settling": {
+            "type": "boolean"
+          },
+          "unpriced": {
+            "type": "boolean"
+          },
+          "unpriced_records": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "estimated",
+          "unpriced",
+          "settling",
+          "unpriced_records",
+          "provisional_records",
+          "estimated_records"
+        ],
+        "type": "object"
+      },
       "AdminSettingsAlert": {
         "properties": {
           "attempted_version": {
@@ -1376,6 +2363,163 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "AdminUsageReport": {
+        "properties": {
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "indicators": {
+            "$ref": "#/components/schemas/AdminReportIndicators"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AdminUsageRow"
+            },
+            "type": "array"
+          },
+          "step": {
+            "type": "string"
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "step",
+          "group_by",
+          "rows",
+          "next_cursor",
+          "indicators"
+        ],
+        "type": "object"
+      },
+      "AdminUsageRow": {
+        "properties": {
+          "amount": {
+            "format": "double",
+            "type": "number"
+          },
+          "app_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "billable": {
+            "type": "boolean"
+          },
+          "bucket_start": {
+            "type": "string"
+          },
+          "dimension": {
+            "type": "string"
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "estimated_amount": {
+            "format": "double",
+            "type": "number"
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "measured_amount": {
+            "format": "double",
+            "type": "number"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation": {
+            "type": "string"
+          },
+          "overhead_cause": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "record_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "recording_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "bucket_start",
+          "tenant_id",
+          "app_id",
+          "user_id",
+          "recording_id",
+          "model",
+          "machine",
+          "resource_type",
+          "operation",
+          "dimension",
+          "billable",
+          "overhead_cause",
+          "amount",
+          "measured_amount",
+          "estimated_amount",
+          "record_count",
+          "estimated"
+        ],
         "type": "object"
       },
       "AdminWorkQueue": {
@@ -4022,6 +5166,328 @@
         ]
       }
     },
+    "/v1/admin/costs": {
+      "get": {
+        "operationId": "listAdminCosts",
+        "parameters": [
+          {
+            "description": "Inclusive bucket start timestamp (RFC 3339).",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive bucket start timestamp (RFC 3339).",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Internal sap user id.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "recording_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated or repeated grouping dimensions.",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Time bucket step: hour, day or month.",
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stable cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Response format: json (default) or csv.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCostReport"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Aggregate costs across tenants with raw, markup and tenant price split",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/costs/machines": {
+      "get": {
+        "operationId": "listAdminMachineCosts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminMachineCostReport"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Report cost, use and idle time per machine",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/costs/overhead": {
+      "get": {
+        "operationId": "listAdminOverheadCosts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOverheadReport"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Report deployment overhead and idle cost by cause and tenant",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/credentials": {
       "get": {
         "operationId": "listAdminCredentials",
@@ -5741,6 +7207,62 @@
         ]
       }
     },
+    "/v1/admin/performance": {
+      "get": {
+        "operationId": "getAdminPerformance",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPerformanceReport"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Report throughput, latency percentiles, queue delay, errors and capacity",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/queues": {
       "get": {
         "operationId": "listAdminWorkQueues",
@@ -6891,6 +8413,165 @@
           }
         },
         "summary": "Suspend a tenant",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/usage": {
+      "get": {
+        "operationId": "listAdminUsage",
+        "parameters": [
+          {
+            "description": "Inclusive bucket start timestamp (RFC 3339).",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive bucket start timestamp (RFC 3339).",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Internal sap user id.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "recording_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "machine",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated or repeated grouping dimensions.",
+            "in": "query",
+            "name": "group_by",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "description": "Time bucket step: hour, day or month.",
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stable cursor from the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Response format: json (default) or csv.",
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUsageReport"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Aggregate usage across tenants with filters, steps, cursors and CSV",
         "tags": [
           "admin"
         ]

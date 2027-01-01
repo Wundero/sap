@@ -125,6 +125,8 @@ pub enum AdminAccess {
     SettingsDangerous,
     /// Read admin and model audit records across tenants.
     AuditRead,
+    /// Read admin usage, cost, overhead and performance reports.
+    BillingRead,
     /// Manage admin credentials (full access only).
     Credentials,
 }
@@ -267,7 +269,7 @@ impl Caller {
             }
             AdminAccess::SettingsWrite => self.scopes.contains("settings"),
             AdminAccess::SettingsDangerous => false,
-            AdminAccess::AuditRead => {
+            AdminAccess::AuditRead | AdminAccess::BillingRead => {
                 self.scopes.contains("read_only") || self.scopes.contains("billing")
             }
             AdminAccess::Credentials => false,

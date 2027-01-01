@@ -13,7 +13,9 @@ pub use correction::{
     DEFAULT_WINDOW_LIFETIME_SECONDS, MAX_TURN_COUNT, MAX_WINDOW_LIFETIME_SECONDS, MIN_TURN_COUNT,
     MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
 };
-pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
+pub use identity::{
+    ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId, TenantState,
+};
 pub use keyterms::{
     FindReplaceEntry, KeytermEntry, KeytermMatch, MAX_FIND_REPLACE_ENTRIES,
     MAX_FIND_REPLACE_KEY_CHARS, MAX_FIND_REPLACE_KEYS, MAX_FIND_REPLACE_TOTAL_CHARS,

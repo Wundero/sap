@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use sap_domain::{
     ConversationState, DraftAnnotation, DraftMode, JobStatus, RecordingPartStatus, RecordingSource,
-    RecordingStatus, SessionStatus, TrackRelationship, Transcript,
+    RecordingStatus, SessionStatus, TenantState, TrackRelationship, Transcript,
 };
 
 /// Removes echo-marked utterances from a serialized transcript unless review is requested.
@@ -1066,11 +1066,76 @@ pub(crate) struct ModelAuditRecordList {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateTenant {
     pub name: String,
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
+    pub state: Option<TenantState>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct CreatedTenant {
     pub id: Uuid,
+    pub state: TenantState,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct TenantInfo {
+    pub id: Uuid,
+    pub name: String,
+    pub state: TenantState,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct TenantList {
+    pub tenants: Vec<TenantInfo>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateTenant {
+    #[schema(inline)]
+    pub state: TenantState,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateTenantKey {
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RotateKey {
+    #[serde(default = "default_rotation_overlap")]
+    pub overlap_seconds: i64,
+}
+
+fn default_rotation_overlap() -> i64 {
+    3600
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct TenantApiKeyInfo {
+    pub id: Uuid,
+    pub principal_id: Uuid,
+    pub role: String,
+    pub scopes: Vec<String>,
+    pub expires_at: Option<String>,
+    pub revoked_at: Option<String>,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct TenantApiKeyList {
+    pub keys: Vec<TenantApiKeyInfo>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

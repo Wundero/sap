@@ -163,10 +163,29 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
             post: crate::webhooks::redeliver
         ],
         "/openapi/admin.json" => [get: crate::openapi::admin_openapi],
-        "/v1/admin/tenants" => [post: crate::admin::create_tenant],
+        "/v1/admin/tenants" => [
+            get: crate::admin::list_tenants,
+            post: crate::admin::create_tenant
+        ],
+        "/v1/admin/tenants/{tenant_id}" => [
+            get: crate::admin::get_tenant,
+            patch: crate::admin::update_tenant,
+            delete: crate::admin::delete_tenant
+        ],
+        "/v1/admin/tenants/{tenant_id}/suspend" => [
+            post: crate::admin::suspend_tenant
+        ],
+        "/v1/admin/tenants/{tenant_id}/activate" => [
+            post: crate::admin::activate_tenant
+        ],
+        "/v1/admin/tenants/{tenant_id}/keys" => [
+            get: crate::admin::list_tenant_keys,
+            post: crate::admin::create_tenant_key
+        ],
         "/v1/admin/apps" => [post: crate::admin::create_app],
         "/v1/admin/apps/{app_id}/keys" => [post: crate::admin::create_app_key],
         "/v1/admin/keys/{key_id}" => [delete: crate::admin::revoke_key],
+        "/v1/admin/keys/{key_id}/rotate" => [post: crate::admin::rotate_key],
         "/v1/admin/apps/{app_id}/destinations" => [
             post: crate::admin::allow_destination
         ],
@@ -817,6 +836,7 @@ impl From<AuthError> for ApiError {
         match error {
             AuthError::Unauthorized => Self::Unauthorized,
             AuthError::Forbidden => Self::Forbidden,
+            AuthError::TenantInactive => Self::Forbidden,
         }
     }
 }

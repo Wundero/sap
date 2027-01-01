@@ -1,6 +1,6 @@
 //! Delegated resource grants and single-use live tickets.
 
-use sap_domain::{AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
+use sap_domain::{AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId, TenantState};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -19,6 +19,8 @@ pub struct GrantPrincipal {
     pub resource_kind: ResourceKind,
     /// Bound resource id.
     pub resource_id: Uuid,
+    /// Current lifecycle state of the owning tenant.
+    pub tenant_state: Option<TenantState>,
     /// App-local user reference.
     pub user_ref: String,
     /// Grant role.
@@ -42,6 +44,8 @@ pub struct ConsumedTicket {
     pub resource_kind: ResourceKind,
     /// Bound resource id.
     pub resource_id: Uuid,
+    /// Current lifecycle state of the owning tenant.
+    pub tenant_state: Option<TenantState>,
     /// App-local user reference, when bound.
     pub user_ref: Option<String>,
     /// Aggregate role for the connection.
@@ -263,10 +267,12 @@ impl Store {
         let row = sqlx::query(
             "SELECT g.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, \
                     g.user_ref, g.role, g.scopes, p.id AS principal_id, \
+                    t.state AS tenant_state, \
                     GREATEST(EXTRACT(EPOCH FROM (g.expires_at - now()))::bigint, 0) \
                         AS expires_in \
              FROM resource_grants g \
              JOIN principals p ON p.app_id = g.app_id AND p.kind = 'app' \
+             JOIN tenants t ON t.id = g.tenant_id \
              WHERE g.secret_hash = $1 AND g.revoked_at IS NULL AND g.expires_at > now()",
         )
         .bind(secret_hash)
@@ -413,10 +419,12 @@ impl Store {
             let grant_row = sqlx::query(
                 "SELECT g.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, \
                         g.user_ref, g.role, g.scopes, p.id AS principal_id, \
+                        t.state AS tenant_state, \
                         GREATEST(EXTRACT(EPOCH FROM (g.expires_at - now()))::bigint, 0) \
                             AS expires_in \
                  FROM resource_grants g \
                  JOIN principals p ON p.app_id = g.app_id AND p.kind = 'app' \
+                 JOIN tenants t ON t.id = g.tenant_id \
                  WHERE g.id = $1 AND g.tenant_id = $2 AND g.app_id = $3 \
                    AND g.resource_kind = $4 AND g.resource_id = $5 \
                    AND g.revoked_at IS NULL AND g.expires_at > now() \
@@ -439,6 +447,7 @@ impl Store {
                 owner: grant.owner,
                 resource_kind: grant.resource_kind,
                 resource_id: grant.resource_id,
+                tenant_state: grant.tenant_state,
                 user_ref: Some(grant.user_ref),
                 role: grant.role,
                 scopes: grant.scopes,
@@ -449,18 +458,31 @@ impl Store {
             let principal_id: Option<Uuid> = row.try_get("principal_id")?;
             let role: Option<String> = row.try_get("role")?;
             let kind: String = row.try_get("resource_kind")?;
+            let tenant_id: Uuid = row.try_get("tenant_id")?;
+            let tenant_state: Option<String> =
+                sqlx::query_scalar("SELECT state FROM tenants WHERE id = $1")
+                    .bind(tenant_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
             ConsumedTicket {
                 grant_id: None,
                 principal_id: PrincipalId(principal_id.ok_or_else(|| {
                     StoreError::InvalidData("ticket is missing its principal".into())
                 })?),
                 owner: ResourceOwner {
-                    tenant_id: TenantId(row.try_get("tenant_id")?),
+                    tenant_id: TenantId(tenant_id),
                     app_id: AppId(row.try_get("app_id")?),
                 },
                 resource_kind: ResourceKind::parse(&kind)
                     .ok_or_else(|| StoreError::InvalidData("invalid resource kind".into()))?,
                 resource_id: row.try_get("resource_id")?,
+                tenant_state: tenant_state
+                    .map(|state| {
+                        TenantState::parse(&state).ok_or_else(|| {
+                            StoreError::InvalidData(format!("invalid tenant state '{state}'"))
+                        })
+                    })
+                    .transpose()?,
                 user_ref: row.try_get("user_ref")?,
                 role: role
                     .ok_or_else(|| StoreError::InvalidData("ticket is missing its role".into()))?,
@@ -508,6 +530,14 @@ fn grant_from_row(row: &sqlx::postgres::PgRow) -> Result<GrantPrincipal, StoreEr
         resource_kind: ResourceKind::parse(&kind)
             .ok_or_else(|| StoreError::InvalidData("invalid resource kind".into()))?,
         resource_id: row.try_get("resource_id")?,
+        tenant_state: row
+            .try_get::<Option<String>, _>("tenant_state")?
+            .map(|state| {
+                TenantState::parse(&state).ok_or_else(|| {
+                    StoreError::InvalidData(format!("invalid tenant state '{state}'"))
+                })
+            })
+            .transpose()?,
         user_ref: row.try_get("user_ref")?,
         role: row.try_get("role")?,
         scopes: row.try_get("scopes")?,

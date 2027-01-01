@@ -49,6 +49,65 @@ id_type!(
     ApiKeyId
 );
 
+/// Lifecycle state of a tenant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TenantState {
+    /// Created but not yet activated for use.
+    Pending,
+    /// Normal operating state.
+    Active,
+    /// Work is blocked and live sessions are closed, but data is kept.
+    Suspended,
+    /// Tenant content and credentials are being removed.
+    Deleting,
+}
+
+impl TenantState {
+    /// Returns the stored database value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Active => "active",
+            Self::Suspended => "suspended",
+            Self::Deleting => "deleting",
+        }
+    }
+
+    /// Parses a stored tenant state.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "active" => Some(Self::Active),
+            "suspended" => Some(Self::Suspended),
+            "deleting" => Some(Self::Deleting),
+            _ => None,
+        }
+    }
+
+    /// Returns whether a tenant may move from this state to `next`.
+    #[must_use]
+    pub const fn can_transition_to(self, next: Self) -> bool {
+        if matches!(
+            (self, next),
+            (Self::Pending, Self::Pending)
+                | (Self::Active, Self::Active)
+                | (Self::Suspended, Self::Suspended)
+                | (Self::Deleting, Self::Deleting)
+        ) {
+            return true;
+        }
+        matches!(
+            (self, next),
+            (Self::Pending, Self::Active | Self::Deleting)
+                | (Self::Active, Self::Suspended | Self::Deleting)
+                | (Self::Suspended, Self::Active | Self::Deleting)
+        )
+    }
+}
+
 /// A resource kind that can be named by a delegated grant or live ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

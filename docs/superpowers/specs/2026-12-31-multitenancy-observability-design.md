@@ -76,6 +76,20 @@ verifies the caller through STS, matches the role ARN to an app, and issues a
 normal short-lived sap token. Several role ARNs may map to one app. Services do
 not sign every sap API request.
 
+### Tenant foundation (implemented in #112)
+
+Migration `0037` adds tenant states `pending`, `active`, `suspended` and `deleting`, a
+single `tenant_admin` principal and credential family per tenant, and deployment defaults
+in `tenant_default_limits` with explicit `-1` for unlimited. New tenants receive a
+snapshot of the current defaults; the `sap bootstrap-tenant` path creates the first
+single-tenant deployment tenant through the same code. Suspension blocks authentication
+and new work, stops worker claims, invalidates live tickets and closes active WebSockets
+without deleting data. Deletion removes content and credentials in stages, deleting
+storage bytes before database rows and leaving the tenant row in `deleting` so retries are
+safe and audit/usage/billing records remain addressable. Tenant-level scopes
+`apps:manage`, `clients:manage`, `usage:read` and `limits:manage` are defined here; the
+broader tenant and admin APIs consume them in later slices.
+
 ### Admin identity
 
 People sign in to the admin panel through AWS IAM Identity Center or another

@@ -428,6 +428,23 @@ pub(crate) async fn send_reconnect<S: crate::forward::LiveSocket>(socket: &mut S
     }
 }
 
+pub(crate) async fn close_for_inactive_tenant<S: crate::forward::LiveSocket>(socket: &mut S) {
+    if send(
+        socket,
+        json!({
+            "type": "error",
+            "code": "tenant_inactive",
+            "message": "tenant is not active",
+            "fatal": true,
+        }),
+    )
+    .await
+    .is_ok()
+    {
+        let _ = socket.send(Message::Close(None)).await;
+    }
+}
+
 type TrackKey = (u16, u16);
 
 /// One live transcript update produced for a stream/channel.

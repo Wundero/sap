@@ -8,6 +8,7 @@ mod idempotency;
 mod lifecycle;
 mod quotas;
 mod recordings;
+mod tenants;
 mod webhooks;
 
 pub use audit::{
@@ -23,6 +24,7 @@ pub use grants::{
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
 pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
+pub use tenants::{ApiKeyMetadata, TenantDeletionPlan, TenantRecord};
 pub use webhooks::{
     ClaimedDelivery, ClaimedVerification, EVENT_TYPES, WebhookDelivery, WebhookEndpoint,
     create_webhook_endpoint_tx, emit_webhook_event_tx, redeliver_webhook_tx,
@@ -847,15 +849,16 @@ impl Store {
 
         let row = sqlx::query(
             "WITH next AS ( \
-                 SELECT id FROM work_items \
-                 WHERE ((status = 'pending' AND available_at <= now()) \
-                     OR (status = 'leased' AND lease_expires_at <= now())) \
-                   AND attempts < max_attempts AND kind = ANY($1) AND queue = ANY($4) \
-                 ORDER BY (priority::bigint * 2000 + GREATEST(0, \
-                     (EXTRACT(EPOCH FROM (now() - available_at)) * 1000)::bigint) \
-                     * (3 - priority::bigint)) DESC, \
-                     available_at, created_at, id, priority DESC \
-                 FOR UPDATE SKIP LOCKED LIMIT 1 \
+                 SELECT w.id FROM work_items w \
+                 JOIN tenants t ON t.id = w.tenant_id AND t.state = 'active' \
+                 WHERE ((w.status = 'pending' AND w.available_at <= now()) \
+                     OR (w.status = 'leased' AND w.lease_expires_at <= now())) \
+                   AND w.attempts < w.max_attempts AND w.kind = ANY($1) AND w.queue = ANY($4) \
+                 ORDER BY (w.priority::bigint * 2000 + GREATEST(0, \
+                     (EXTRACT(EPOCH FROM (now() - w.available_at)) * 1000)::bigint) \
+                     * (3 - w.priority::bigint)) DESC, \
+                     w.available_at, w.created_at, w.id, w.priority DESC \
+                 FOR UPDATE OF w SKIP LOCKED LIMIT 1 \
              ) \
              UPDATE work_items w \
              SET status = 'leased', lease_owner = $2, \

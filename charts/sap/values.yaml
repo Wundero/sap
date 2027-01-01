@@ -242,6 +242,8 @@ api:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+    # Optional HorizontalPodAutoscaler metrics list (overrides the default CPU metric).
+    metrics: []
     behavior: {}
   ingress:
     enabled: false
@@ -263,6 +265,10 @@ worker:
     pullPolicy: IfNotPresent
   # Optional worker queues override; SAP_WORKER_CONCURRENCY is always set.
   concurrency: 1
+  queues: []
+  healthPort: 8081
+  # Recordings workers can scale to zero through KEDA when keda.enabled=true.
+  scaleToZero: true
   workerId: ""
   resources:
     requests:
@@ -304,6 +310,261 @@ worker:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+    metrics: []
+    behavior: {}
+
+# Optional separate live-text role (WebSocket transcription). When disabled, the
+# API deployment includes the live role; enabling it gives live its own pods,
+# Service, limit (live.maxSessions) and scaling signal.
+live:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: sap/sap-server
+    tag: latest
+    pullPolicy: IfNotPresent
+  port: 8080
+  service:
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  maxSessions: 64
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  env: {}
+  extraEnv: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  terminationGracePeriodSeconds: null
+  lifecycle: {}
+  volumes: []
+  volumeMounts: []
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /ready
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  startupProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    metrics: []
+    behavior: {}
+
+# Optional separate rolling-correction role. When disabled, recordings workers
+# include corrections; enabling it gives correction its own pods, limits and
+# scaling signal (pending correction windows).
+correction:
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: sap/sap-server
+    tag: latest
+    pullPolicy: IfNotPresent
+  healthPort: 8081
+  concurrency: 1
+  maxPending: 64
+  maxAgeMs: 30000
+  workerId: ""
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  env: {}
+  extraEnv: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  terminationGracePeriodSeconds: null
+  lifecycle: {}
+  volumes: []
+  volumeMounts: []
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    metrics: []
+    behavior: {}
+
+# Optional KEDA ScaledObjects use each role's own Prometheus signal. Recording
+# deployments can scale to zero (minReplicaCount 0) behind a queue-depth trigger.
+keda:
+  enabled: false
+  prometheusAddress: ""
+  cooldownPeriod: 300
+  pollingInterval: 15
+
+gpuWorker:
+  # One shared Rust GPU speech worker per machine, running GPU ASR models in a
+  # crash-isolated child process. Disabled by default: enable only after
+  # configuring gpuWorker.config (or sapConfig) with a [pipeline] and mounting
+  # manifests/GGUF weights. Jobs use the "gpu" queue by default.
+  enabled: false
+  replicaCount: 1
+  image:
+    repository: sap/sap-server-gpu
+    tag: latest
+    pullPolicy: IfNotPresent
+  # Optional worker queues override; includes the legacy gpu queue plus the
+  # standard recordings/live-final queues used by new jobs.
+  queues:
+    - gpu
+    - recordings
+    - live-final
+  # Roles this GPU process runs; set "recordings,correction" to share the GPU.
+  roles: "recordings"
+  scaleToZero: true
+  # Concurrent recordings share the GPU batch scheduler; keep above 1 so short
+  # recordings mix with long ones instead of waiting behind a single recording.
+  concurrency: 4
+  # Segment batching limits (SAP_ASR_* env vars).
+  asrBatchSize: 4
+  asrBatchWaitMs: 20
+  asrMaxParallelSegments: 8
+  workerId: ""
+  healthPort: 8081
+  # Optional GPU-worker-only TOML config (models/pipeline/gpu_worker); keeps GPU model
+  # manifests separate from API/CPU-worker sapConfig on other machines.
+  config:
+    existingConfigMap: ""
+    create: false
+    name: ""
+    mountPath: /etc/sap
+    toml: ""
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+    limits:
+      cpu: "8"
+      memory: 24Gi
+  gpu:
+    enabled: true
+    count: 1
+  runtimeClassName: ""
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+  env: {}
+  extraEnv: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  # GPU images are x86-only; schedule the GPU worker on amd64 nodes.
+  nodeSelector:
+    kubernetes.io/arch: amd64
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  terminationGracePeriodSeconds: null
+  lifecycle: {}
+  volumes: []
+  volumeMounts: []
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: health
+    initialDelaySeconds: 30
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /ready
+      port: health
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 3
+  startupProbe:
+    httpGet:
+      path: /ready
+      port: health
+    periodSeconds: 5
+    timeoutSeconds: 5
+    failureThreshold: 60
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    metrics: []
     behavior: {}
 
 # Defaults merged into every enabled model service (volumes, pod labels, etc.).
@@ -454,57 +715,6 @@ modelServices:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 3
-    startupProbe:
-      httpGet:
-        path: /health
-        port: http
-      periodSeconds: 5
-      timeoutSeconds: 5
-      failureThreshold: 60
-
-  vllm-qwen3-asr:
-    enabled: true
-    image:
-      repository: sap/vllm-qwen3-asr
-      tag: latest
-      pullPolicy: IfNotPresent
-    replicaCount: 1
-    port: 8000
-    env: {}
-    resources:
-      requests:
-        cpu: "2"
-        memory: 8Gi
-      limits:
-        cpu: "8"
-        memory: 24Gi
-    gpu:
-      enabled: true
-      count: 1
-    runtimeClassName: ""
-    # GPU images are x86-only; schedule GPU model pods on amd64 nodes.
-    nodeSelector:
-      kubernetes.io/arch: amd64
-    tolerations:
-      - key: nvidia.com/gpu
-        operator: Exists
-        effect: NoSchedule
-    livenessProbe:
-      httpGet:
-        path: /health
-        port: http
-      initialDelaySeconds: 60
-      periodSeconds: 20
-      timeoutSeconds: 10
-      failureThreshold: 6
-    readinessProbe:
-      httpGet:
-        path: /health
-        port: http
-      initialDelaySeconds: 30
-      periodSeconds: 10
-      timeoutSeconds: 10
-      failureThreshold: 6
     startupProbe:
       httpGet:
         path: /health

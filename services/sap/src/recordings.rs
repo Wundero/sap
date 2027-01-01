@@ -207,7 +207,7 @@ pub(crate) async fn create_recording(
         }
         if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
         {
-            let _ = state.store.delete_session(owner, session_id).await;
+            delete_session_and_objects(&state, owner, session_id).await;
             return Err(error);
         }
         if let Some(reservation) = live_reservation {
@@ -216,7 +216,7 @@ pub(crate) async fn create_recording(
                 .set_session_quota_reservation(owner, session_id, reservation.id())
                 .await
             {
-                let _ = state.store.delete_session(owner, session_id).await;
+                delete_session_and_objects(&state, owner, session_id).await;
                 return Err(error.into());
             }
             let _ = reservation.disarm();
@@ -227,7 +227,7 @@ pub(crate) async fn create_recording(
                 .set_session_user_ref(owner, session_id, user_ref)
                 .await
         {
-            let _ = state.store.delete_session(owner, session_id).await;
+            delete_session_and_objects(&state, owner, session_id).await;
             return Err(error.into());
         }
         let recording_id = match state
@@ -244,7 +244,7 @@ pub(crate) async fn create_recording(
         {
             Ok(recording_id) => recording_id,
             Err(error) => {
-                let _ = state.store.delete_session(owner, session_id).await;
+                delete_session_and_objects(&state, owner, session_id).await;
                 return Err(error.into());
             }
         };
@@ -596,6 +596,20 @@ pub(crate) async fn get_recording(
     Ok(Json(
         snapshot_with_echo(&state, owner, &record, query.include_echo.unwrap_or(false)).await?,
     ))
+}
+
+pub(crate) async fn delete_session_and_objects(
+    state: &AppState,
+    owner: ResourceOwner,
+    session_id: SessionId,
+) {
+    if let Ok(Some(deletion)) = state.store.delete_session(owner, session_id).await
+        && let Some(store) = state.audio_stores.get(&deletion.destination)
+    {
+        for key in deletion.object_keys {
+            let _ = store.delete(&key).await;
+        }
+    }
 }
 
 #[utoipa::path(

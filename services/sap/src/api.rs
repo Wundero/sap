@@ -525,7 +525,7 @@ async fn upload_audio(
         record.session_id = Some(session_id);
     }
     if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await {
-        let _ = state.store.delete_session(owner, session_id).await;
+        crate::recordings::delete_session_and_objects(&state, owner, session_id).await;
         let _ = audio_store.delete(&key).await;
         return Err(error);
     }
@@ -543,7 +543,7 @@ async fn upload_audio(
     {
         Ok(recording_id) => recording_id,
         Err(error) => {
-            let _ = state.store.delete_session(owner, session_id).await;
+            crate::recordings::delete_session_and_objects(&state, owner, session_id).await;
             let _ = audio_store.delete(&key).await;
             return Err(error.into());
         }

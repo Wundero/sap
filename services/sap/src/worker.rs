@@ -827,13 +827,14 @@ impl WorkHandler for AssembleSessionHandler {
             media_type: session.media_type,
             size_bytes,
         };
-        self.store
+        let completion = self
+            .store
             .complete_assembly(claim, &audio)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
-        for key in keys {
+        for key in keys.into_iter().chain(completion.deleted_object_keys) {
             if let Err(error) = audio_store.delete(&key).await {
-                tracing::warn!(%error, "failed to delete assembled chunk object");
+                tracing::warn!(%error, "failed to delete assembled track object");
             }
         }
         Ok(HandlerOutcome::Committed)

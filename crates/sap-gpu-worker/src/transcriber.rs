@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use sap_domain::{ModelPurpose, Transcript};
 use sap_processing::{
     AudioInput, ModelInfo, TranscribeError, TranscribePolicy, Transcriber, decode_pcm16k,
-    ensure_model_provenance, expand_keyterms,
+    ensure_model_provenance, expand_keyterms, keyterm_sounds_like,
 };
 use serde_json::{Value, json};
 
@@ -27,8 +27,9 @@ pub fn pcm16_to_f32_le(pcm: &[i16]) -> Vec<u8> {
 /// Maps request policy biasing fields to the child protocol.
 #[must_use]
 pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
-    let mut keyterms = expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default();
-    keyterms.extend(policy.hints.iter().cloned());
+    let keyterms = expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default();
+    let sounds_like =
+        keyterm_sounds_like(policy.keyterms.as_deref(), policy.find_replace.as_deref());
     let expected_languages = policy
         .effective_expected_languages()
         .map_or_else(Vec::new, sap_processing::canonical_language_list);
@@ -37,7 +38,8 @@ pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
         expected_languages,
         prompt: policy.prompt.clone(),
         keyterms,
-        hints: Vec::new(),
+        sounds_like,
+        hints: policy.hints.clone(),
     }
 }
 
@@ -246,14 +248,28 @@ mod tests {
     }
 
     #[test]
-    fn clip_policy_flattens_keyterms_and_hints() {
+    fn clip_policy_keeps_hints_separate_and_gates_sounds_like() {
         let policy = TranscribePolicy {
             language: Some("de".into()),
             prompt: Some("visit".into()),
             keyterms: Some(vec![
-                KeytermEntry::Plain("CBT".into()),
+                KeytermEntry::Plain("abattoir".into()),
                 KeytermEntry::Group {
                     keys: vec!["see".into(), "see bee tee".into()],
+                },
+            ]),
+            find_replace: Some(vec![
+                sap_domain::FindReplaceEntry {
+                    key: "abattoir".into(),
+                    value: "abattoir".into(),
+                    replace: true,
+                    keys: Some(vec!["a bat war".into()]),
+                },
+                sap_domain::FindReplaceEntry {
+                    key: "see".into(),
+                    value: "see".into(),
+                    replace: false,
+                    keys: Some(vec!["sea".into()]),
                 },
             ]),
             hints: vec!["draft".into()],
@@ -262,8 +278,15 @@ mod tests {
         let clip = clip_policy_for(&policy);
         assert_eq!(clip.language.as_deref(), Some("de"));
         assert_eq!(clip.prompt.as_deref(), Some("visit"));
-        assert_eq!(clip.keyterms, vec!["CBT", "see bee tee", "see", "draft"]);
-        assert_eq!(clip.hints.len(), 0);
+        assert_eq!(clip.keyterms, vec!["abattoir", "see bee tee", "see"]);
+        assert_eq!(clip.hints, vec!["draft"]);
+        assert_eq!(
+            clip.sounds_like,
+            vec![sap_processing::KeytermSoundsLike {
+                term: "abattoir".into(),
+                spelling: "a bat war".into(),
+            }]
+        );
         assert_eq!(clip.expected_languages.len(), 0);
     }
 

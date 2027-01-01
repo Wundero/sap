@@ -141,6 +141,16 @@ struct CandleWhisperTranscriber {
     engine: Arc<WhisperEngine>,
 }
 
+fn finalize_transcript(output: whisper::WhisperOutput, policy: &TranscribePolicy) -> Transcript {
+    let mut transcript = output.into_transcript();
+    sap_processing::append_keyterm_and_prompt_ignored_warnings(
+        &mut transcript,
+        "candle whisper",
+        policy,
+    );
+    transcript
+}
+
 #[async_trait]
 impl Transcriber for CandleWhisperTranscriber {
     #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), language = ?policy.language))]
@@ -163,7 +173,7 @@ impl Transcriber for CandleWhisperTranscriber {
             }))
         });
         match join.await {
-            Ok(Ok(Ok(output))) => Ok(output.into_transcript()),
+            Ok(Ok(Ok(output))) => Ok(finalize_transcript(output, policy)),
             Ok(Ok(Err(message))) => Err(TranscribeError::new(format!(
                 "candle whisper failed: {message}"
             ))),
@@ -295,6 +305,32 @@ sha256 = "{}"
             ..TranscribePolicy::default()
         };
         assert_eq!(expected_languages_for_policy(&hinted), None);
+    }
+
+    #[test]
+    fn candle_whisper_reports_ignored_keyterms_and_prompt_without_values() {
+        let output = whisper::WhisperOutput {
+            language: Some("en".into()),
+            language_evidence: None,
+            segments: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![sap_domain::KeytermEntry::Plain("secret-term".into())]),
+            prompt: Some("secret prompt".into()),
+            ..TranscribePolicy::default()
+        };
+        let transcript = finalize_transcript(output, &policy);
+        assert_eq!(
+            transcript.warnings,
+            vec![
+                "candle whisper does not support keyterm biasing; keyterms ignored".to_owned(),
+                "candle whisper does not support prompts; prompt ignored".to_owned(),
+            ]
+        );
+        for warning in &transcript.warnings {
+            assert!(!warning.contains("secret"));
+        }
     }
 
     #[test]

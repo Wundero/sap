@@ -198,7 +198,11 @@ async fn streaming_reports_expected_languages_ignored() {
             "local",
             DraftMode::Server,
             "audio/wav",
-            json!({"expected_languages": ["en", "es"]}),
+            json!({
+                "expected_languages": ["en", "es"],
+                "keyterms": ["secret-stream-term"],
+                "prompt": "secret prompt"
+            }),
         )
         .await
         .unwrap();
@@ -208,13 +212,18 @@ async fn streaming_reports_expected_languages_ignored() {
     socket.send(Message::binary(frame)).await.unwrap();
     let update = next_transcript(&mut socket).await;
     let warnings = update["transcript"]["warnings"].as_array().unwrap();
-    assert!(
-        warnings.iter().any(|warning| warning.as_str()
-            == Some(
-                "live streaming does not support expected_languages; expected_languages ignored"
-            )),
-        "{update}"
-    );
+    let expected = [
+        "live streaming does not support expected_languages; expected_languages ignored",
+        "live streaming does not support keyterm biasing; keyterms ignored",
+        "live streaming does not support prompts; prompt ignored",
+    ];
+    for warning in expected {
+        assert!(
+            warnings.iter().any(|value| value.as_str() == Some(warning)),
+            "{update}"
+        );
+    }
+    assert!(!update.to_string().contains("secret"));
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

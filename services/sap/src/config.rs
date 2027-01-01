@@ -341,6 +341,7 @@ struct FileConfig {
     tenants: TenantsFileConfig,
     #[serde(default)]
     settings: SettingsFileConfig,
+    #[serde(default)]
     usage: UsageFileConfig,
     #[serde(default)]
     network: NetworkFileConfig,

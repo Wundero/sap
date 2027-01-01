@@ -4,6 +4,7 @@ mod admin;
 mod audit;
 mod auth;
 mod corrections;
+mod costs;
 mod grants;
 mod idempotency;
 mod ledger;
@@ -28,6 +29,9 @@ pub use audit::{
 };
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
 pub use corrections::CorrectionWindowRecord;
+pub use costs::{
+    CostGeneration, CostMarkupRecord, CostRecalculation, MachineCostReconciliationResult,
+};
 pub use grants::{
     ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,

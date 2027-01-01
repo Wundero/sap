@@ -1,6 +1,7 @@
 //! Shared domain types for the speech platform.
 
 mod correction;
+pub mod cost;
 mod identity;
 mod keyterms;
 mod network;
@@ -14,6 +15,12 @@ pub use correction::{
     CorrectionEvent, CorrectionKind, CorrectionMode, CorrectionRange, CorrectionSpan,
     DEFAULT_WINDOW_LIFETIME_SECONDS, MAX_TURN_COUNT, MAX_WINDOW_LIFETIME_SECONDS, MIN_TURN_COUNT,
     MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
+};
+pub use cost::{
+    AwsCostConfig, AwsInstanceRate, CostBillingClass, CostCategory, CostError, CostLine, CostUnit,
+    CostUsageInput, EstimateRequest, ExpectedCost, MachineContext, MachineProvider,
+    MachineRateQuote, OPERATION_ESTIMATORS, OperationCostEstimator, PriceBook, PriceSource,
+    PricedCostLine, PricingEngine, PurchaseType, UsageQuantities,
 };
 pub use identity::{
     ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId, TenantState,

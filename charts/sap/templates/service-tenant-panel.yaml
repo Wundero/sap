@@ -1,0 +1,23 @@
+{{- if .Values.tenantPanel.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sap.fullname" . }}-tenant-panel
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: tenant-panel
+  {{- with .Values.tenantPanel.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.tenantPanel.service.type }}
+  selector:
+    {{- include "sap.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: tenant-panel
+  ports:
+    - name: http
+      port: {{ .Values.tenantPanel.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

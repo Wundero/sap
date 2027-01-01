@@ -352,6 +352,192 @@ test("observer mints a single-use events ticket per connection and includes auth
   observer.close();
 });
 
+test("uploader abort during start sends no chunks and clears local storage", async () => {
+  let releaseToken: ((value: string) => void) | null = null;
+  const tokenGate = new Promise<string>((resolve) => {
+    releaseToken = resolve;
+  });
+  const requests: string[] = [];
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    requests.push(String(input));
+    return new Response(JSON.stringify({ id: "r1", event_cursor: 0 }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const transport = new SdkTransport({
+    baseUrl: "https://sap.test",
+    fetch: fakeFetch,
+    WebSocket: AckingWebSocket as unknown as typeof WebSocket,
+    credentials: { getAccessToken: () => tokenGate },
+  });
+  const client = new RecordingsClient(transport);
+  const storage = new MemoryStore();
+  const controller = new AbortController();
+  const uploader = client.createUploader("r-abort", {
+    bytes: new Uint8Array(3000).fill(1),
+    chunkSizeBytes: 1024,
+    storage,
+    signal: controller.signal,
+  });
+  const starting = uploader.start();
+  const deadline = Date.now() + 1000;
+  let staged = 0;
+  while (staged !== 3 && Date.now() < deadline) {
+    try {
+      staged = (await storage.getState()).pendingChunks.length;
+    } catch {
+      staged = 0;
+    }
+    if (staged !== 3) await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(staged).toBe(3);
+  controller.abort();
+  releaseToken?.("late-token");
+  await expect(starting).rejects.toMatchObject({ name: "AbortError" });
+  expect(requests).toEqual([]);
+  expect(AckingWebSocket.instances).toHaveLength(0);
+  await storage.init("r-abort");
+  expect((await storage.getState()).pendingChunks).toEqual([]);
+});
+
+test("uploader dispose aborts without flushing chunks or finalizing", async () => {
+  class SilentWebSocket {
+    public static instances: SilentWebSocket[] = [];
+    public readyState = 0;
+    public readonly sent: Array<unknown> = [];
+    public onopen: ((event: unknown) => void) | null = null;
+    public onmessage: ((event: MessageEvent) => void) | null = null;
+    public onerror: ((event: unknown) => void) | null = null;
+    public onclose: ((event: CloseEvent) => void) | null = null;
+    public constructor() {
+      SilentWebSocket.instances.push(this);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.({});
+      }, 0);
+    }
+    public send(data: unknown): void {
+      this.sent.push(data);
+    }
+    public close(): void {
+      this.readyState = 3;
+    }
+  }
+  Object.defineProperty(globalThis, "WebSocket", {
+    value: SilentWebSocket,
+    configurable: true,
+    writable: true,
+  });
+  const requests: string[] = [];
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    requests.push(url);
+    if (url.endsWith("/v1/live-tickets")) {
+      return new Response(JSON.stringify({ ticket: "t1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const client = new RecordingsClient(
+    new SdkTransport({
+      baseUrl: "https://sap.test",
+      fetch: fakeFetch,
+      WebSocket: SilentWebSocket as unknown as typeof WebSocket,
+    }),
+  );
+  const storage = new MemoryStore();
+  const uploader = client.createUploader("r-dispose", {
+    bytes: new Uint8Array(3000).fill(2),
+    chunkSizeBytes: 1024,
+    storage,
+  });
+  const starting = uploader.start();
+  const deadline = Date.now() + 1000;
+  while (SilentWebSocket.instances[0]?.sent.length !== 3 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const socket = SilentWebSocket.instances[0]!;
+  expect(socket.sent).toHaveLength(3);
+  uploader.dispose();
+  await expect(starting).rejects.toMatchObject({ name: "AbortError" });
+  const sentAfterDispose = socket.sent.length;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(socket.sent).toHaveLength(sentAfterDispose);
+  expect(requests.some((url) => url.endsWith("/finalize"))).toBe(false);
+  expect(requests.some((url) => url.endsWith("/chunks"))).toBe(false);
+  await storage.init("r-dispose");
+  expect((await storage.getState()).pendingChunks).toEqual([]);
+});
+
+test("uploader abort during a pending WebSocket connect settles promptly", async () => {
+  class PendingWebSocket {
+    public static instances: PendingWebSocket[] = [];
+    public readyState = 0;
+    public readonly sent: Array<unknown> = [];
+    public onopen: ((event: unknown) => void) | null = null;
+    public onmessage: ((event: MessageEvent) => void) | null = null;
+    public onerror: ((event: unknown) => void) | null = null;
+    public onclose: ((event: CloseEvent) => void) | null = null;
+    public constructor() {
+      PendingWebSocket.instances.push(this);
+    }
+    public send(data: unknown): void {
+      this.sent.push(data);
+    }
+    public close(): void {
+      this.readyState = 3;
+    }
+  }
+  Object.defineProperty(globalThis, "WebSocket", {
+    value: PendingWebSocket,
+    configurable: true,
+    writable: true,
+  });
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/v1/live-tickets")) {
+      return new Response(JSON.stringify({ ticket: "t1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({}), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const client = new RecordingsClient(
+    new SdkTransport({
+      baseUrl: "https://sap.test",
+      fetch: fakeFetch,
+      WebSocket: PendingWebSocket as unknown as typeof WebSocket,
+    }),
+  );
+  const controller = new AbortController();
+  const uploader = client.createUploader("r-connect-abort", {
+    bytes: new Uint8Array(2048).fill(4),
+    chunkSizeBytes: 1024,
+    storage: new MemoryStore(),
+    signal: controller.signal,
+  });
+  const starting = uploader.start();
+  const deadline = Date.now() + 1000;
+  while (PendingWebSocket.instances.length === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(PendingWebSocket.instances).toHaveLength(1);
+  const startedAt = Date.now();
+  controller.abort();
+  await expect(starting).rejects.toMatchObject({ name: "AbortError" });
+  expect(Date.now() - startedAt).toBeLessThan(1000);
+  expect(PendingWebSocket.instances[0]?.sent).toEqual([]);
+});
+
 test("proxy asset resolver injects credential provider headers", async () => {
   const { createProxyAssetResolver } = await import("../src/local");
   const seen: Array<{ url: string; authorization: string | null; tenant: string | null }> = [];

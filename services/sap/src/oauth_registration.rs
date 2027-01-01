@@ -1169,7 +1169,7 @@ pub(crate) async fn register_oauth_client(
 }
 
 fn parse_registered_client_id(client_id: &str) -> OAuthClientId {
-    OAuthClientId(Uuid::parse_str(client_id).unwrap_or(Uuid::nil()))
+    OAuthClientId(Uuid::parse_str(client_id).unwrap_or_default())
 }
 
 async fn registered_client_for_bearer(

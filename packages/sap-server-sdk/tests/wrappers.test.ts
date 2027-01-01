@@ -426,4 +426,86 @@ describe("remaining public wrappers", () => {
       { resource_kind: "conversation", resource_id: "33333333-3333-4333-8333-333333333333", operation: "stream" },
     ]);
   });
+
+  test("reports tenant usage, costs, recording cost and CSV with encoded filters", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.includes("/v1/recordings/rec-1/cost")) {
+        return json(200, {
+          recording_id: "rec-1",
+          status: "adjusted",
+          currency: "USD",
+          amount_usd: "0.132",
+          original_amount_usd: "0.121",
+          adjustment_amount_usd: "0.011",
+          unpriced: false,
+          adjustments: [],
+          latest_recorded_at: "2026-03-01T00:15:00Z",
+        });
+      }
+      if (request.url.includes("format=csv")) {
+        return new Response("bucket_start,amount_usd\n", {
+          status: 200,
+          headers: { "content-type": "text/csv" },
+        });
+      }
+      if (request.url.includes("/v1/usage")) {
+        return json(200, {
+          rows: [],
+          next_cursor: null,
+          group_by: ["time"],
+          step: "day",
+          dollars_enabled: false,
+        });
+      }
+      return json(200, {
+        rows: [],
+        next_cursor: "cursor-2",
+        group_by: ["app"],
+        step: "hour",
+        dollars_enabled: true,
+      });
+    });
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+
+    const usage = await client.reporting.usage({
+      from: "2026-03-01T00:00:00Z",
+      to: "2026-04-01T00:00:00Z",
+      appId: "app-1",
+      userId: "user-1",
+      recordingId: "rec-1",
+      resourceType: "gpu_seconds",
+      adjustmentsOnly: true,
+      step: "day",
+      groupBy: ["time", "app"],
+      limit: 50,
+      cursor: "cursor-1",
+    });
+    expect(usage.dollars_enabled).toBe(false);
+    const costs = await client.reporting.costs({ groupBy: "app", step: "hour" });
+    expect(costs.next_cursor).toBe("cursor-2");
+    const recordingCost = await client.reporting.recordingCost("rec-1");
+    expect(recordingCost.status).toBe("adjusted");
+    const csv = await client.reporting.costsCsv({ groupBy: ["app"], limit: 10 });
+    expect(csv.headers.get("content-type")).toBe("text/csv");
+    expect(await csv.text()).toBe("bucket_start,amount_usd\n");
+    await client.reporting.usageCsv();
+
+    const usageQuery = new URL(requests[0]?.url ?? "");
+    expect(usageQuery.pathname).toBe("/v1/usage");
+    expect(usageQuery.searchParams.get("app_id")).toBe("app-1");
+    expect(usageQuery.searchParams.get("user_id")).toBe("user-1");
+    expect(usageQuery.searchParams.get("recording_id")).toBe("rec-1");
+    expect(usageQuery.searchParams.get("resource_type")).toBe("gpu_seconds");
+    expect(usageQuery.searchParams.get("adjustments_only")).toBe("true");
+    expect(usageQuery.searchParams.get("group_by")).toBe("time,app");
+    expect(usageQuery.searchParams.get("cursor")).toBe("cursor-1");
+    expect(requests[1]?.url).toBe(
+      "https://sap.example.com/v1/costs?step=hour&group_by=app",
+    );
+    expect(requests[2]?.url).toBe("https://sap.example.com/v1/recordings/rec-1/cost");
+    expect(requests[3]?.url).toBe(
+      "https://sap.example.com/v1/costs?group_by=app&limit=10&format=csv",
+    );
+    expect(requests[4]?.url).toBe("https://sap.example.com/v1/usage?format=csv");
+  });
 });

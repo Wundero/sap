@@ -1,8 +1,9 @@
 # Usage costs (#109)
 
 The cost engine turns durable usage-ledger facts into exact-decimal USD cost
-records. It does not add reporting APIs (those are #110/#111), spend limits
-(#124), email delivery, or settings UI.
+records. Tenant usage/cost reporting is documented in
+[tenant-reporting.md](tenant-reporting.md); admin reporting (#110), spend limits
+(#124), email delivery and settings UI remain separate slices.
 
 ## Exact arithmetic and usage conversion
 

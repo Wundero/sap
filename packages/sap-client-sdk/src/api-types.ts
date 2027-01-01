@@ -593,6 +593,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read tenant costs */
+        get: operations["getCosts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/grants/{grant_id}": {
         parameters: {
             query?: never;
@@ -793,6 +810,23 @@ export interface paths {
         put?: never;
         /** Upload a framed audio chunk */
         post: operations["uploadRecordingChunk"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/recordings/{recording_id}/cost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a recording's cost and finality */
+        get: operations["getRecordingCost"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1174,6 +1208,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read tenant usage */
+        get: operations["getUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/webhook-deliveries": {
         parameters: {
             query?: never;
@@ -1532,6 +1583,60 @@ export interface components {
              * @description Stable utterance identifier in the provisional transcript.
              */
             utterance_id: string;
+        };
+        /** @description Tenant cost report response. */
+        CostReportResponse: {
+            /** @description Whether dollar reporting is enabled for this deployment. */
+            dollars_enabled: boolean;
+            /** @description Applied grouping keys in canonical order. */
+            group_by: string[];
+            /** @description Cursor for the next page, when more rows exist. */
+            next_cursor?: string | null;
+            /** @description Grouped cost rows. */
+            rows: components["schemas"]["CostReportRow"][];
+            /** @description Applied time bucket step. */
+            step: string;
+        };
+        /** @description One grouped cost row in a tenant cost report. */
+        CostReportRow: {
+            /**
+             * Format: int64
+             * @description Number of adjustment rows included.
+             */
+            adjustments_count: number;
+            /** @description Signed tenant-price adjustments included in `amount_usd`. */
+            adjustments_usd: string;
+            /** @description Tenant price including markup, including signed adjustments. */
+            amount_usd: string;
+            /**
+             * Format: uuid
+             * @description Owning app id when grouped by app.
+             */
+            app_id?: string | null;
+            /** @description UTC time bucket start when grouped by time. */
+            bucket_start?: string | null;
+            /** @description Latest recorded-at timestamp in the group. */
+            latest_recorded_at?: string | null;
+            /** @description Whether any included line is provisional. */
+            provisional: boolean;
+            /** @description Summed cost quantity. */
+            quantity: string;
+            /**
+             * Format: uuid
+             * @description Recording id when grouped by recording.
+             */
+            recording_id?: string | null;
+            /** @description Cost category when grouped by resource type. */
+            resource_type?: string | null;
+            /** @description Whether any included line is unpriced. */
+            unpriced: boolean;
+            /**
+             * Format: uuid
+             * @description App-scoped internal user id when grouped by user.
+             */
+            user_id?: string | null;
+            /** @description App-scoped user reference when grouped by user (only for the owning app). */
+            user_reference?: string | null;
         };
         CreateAppKey: {
             expires_at?: string | null;
@@ -2568,6 +2673,48 @@ export interface components {
             /** Format: int64 */
             uploaded_bytes: number;
         };
+        /** @description One append-only adjustment on a recording's cost. */
+        RecordingCostAdjustment: {
+            /** @description Signed tenant price including markup. */
+            amount_usd: string;
+            /** @description Original occurrence time of the corrected usage. */
+            occurred_at: string;
+            /** @description Operator-provided correction reason. */
+            reason: string;
+            /** @description Time the adjustment was recorded. */
+            recorded_at: string;
+            /** @description Cost category of the adjustment. */
+            resource_type: string;
+        };
+        /** @description Tenant-visible cost and finality for one recording. */
+        RecordingCostResponse: {
+            /** @description Signed tenant price of adjustment rows. */
+            adjustment_amount_usd: string;
+            /** @description Append-only adjustments in recorded order. */
+            adjustments: components["schemas"]["RecordingCostAdjustment"][];
+            /** @description Total tenant price including markup and signed adjustments. */
+            amount_usd: string;
+            /** @description Currency code; always USD. */
+            currency: string;
+            /** @description Latest recorded-at timestamp for any included row. */
+            latest_recorded_at?: string | null;
+            /** @description Tenant price of original cost rows, excluding adjustments. */
+            original_amount_usd: string;
+            /**
+             * Format: uuid
+             * @description Recording id.
+             */
+            recording_id: string;
+            /** @description Current finality status. */
+            status: components["schemas"]["RecordingCostStatus"];
+            /** @description Whether any cost line is unpriced. */
+            unpriced: boolean;
+        };
+        /**
+         * @description Finality status of a recording's tenant cost.
+         * @enum {string}
+         */
+        RecordingCostStatus: "provisional" | "final" | "adjusted";
         RecordingEvent: {
             data: {
                 [key: string]: unknown;
@@ -3153,6 +3300,62 @@ export interface components {
             recording_id: string;
             /** Format: int64 */
             size_bytes: number;
+        };
+        /** @description Tenant usage report response. */
+        UsageReportResponse: {
+            /** @description Whether dollar reporting is enabled for this deployment. */
+            dollars_enabled: boolean;
+            /** @description Applied grouping keys in canonical order. */
+            group_by: string[];
+            /** @description Cursor for the next page, when more rows exist. */
+            next_cursor?: string | null;
+            /** @description Grouped usage rows. */
+            rows: components["schemas"]["UsageReportRow"][];
+            /** @description Applied time bucket step. */
+            step: string;
+        };
+        /** @description One grouped usage row in a tenant usage report. */
+        UsageReportRow: {
+            /**
+             * Format: double
+             * @description Signed correction quantity included in `quantity`.
+             */
+            adjustment_quantity: number;
+            /**
+             * Format: int64
+             * @description Number of correction rows included.
+             */
+            adjustments_count: number;
+            /**
+             * Format: uuid
+             * @description Owning app id when grouped by app.
+             */
+            app_id?: string | null;
+            /** @description UTC time bucket start when grouped by time. */
+            bucket_start?: string | null;
+            /** @description Whether any included usage row was estimated. */
+            estimated: boolean;
+            /** @description Latest recorded-at timestamp in the group. */
+            latest_recorded_at?: string | null;
+            /**
+             * Format: double
+             * @description Net quantity including signed corrections.
+             */
+            quantity: number;
+            /**
+             * Format: uuid
+             * @description Recording id when grouped by recording.
+             */
+            recording_id?: string | null;
+            /** @description Usage dimension when grouped by resource type. */
+            resource_type?: string | null;
+            /**
+             * Format: uuid
+             * @description App-scoped internal user id when grouped by user.
+             */
+            user_id?: string | null;
+            /** @description App-scoped user reference when grouped by user (only for the owning app). */
+            user_reference?: string | null;
         };
         VerifiedWebhookEndpoint: {
             dns_challenge: {
@@ -5409,6 +5612,83 @@ export interface operations {
             };
         };
     };
+    getCosts: {
+        parameters: {
+            query?: {
+                /** @description Inclusive lower bound on occurrence time (RFC 3339). */
+                from?: string;
+                /** @description Exclusive upper bound on occurrence time (RFC 3339). */
+                to?: string;
+                /** @description Inclusive lower bound on recorded time, useful for late adjustments (RFC 3339). */
+                recorded_from?: string;
+                /** @description Exclusive upper bound on recorded time (RFC 3339). */
+                recorded_to?: string;
+                /** @description Filter to one app id (app credentials are always bound to their own app). */
+                app_id?: string;
+                /** @description Filter to one app-scoped internal user id. */
+                user_id?: string;
+                /** @description Filter to one app-scoped user reference. */
+                user_reference?: string;
+                /** @description Filter to one recording id. */
+                recording_id?: string;
+                /** @description Filter to a usage dimension or cost category. */
+                resource_type?: string;
+                /** @description Filter to one metered operation. */
+                operation?: string;
+                /** @description Return only adjustments/corrections when true. */
+                adjustments_only?: boolean;
+                /** @description Time bucket step: hour, day or month (default day). */
+                step?: string;
+                /** @description Comma-separated grouping keys: time, app, user, recording, resource_type (default time). */
+                group_by?: string;
+                /** @description Maximum rows to return (1..=1000, default 100). */
+                limit?: number;
+                /** @description Opaque keyset cursor from a previous page. */
+                cursor?: string;
+                /** @description Response format: json (default) or csv. */
+                format?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cost report JSON or CSV */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostReportResponse"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     revokeGrant: {
         parameters: {
             query?: never;
@@ -6051,6 +6331,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChunkAck"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getRecordingCost: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recording cost */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingCostResponse"];
                 };
             };
             /** @description Invalid request */
@@ -7164,6 +7490,83 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getUsage: {
+        parameters: {
+            query?: {
+                /** @description Inclusive lower bound on occurrence time (RFC 3339). */
+                from?: string;
+                /** @description Exclusive upper bound on occurrence time (RFC 3339). */
+                to?: string;
+                /** @description Inclusive lower bound on recorded time, useful for late adjustments (RFC 3339). */
+                recorded_from?: string;
+                /** @description Exclusive upper bound on recorded time (RFC 3339). */
+                recorded_to?: string;
+                /** @description Filter to one app id (app credentials are always bound to their own app). */
+                app_id?: string;
+                /** @description Filter to one app-scoped internal user id. */
+                user_id?: string;
+                /** @description Filter to one app-scoped user reference. */
+                user_reference?: string;
+                /** @description Filter to one recording id. */
+                recording_id?: string;
+                /** @description Filter to a usage dimension or cost category. */
+                resource_type?: string;
+                /** @description Filter to one metered operation. */
+                operation?: string;
+                /** @description Return only adjustments/corrections when true. */
+                adjustments_only?: boolean;
+                /** @description Time bucket step: hour, day or month (default day). */
+                step?: string;
+                /** @description Comma-separated grouping keys: time, app, user, recording, resource_type (default time). */
+                group_by?: string;
+                /** @description Maximum rows to return (1..=1000, default 100). */
+                limit?: number;
+                /** @description Opaque keyset cursor from a previous page. */
+                cursor?: string;
+                /** @description Response format: json (default) or csv. */
+                format?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Usage report JSON or CSV */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageReportResponse"];
+                };
             };
             /** @description Invalid request */
             400: {

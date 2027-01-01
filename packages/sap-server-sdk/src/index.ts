@@ -77,10 +77,13 @@ import type {
   ManagedOAuthClientInfo,
   ManagedOAuthClientPage,
   ManagementHistoryPage,
+  CostQuery,
+  CostReport,
   ModelAuditRecordList,
   ModelManifest,
   Recording,
   RecordingAudioOptions,
+  RecordingCost,
   RecordingEvents,
   RecordingPage,
   RecordingTranscript,
@@ -103,6 +106,8 @@ import type {
   UpdateAppLimitInput,
   UpdateManagedAppInput,
   UploadedAudio,
+  UsageQuery,
+  UsageReport,
   VerifiedWebhookEndpoint,
   WebhookDelivery,
   WebhookEndpoint,
@@ -182,6 +187,27 @@ function withHeaders(
   const headers = new Headers(request.headers);
   for (const [key, value] of Object.entries(additions)) headers.set(key, value);
   return { ...request, headers };
+}
+
+function reportingQueryString(query: UsageQuery, format?: "csv"): string {
+  return queryString({
+    from: query.from,
+    to: query.to,
+    recorded_from: query.recordedFrom,
+    recorded_to: query.recordedTo,
+    app_id: query.appId,
+    user_id: query.userId,
+    user_reference: query.userReference,
+    recording_id: query.recordingId,
+    resource_type: query.resourceType,
+    operation: query.operation,
+    adjustments_only: query.adjustmentsOnly,
+    step: query.step,
+    group_by: Array.isArray(query.groupBy) ? query.groupBy.join(",") : query.groupBy,
+    limit: query.limit,
+    cursor: query.cursor,
+    format,
+  });
 }
 
 export function createSapClient(options: SapClientOptions) {
@@ -1074,6 +1100,51 @@ export function createSapClient(options: SapClientOptions) {
     },
   };
 
+  const reporting = {
+    usage(filters: UsageQuery = {}, request: RequestOptions = {}): Promise<UsageReport> {
+      const query = reportingQueryString(filters);
+      return transport.request({
+        method: "GET",
+        path: `/v1/usage${query}`,
+        options: request,
+      });
+    },
+    costs(filters: CostQuery = {}, request: RequestOptions = {}): Promise<CostReport> {
+      const query = reportingQueryString(filters);
+      return transport.request({
+        method: "GET",
+        path: `/v1/costs${query}`,
+        options: request,
+      });
+    },
+    recordingCost(
+      recordingId: string,
+      request: RequestOptions = {},
+    ): Promise<RecordingCost> {
+      return transport.request({
+        method: "GET",
+        path: `/v1/recordings/${encodeURIComponent(recordingId)}/cost`,
+        options: request,
+      });
+    },
+    usageCsv(filters: UsageQuery = {}, request: RequestOptions = {}): Promise<Response> {
+      const query = reportingQueryString(filters, "csv");
+      return transport.requestRaw({
+        method: "GET",
+        path: `/v1/usage${query}`,
+        options: request,
+      });
+    },
+    costsCsv(filters: CostQuery = {}, request: RequestOptions = {}): Promise<Response> {
+      const query = reportingQueryString(filters, "csv");
+      return transport.requestRaw({
+        method: "GET",
+        path: `/v1/costs${query}`,
+        options: request,
+      });
+    },
+  };
+
   async function request<T>(
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
@@ -1118,6 +1189,7 @@ export function createSapClient(options: SapClientOptions) {
     apps,
     limits,
     managementHistory,
+    reporting,
     request,
     requestRaw,
   };

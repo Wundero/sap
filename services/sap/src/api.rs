@@ -274,6 +274,11 @@ fn register_non_admin_protected_routes(
         "/v1/management-history" => [
             get: crate::tenant_api::list_management_history
         ],
+        "/v1/usage" => [get: crate::reporting::get_usage],
+        "/v1/costs" => [get: crate::reporting::get_costs],
+        "/v1/recordings/{recording_id}/cost" => [
+            get: crate::reporting::get_recording_cost
+        ],
     )
 }
 
@@ -1248,6 +1253,8 @@ pub(crate) enum ApiError {
     },
     #[error("rate limited")]
     RateLimited,
+    #[error("dollar amounts are disabled on this deployment")]
+    DollarAmountsDisabled,
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
@@ -1339,6 +1346,14 @@ impl IntoResponse for ApiError {
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
                 response
             }
+            Self::DollarAmountsDisabled => (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "dollar_amounts_disabled",
+                    "message": "dollar amounts are disabled on this deployment; use /v1/usage"
+                })),
+            )
+                .into_response(),
             other => {
                 let (status, message) = match other {
                     Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_owned()),
@@ -1356,7 +1371,9 @@ impl IntoResponse for ApiError {
                             "internal server error".to_owned(),
                         )
                     }
-                    Self::QuotaExceeded { .. } | Self::RateLimited => unreachable!(),
+                    Self::QuotaExceeded { .. }
+                    | Self::RateLimited
+                    | Self::DollarAmountsDisabled => unreachable!(),
                 };
                 (status, Json(json!({"error": message}))).into_response()
             }

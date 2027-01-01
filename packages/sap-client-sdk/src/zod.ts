@@ -115,6 +115,30 @@ export const CorrectionEventSchema = z.object({
   window_id: z.uuid()
 }).loose();
 
+export const CostReportRowSchema = z.object({
+  adjustments_count: z.number().int(),
+  adjustments_usd: z.string(),
+  amount_usd: z.string(),
+  app_id: z.uuid().nullable().optional(),
+  bucket_start: z.string().nullable().optional(),
+  latest_recorded_at: z.string().nullable().optional(),
+  provisional: z.boolean(),
+  quantity: z.string(),
+  recording_id: z.uuid().nullable().optional(),
+  resource_type: z.string().nullable().optional(),
+  unpriced: z.boolean(),
+  user_id: z.uuid().nullable().optional(),
+  user_reference: z.string().nullable().optional()
+}).loose();
+
+export const CostReportResponseSchema = z.object({
+  dollars_enabled: z.boolean(),
+  group_by: z.array(z.string()),
+  next_cursor: z.string().nullable().optional(),
+  rows: z.array(CostReportRowSchema),
+  step: z.string()
+}).loose();
+
 export const CreateAppKeySchema = z.object({
   expires_at: z.string().nullable().optional(),
   role: AdminKeyRoleSchema,
@@ -893,6 +917,28 @@ export const RecordingSchema = z.object({
   uploaded_bytes: z.number().int()
 }).loose();
 
+export const RecordingCostAdjustmentSchema = z.object({
+  amount_usd: z.string(),
+  occurred_at: z.string(),
+  reason: z.string(),
+  recorded_at: z.string(),
+  resource_type: z.string()
+}).loose();
+
+export const RecordingCostStatusSchema = z.enum(["provisional","final","adjusted"]);
+
+export const RecordingCostResponseSchema = z.object({
+  adjustment_amount_usd: z.string(),
+  adjustments: z.array(RecordingCostAdjustmentSchema),
+  amount_usd: z.string(),
+  currency: z.string(),
+  latest_recorded_at: z.string().nullable().optional(),
+  original_amount_usd: z.string(),
+  recording_id: z.uuid(),
+  status: RecordingCostStatusSchema,
+  unpriced: z.boolean()
+}).loose();
+
 export const RecordingEventSchema = z.object({
   data: z.record(z.string(), z.unknown()),
   id: z.number().int(),
@@ -1084,6 +1130,28 @@ export const UploadedAudioSchema = z.object({
   id: z.uuid(),
   recording_id: z.uuid(),
   size_bytes: z.number().int()
+}).loose();
+
+export const UsageReportRowSchema = z.object({
+  adjustment_quantity: z.number(),
+  adjustments_count: z.number().int(),
+  app_id: z.uuid().nullable().optional(),
+  bucket_start: z.string().nullable().optional(),
+  estimated: z.boolean(),
+  latest_recorded_at: z.string().nullable().optional(),
+  quantity: z.number(),
+  recording_id: z.uuid().nullable().optional(),
+  resource_type: z.string().nullable().optional(),
+  user_id: z.uuid().nullable().optional(),
+  user_reference: z.string().nullable().optional()
+}).loose();
+
+export const UsageReportResponseSchema = z.object({
+  dollars_enabled: z.boolean(),
+  group_by: z.array(z.string()),
+  next_cursor: z.string().nullable().optional(),
+  rows: z.array(UsageReportRowSchema),
+  step: z.string()
 }).loose();
 
 export const VerifiedWebhookEndpointSchema = z.object({

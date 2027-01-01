@@ -16,6 +16,7 @@ mod ops;
 mod performance;
 mod quotas;
 mod recordings;
+mod reporting;
 mod settings;
 mod storage;
 mod tenant_apps;
@@ -60,6 +61,12 @@ pub use ops::{
 };
 pub use performance::{QueueDepth, record_queue_depths};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
+pub use reporting::{
+    AdminCostFilter, AdminCostGroup, AdminCostRow, AdminCostTotals, AdminMachineCostFilter,
+    AdminMachineCostRow, AdminOverheadFilter, AdminOverheadRow, AdminPerformanceData,
+    AdminPerformanceFilter, AdminPerformanceSeries, AdminReportCursor, AdminReportStep,
+    AdminUsageFilter, AdminUsageGroup, AdminUsageIndicators, AdminUsageRow,
+};
 pub use settings::{
     ModelEvaluationGateRecord, NewSettingsVersion, SettingsAlertRecord, SettingsNodeRecord,
     SettingsVersionRecord, TenantSettingOverrideRecord,

@@ -194,6 +194,21 @@ The application never creates, modifies or deletes AWS resources for costing.
   operation/category dimensions and an optional reservation link seam for later
   #110/#111 reporting and #124 spend reservations/limits.
 
+## Admin cost reporting (#110)
+
+Admin credentials with `billing`, `read_only`, `full` or legacy unscoped access can
+query `GET /v1/admin/usage`, `/v1/admin/costs`, `/v1/admin/costs/machines`,
+`/v1/admin/costs/overhead` and `/v1/admin/performance`. Reports read durable Postgres
+rollups (`usage_rollups`, `cost_rollups`) and performance minute summaries rather than
+depending on OTel exporters. Cost rows show `raw_cost_usd`, `markup_usd` and
+`tenant_price_usd` separately; admin-only idle/overhead lines have zero markup and zero
+tenant price, are broken down by cause and are included in grand totals. Responses
+only contain internal IDs and safe labels, and carry estimated/unpriced/settling
+indicators. Usage and cost reports accept filters, multi-grouping, hour/day/month
+steps, stable keyset cursors and CSV export. Machine reports combine hourly rollups
+with reconciled use/idle time, and performance percentiles combine replica histogram
+buckets before interpolation rather than averaging replica percentiles.
+
 ## Operation cost estimator registry
 
 `sap_domain::cost::OPERATION_ESTIMATORS` registers one estimator for every

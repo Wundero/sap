@@ -2075,3 +2075,321 @@ pub(crate) struct AdminClusterState {
     pub unplaced_models: Vec<AdminClusterModelKey>,
     pub models: Vec<AdminClusterModelMetrics>,
 }
+
+// Admin reporting API types.
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminReportIndicators {
+    pub estimated: bool,
+    pub unpriced: bool,
+    pub settling: bool,
+    pub unpriced_records: i64,
+    pub provisional_records: i64,
+    pub estimated_records: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminUsageRow {
+    pub bucket_start: String,
+    #[schema(required = true)]
+    pub tenant_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub app_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub user_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub recording_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub model: Option<String>,
+    #[schema(required = true)]
+    pub machine: Option<String>,
+    #[schema(required = true)]
+    pub resource_type: Option<String>,
+    pub operation: String,
+    pub dimension: String,
+    pub billable: bool,
+    #[schema(required = true)]
+    pub overhead_cause: Option<String>,
+    pub amount: f64,
+    pub measured_amount: f64,
+    pub estimated_amount: f64,
+    pub record_count: i64,
+    pub estimated: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminUsageReport {
+    #[schema(required = true)]
+    pub from: Option<String>,
+    #[schema(required = true)]
+    pub to: Option<String>,
+    pub step: String,
+    pub group_by: Vec<String>,
+    pub rows: Vec<AdminUsageRow>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    pub indicators: AdminReportIndicators,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminCostRow {
+    pub bucket_start: String,
+    #[schema(required = true)]
+    pub tenant_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub app_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub user_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub recording_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub model: Option<String>,
+    #[schema(required = true)]
+    pub machine: Option<String>,
+    #[schema(required = true)]
+    pub resource_type: Option<String>,
+    #[schema(required = true)]
+    pub category: Option<String>,
+    #[schema(required = true)]
+    pub billing_class: Option<String>,
+    #[schema(required = true)]
+    pub overhead_cause: Option<String>,
+    #[schema(required = true)]
+    pub operation: Option<String>,
+    #[schema(required = true)]
+    pub dimension: Option<String>,
+    pub raw_cost_usd: String,
+    pub markup_usd: String,
+    pub tenant_price_usd: String,
+    pub attributed_raw_cost_usd: String,
+    pub overhead_raw_cost_usd: String,
+    pub idle_raw_cost_usd: String,
+    pub record_count: i64,
+    pub unpriced_records: i64,
+    pub provisional_records: i64,
+    pub estimated_records: i64,
+    pub estimated: bool,
+    pub unpriced: bool,
+    pub settling: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminCostTotals {
+    pub raw_cost_usd: String,
+    pub markup_usd: String,
+    pub tenant_price_usd: String,
+    pub attributed_raw_cost_usd: String,
+    pub overhead_raw_cost_usd: String,
+    pub idle_raw_cost_usd: String,
+    pub record_count: i64,
+    pub unpriced_records: i64,
+    pub provisional_records: i64,
+    pub estimated_records: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminCostReport {
+    #[schema(required = true)]
+    pub from: Option<String>,
+    #[schema(required = true)]
+    pub to: Option<String>,
+    pub step: String,
+    pub group_by: Vec<String>,
+    pub rows: Vec<AdminCostRow>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    pub totals: AdminCostTotals,
+    pub indicators: AdminReportIndicators,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminMachineCostRow {
+    pub machine: String,
+    pub attributed_seconds: f64,
+    pub idle_seconds: f64,
+    pub uptime_seconds: f64,
+    pub utilization: f64,
+    pub raw_cost_usd: String,
+    pub markup_usd: String,
+    pub tenant_price_usd: String,
+    pub attributed_raw_cost_usd: String,
+    pub overhead_raw_cost_usd: String,
+    pub idle_raw_cost_usd: String,
+    pub record_count: i64,
+    pub unpriced_records: i64,
+    pub provisional_records: i64,
+    pub estimated_records: i64,
+    pub estimated: bool,
+    pub unpriced: bool,
+    pub settling: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminMachineCostReport {
+    #[schema(required = true)]
+    pub from: Option<String>,
+    #[schema(required = true)]
+    pub to: Option<String>,
+    pub rows: Vec<AdminMachineCostRow>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    pub totals: AdminCostTotals,
+    pub indicators: AdminReportIndicators,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminOverheadRow {
+    pub cause: String,
+    #[schema(required = true)]
+    pub tenant_id: Option<Uuid>,
+    pub raw_cost_usd: String,
+    pub markup_usd: String,
+    pub tenant_price_usd: String,
+    pub record_count: i64,
+    pub unpriced_records: i64,
+    pub provisional_records: i64,
+    pub estimated_records: i64,
+    pub estimated: bool,
+    pub unpriced: bool,
+    pub settling: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminOverheadReport {
+    #[schema(required = true)]
+    pub from: Option<String>,
+    #[schema(required = true)]
+    pub to: Option<String>,
+    pub rows: Vec<AdminOverheadRow>,
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    pub totals: AdminCostTotals,
+    pub indicators: AdminReportIndicators,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminPerformanceThroughputRow {
+    #[schema(required = true)]
+    pub bucket_start: Option<String>,
+    pub metric: String,
+    pub service_name: String,
+    pub service_role: String,
+    #[schema(required = true)]
+    pub operation: Option<String>,
+    #[schema(required = true)]
+    pub model: Option<String>,
+    #[schema(required = true)]
+    pub queue: Option<String>,
+    #[schema(required = true)]
+    pub work_kind: Option<String>,
+    #[schema(required = true)]
+    pub route: Option<String>,
+    pub count: i64,
+    pub total: f64,
+    #[schema(required = true)]
+    pub average: Option<f64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminPerformanceLatencyRow {
+    #[schema(required = true)]
+    pub bucket_start: Option<String>,
+    pub metric: String,
+    pub service_name: String,
+    pub service_role: String,
+    #[schema(required = true)]
+    pub operation: Option<String>,
+    #[schema(required = true)]
+    pub model: Option<String>,
+    #[schema(required = true)]
+    pub queue: Option<String>,
+    #[schema(required = true)]
+    pub work_kind: Option<String>,
+    #[schema(required = true)]
+    pub route: Option<String>,
+    #[schema(required = true)]
+    pub stage: Option<String>,
+    #[schema(required = true)]
+    pub status: Option<String>,
+    pub count: i64,
+    pub average_seconds: f64,
+    pub p50_seconds: f64,
+    pub p90_seconds: f64,
+    pub p95_seconds: f64,
+    pub p99_seconds: f64,
+    pub max_seconds: f64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminPerformanceErrorRow {
+    #[schema(required = true)]
+    pub bucket_start: Option<String>,
+    pub metric: String,
+    pub service_name: String,
+    pub service_role: String,
+    #[schema(required = true)]
+    pub operation: Option<String>,
+    #[schema(required = true)]
+    pub model: Option<String>,
+    #[schema(required = true)]
+    pub queue: Option<String>,
+    #[schema(required = true)]
+    pub work_kind: Option<String>,
+    #[schema(required = true)]
+    pub route: Option<String>,
+    #[schema(required = true)]
+    pub method: Option<String>,
+    #[schema(required = true)]
+    pub status_code: Option<String>,
+    #[schema(required = true)]
+    pub error_type: Option<String>,
+    pub count: f64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminPerformanceQueueDepth {
+    pub queue: String,
+    pub work_kind: String,
+    pub pending: i64,
+    pub leased: i64,
+    #[schema(required = true)]
+    pub oldest_pending_seconds: Option<f64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminPerformanceMachine {
+    pub machine_id: String,
+    pub service_name: String,
+    pub service_role: String,
+    pub instance_type: String,
+    pub uptime_seconds: f64,
+    pub gpu_device_share: f64,
+    pub cpu_count: i64,
+    pub memory_bytes: i64,
+    pub gpu_count: i64,
+    pub gpu_memory_mb: f64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminPerformanceCapacity {
+    pub queues: Vec<AdminPerformanceQueueDepth>,
+    pub machines: Vec<AdminPerformanceMachine>,
+    pub active_workers: i64,
+    pub active_leases: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminPerformanceReport {
+    #[schema(required = true)]
+    pub from: Option<String>,
+    #[schema(required = true)]
+    pub to: Option<String>,
+    #[schema(required = true)]
+    pub step: Option<String>,
+    pub throughput: Vec<AdminPerformanceThroughputRow>,
+    pub latency: Vec<AdminPerformanceLatencyRow>,
+    pub queue_delay: Vec<AdminPerformanceLatencyRow>,
+    pub errors: Vec<AdminPerformanceErrorRow>,
+    pub capacity: AdminPerformanceCapacity,
+    pub indicators: AdminReportIndicators,
+}

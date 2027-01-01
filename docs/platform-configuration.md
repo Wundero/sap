@@ -576,6 +576,16 @@ validated here for the spend-limit and pricing slices to consume when those feat
   versions, evaluation/shadow results and cluster state; model promotion, rollback and
   evaluation recording require the `settings` scope, enforce the evaluation gate and
   licence/compliance validation, and audit before/after values.
+- Admin reporting endpoints `GET /v1/admin/usage`, `GET /v1/admin/costs`,
+  `GET /v1/admin/costs/machines`, `GET /v1/admin/costs/overhead` and
+  `GET /v1/admin/performance` require `billing`, `read_only`, `full` or an existing
+  unscoped sysadmin key. Usage and cost reports filter by time, tenant, app, internal
+  user id, recording, model, machine and resource type, group by one or more dimensions
+  with hourly/daily/monthly steps, paginate with stable keyset cursors and export CSV.
+  Responses report raw cost, markup and tenant price separately, split idle and
+  overhead by cause (including in grand totals), return IDs only, and carry
+  estimated/unpriced/settling indicators. Performance reads durable Postgres minute
+  summaries across replicas and combines histogram buckets before computing percentiles.
 - Set `SAP_ADMIN_BIND` (or `[server] admin_bind`) to serve admin routes, `/admin/docs`, and
   `/openapi/admin.json` on a separate private listener; the main listener then serves only
   public/app routes. Leaving it unset keeps admin routes on the main listener.

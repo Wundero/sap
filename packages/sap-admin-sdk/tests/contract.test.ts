@@ -31,6 +31,11 @@ describe("generated typed admin client", () => {
       "/v1/admin/models/{model_id}/promote",
     );
     expect(operations.getAdminClusterState.path).toBe("/v1/admin/cluster");
+    expect(operations.listAdminUsage.path).toBe("/v1/admin/usage");
+    expect(operations.listAdminCosts.method).toBe("GET");
+    expect(operations.listAdminMachineCosts.path).toBe("/v1/admin/costs/machines");
+    expect(operations.listAdminOverheadCosts.path).toBe("/v1/admin/costs/overhead");
+    expect(operations.getAdminPerformance.path).toBe("/v1/admin/performance");
     expect(Object.keys(operations)).not.toContain("createJob");
     expect(Object.keys(operations)).not.toContain("listRecordings");
   });

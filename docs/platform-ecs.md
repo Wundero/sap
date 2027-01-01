@@ -9,7 +9,7 @@ EC2 GPU capacity (for example `g6`, `g6e`, or `p5`) and are x86_64 only.
 | API, live, worker, migrations | `sap-server` | `ARM64` | Fargate on demand/Spot or Graviton EC2 |
 | CPU ASR | `onnx-whisper`, `onnx-parakeet` | `ARM64` | Fargate or Graviton EC2 |
 | CPU diarization/embeddings | `onnx-diarization` | `ARM64` | Fargate or Graviton EC2 |
-| GPU ASR | `vllm-qwen3-asr` | `X86_64` | EC2 GPU (`g6`, `g6e`, `p5`) |
+| GPU ASR | `sap-server-gpu` | `X86_64` | EC2 GPU (`g6`, `g6e`, `p5`) |
 | GPU TTS | `vllm-qwen3-tts`, `torch-chatterbox` | `X86_64` | EC2 GPU (`g6`, `g6e`, `p5`) |
 
 ARM64 Fargate tasks must declare `"operatingSystemFamily": "LINUX"` and

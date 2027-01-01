@@ -63,6 +63,7 @@ async fn failed_auth_is_limited_per_source_across_rotating_credentials_and_ticke
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
     };

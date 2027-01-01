@@ -143,7 +143,7 @@ pub fn process(text: &str, rules: &[Rule<'_>]) -> (String, Vec<SpanMatch>) {
     (output, matches)
 }
 
-fn fold(value: &str) -> Vec<char> {
+pub(crate) fn fold(value: &str) -> Vec<char> {
     value
         .chars()
         .flat_map(char::to_lowercase)

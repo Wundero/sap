@@ -102,6 +102,7 @@ async fn setup_with_agent(
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

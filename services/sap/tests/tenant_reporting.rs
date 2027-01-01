@@ -61,6 +61,7 @@ async fn state_with_dollars(
         audit: Default::default(),
         settings: Default::default(),
         email: None,
+        scheduling: Default::default(),
     };
     let mut base = base_document_from_state(&state).await;
     if let Some(dollars) = dollars {

@@ -33,7 +33,17 @@ pub struct Config {
     pub audio_stores: AudioStoreRegistry,
     pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
+    pub live: bool,
+    pub correction: bool,
+    pub recordings: bool,
     pub worker: bool,
+    pub roles: crate::scheduling::Roles,
+    pub live_max_sessions: usize,
+    pub recordings_concurrency: usize,
+    pub recordings_queues: Vec<String>,
+    pub correction_concurrency: usize,
+    pub correction_max_pending: usize,
+    pub correction_max_age_ms: u64,
     pub asr_url: Option<String>,
     pub asr_primary_url: Option<String>,
     pub asr_tertiary_url: Option<String>,
@@ -42,6 +52,7 @@ pub struct Config {
     pub asr_secondary_weight: f32,
     pub asr_tertiary_weight: f32,
     pub asr_window_ms: u64,
+    pub asr_batch: sap_processing::BatchConfig,
     pub qa_flag_threshold: f64,
     pub echo: sap_processing::EchoConfig,
     pub confidence: ConfidenceConfig,
@@ -82,6 +93,8 @@ pub struct Config {
     pub costs: sap_domain::cost::PriceBook,
     pub reporting: ReportingConfig,
     pub email: Option<EmailConfig>,
+    pub gpu_worker: GpuWorkerConfig,
+    pub health_bind: Option<SocketAddr>,
 }
 
 /// Deployment-wide reporting behavior.
@@ -220,6 +233,45 @@ impl AuditSinkConfig {
     }
 }
 
+/// Crash-isolated shared GPU worker settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuWorkerConfig {
+    /// Default compute backend requested from `transcribe-cpp` (`auto`, `cpu`, `cuda`, ...).
+    pub backend: String,
+    /// Optional exact device selector.
+    pub device: Option<String>,
+    /// Shared child for all models or one child per model.
+    pub isolation: sap_gpu_worker::IsolationMode,
+    /// Child startup and model load timeout in seconds.
+    pub load_timeout_seconds: u64,
+    /// Per-request transcribe timeout in seconds.
+    pub transcribe_timeout_seconds: u64,
+    /// Consecutive child crashes before the circuit breaker opens.
+    pub max_consecutive_crashes: u32,
+    /// Maximum crashes attributed to one clip before it fails without retry.
+    pub max_clip_crashes: u32,
+    /// Delay before restarting a crashed child.
+    pub restart_backoff_ms: u64,
+    /// Optional GPU memory override in MiB for startup fit validation.
+    pub gpu_memory_mb: Option<u64>,
+}
+
+impl Default for GpuWorkerConfig {
+    fn default() -> Self {
+        Self {
+            backend: "auto".into(),
+            device: None,
+            isolation: sap_gpu_worker::IsolationMode::Shared,
+            load_timeout_seconds: 300,
+            transcribe_timeout_seconds: 120,
+            max_consecutive_crashes: 3,
+            max_clip_crashes: 2,
+            restart_backoff_ms: 100,
+            gpu_memory_mb: None,
+        }
+    }
+}
+
 /// Validated model registry and pipeline configuration for this node.
 #[derive(Clone)]
 pub struct ModelPipelineConfig {
@@ -243,6 +295,12 @@ pub struct ModelPipelineConfig {
     pub speech_second_check: LoudnessConfig,
     /// Whether invented model output filters run on raw segments.
     pub filter_invented_text: bool,
+    /// Segment batching and parallelism settings.
+    pub asr_batch: sap_processing::BatchConfig,
+    /// Shared GPU worker child settings.
+    pub gpu_worker: GpuWorkerConfig,
+    /// Whether this process runs the worker role (GPU memory preflight applies).
+    pub worker_role: bool,
 }
 
 /// Diarization backend selected in configuration.
@@ -283,6 +341,10 @@ struct FileConfig {
     #[serde(default)]
     worker: WorkerConfig,
     #[serde(default)]
+    recordings: RecordingsFileConfig,
+    #[serde(default)]
+    correction: CorrectionFileConfig,
+    #[serde(default)]
     embedding: EmbeddingConfig,
     #[serde(default)]
     diarization: DiarizationFileConfig,
@@ -321,6 +383,8 @@ struct FileConfig {
     reporting: ReportingFileConfig,
     #[serde(default)]
     email: EmailFileConfig,
+    #[serde(default)]
+    gpu_worker: GpuWorkerFileConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -444,8 +508,22 @@ struct ModelsConfig {
 struct ServerConfig {
     bind: Option<String>,
     admin_bind: Option<String>,
+    health_bind: Option<String>,
     roles: Option<Vec<String>>,
     shutdown_timeout_seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct GpuWorkerFileConfig {
+    backend: Option<String>,
+    device: Option<String>,
+    isolation: Option<String>,
+    load_timeout_seconds: Option<u64>,
+    transcribe_timeout_seconds: Option<u64>,
+    max_consecutive_crashes: Option<u32>,
+    max_clip_crashes: Option<u32>,
+    restart_backoff_ms: Option<u64>,
+    gpu_memory_mb: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -536,8 +614,22 @@ struct LoggingConfig {
 #[derive(Default, Deserialize)]
 struct LiveConfigFile {
     fallback_url: Option<String>,
+    max_sessions: Option<usize>,
     #[serde(default)]
     fast_languages: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RecordingsFileConfig {
+    concurrency: Option<usize>,
+    queues: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct CorrectionFileConfig {
+    concurrency: Option<usize>,
+    max_pending: Option<usize>,
+    max_age_ms: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -564,6 +656,9 @@ struct WorkerConfig {
     asr_secondary_weight: Option<f32>,
     asr_tertiary_weight: Option<f32>,
     asr_window_ms: Option<u64>,
+    asr_batch_size: Option<usize>,
+    asr_batch_wait_ms: Option<u64>,
+    asr_max_parallel_segments: Option<usize>,
     qa_flag_threshold: Option<f64>,
     echo_max_delay_ms: Option<u64>,
     echo_max_level_db: Option<f32>,
@@ -730,16 +825,34 @@ impl Config {
         let oauth_unused_client_ttl_seconds = env_parse("SAP_OAUTH_UNUSED_CLIENT_TTL_SECONDS")?
             .unwrap_or(30 * 24 * 60 * 60_i64)
             .max(0);
-        let roles = std::env::var("SAP_ROLES")
+        let role_names = std::env::var("SAP_ROLES")
             .ok()
             .map(|roles| roles.split(',').map(str::trim).map(str::to_owned).collect())
-            .or(file.server.roles)
-            .unwrap_or_else(|| vec!["api".into(), "worker".into()]);
-        let api = roles.iter().any(|role| role == "api");
-        let worker = roles.iter().any(|role| role == "worker");
-        if !api && !worker {
-            return Err("roles must include api and/or worker".into());
+            .or(file.server.roles);
+        let roles = match role_names {
+            Some(names) => crate::scheduling::Roles::parse(&names)?,
+            None => crate::scheduling::Roles::all(),
+        };
+        let api = roles.http();
+        let live = roles.live;
+        let correction = roles.correction;
+        let recordings = roles.recordings;
+        let worker = roles.worker();
+        let live_max_sessions = env_parse("SAP_LIVE_MAX_SESSIONS")?
+            .or(file.live.max_sessions)
+            .unwrap_or(64);
+        let health_bind = match env_nonempty("SAP_HEALTH_BIND").or(file.server.health_bind) {
+            Some(value) => Some(
+                value
+                    .parse::<SocketAddr>()
+                    .map_err(|error| format!("invalid health_bind/SAP_HEALTH_BIND: {error}"))?,
+            ),
+            None => None,
+        };
+        if api && health_bind == Some(bind) {
+            return Err("health_bind/SAP_HEALTH_BIND must differ from the API bind address".into());
         }
+        let gpu_worker = build_gpu_worker(file.gpu_worker)?;
         let embedding_url = env_nonempty("SAP_EMBEDDING_URL").or(file.embedding.url);
         let embedding_model = env_nonempty("SAP_EMBEDDING_MODEL").or(file.embedding.model);
         let tts_primary_url = env_nonempty("SAP_TTS_PRIMARY_URL").or(file.tts.primary_url);
@@ -765,11 +878,21 @@ impl Config {
         let wake_model_path = std::env::var("SAP_WAKE_MODEL_PATH")
             .ok()
             .or(file.wake.model_path);
-        let worker_queues = std::env::var("SAP_WORKER_QUEUES")
+        let asr_batch = build_asr_batch(&file.worker)?;
+        let legacy_worker_queues = std::env::var("SAP_WORKER_QUEUES")
             .ok()
-            .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
-            .or(file.worker.queues)
+            .map(|value| split_queue_list(&value))
+            .or(file.worker.queues.clone());
+        let worker_queues = legacy_worker_queues
+            .clone()
             .unwrap_or_else(|| vec!["default".into()]);
+        let explicit_recordings_queues = std::env::var("SAP_RECORDINGS_QUEUES")
+            .ok()
+            .map(|value| split_queue_list(&value))
+            .or(file.recordings.queues);
+        let recordings_queues =
+            resolve_recordings_queues(explicit_recordings_queues, legacy_worker_queues);
+        validate_queues(&recordings_queues)?;
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
@@ -799,16 +922,28 @@ impl Config {
         let worker_concurrency = env_parse("SAP_WORKER_CONCURRENCY")?
             .or(file.worker.concurrency)
             .unwrap_or(1);
-        if worker_concurrency == 0 {
-            return Err("worker concurrency must be at least 1".into());
+        let recordings_concurrency = env_parse("SAP_RECORDINGS_CONCURRENCY")?
+            .or(file.recordings.concurrency)
+            .unwrap_or(worker_concurrency);
+        if worker_concurrency == 0 || recordings_concurrency == 0 {
+            return Err("worker/recordings concurrency must be at least 1".into());
         }
         let rolling_correction_concurrency = env_parse("SAP_ROLLING_CORRECTION_CONCURRENCY")?
             .or(env_parse("SAP_ROLLING_CORRECTION_MAX_CONCURRENCY")?)
             .or(file.worker.rolling_correction_concurrency)
             .unwrap_or(1);
-        if rolling_correction_concurrency == 0 {
-            return Err("rolling correction concurrency must be at least 1".into());
+        let correction_concurrency = env_parse("SAP_CORRECTION_CONCURRENCY")?
+            .or(file.correction.concurrency)
+            .unwrap_or(rolling_correction_concurrency);
+        if rolling_correction_concurrency == 0 || correction_concurrency == 0 {
+            return Err("rolling/correction concurrency must be at least 1".into());
         }
+        let correction_max_pending = env_parse("SAP_CORRECTION_MAX_PENDING")?
+            .or(file.correction.max_pending)
+            .unwrap_or(64);
+        let correction_max_age_ms = env_parse("SAP_CORRECTION_MAX_AGE_MS")?
+            .or(file.correction.max_age_ms)
+            .unwrap_or(30_000);
         let asr_url = env_nonempty("SAP_ASR_URL").or(file.worker.asr_url);
         let asr_primary_url = env_nonempty("SAP_ASR_PRIMARY_URL").or(file.worker.asr_primary_url);
         let asr_tertiary_url =
@@ -913,9 +1048,12 @@ impl Config {
             asr_window_ms,
             confidence.clone(),
             speech_second_check,
+            asr_batch.clone(),
         )?;
         if let Some(model_pipeline) = &mut model_pipeline {
             model_pipeline.filter_invented_text = filter_invented_text;
+            model_pipeline.gpu_worker = gpu_worker.clone();
+            model_pipeline.worker_role = worker;
         }
         let cluster = build_cluster_config(file.cluster)?;
         let tenant_default_limits = build_tenant_default_limits(file.tenants.default_limits)?;
@@ -972,7 +1110,17 @@ impl Config {
             audio_stores: build_stores(file.audio, &network)?,
             speaker_sources,
             api,
+            live,
+            correction,
+            recordings,
             worker,
+            roles,
+            live_max_sessions,
+            recordings_concurrency,
+            recordings_queues,
+            correction_concurrency,
+            correction_max_pending,
+            correction_max_age_ms,
             asr_url,
             asr_primary_url,
             asr_tertiary_url,
@@ -981,6 +1129,7 @@ impl Config {
             asr_secondary_weight,
             asr_tertiary_weight,
             asr_window_ms,
+            asr_batch,
             qa_flag_threshold,
             echo,
             confidence,
@@ -1023,6 +1172,8 @@ impl Config {
             costs,
             reporting,
             email,
+            gpu_worker,
+            health_bind,
         })
     }
 }
@@ -1680,6 +1831,51 @@ fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>
     }))
 }
 
+fn split_queue_list(value: &str) -> Vec<String> {
+    value.split(',').map(str::trim).map(str::to_owned).collect()
+}
+
+fn resolve_recordings_queues(
+    explicit: Option<Vec<String>>,
+    legacy: Option<Vec<String>>,
+) -> Vec<String> {
+    if let Some(queues) = explicit {
+        return queues;
+    }
+    let Some(mut queues) = legacy else {
+        return vec![
+            sap_domain::QUEUE_RECORDINGS.to_owned(),
+            sap_domain::QUEUE_LIVE_FINAL.to_owned(),
+            "default".to_owned(),
+        ];
+    };
+    for standard in [sap_domain::QUEUE_RECORDINGS, sap_domain::QUEUE_LIVE_FINAL] {
+        if !queues.iter().any(|queue| queue == standard) {
+            queues.push(standard.to_owned());
+        }
+    }
+    queues
+}
+
+fn validate_queues(queues: &[String]) -> Result<(), String> {
+    if queues.is_empty() {
+        return Err("recordings queues must not be empty".into());
+    }
+    for queue in queues {
+        if queue.is_empty()
+            || queue.len() > 64
+            || !queue
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(format!(
+                "invalid queue name {queue:?}: must be 1-64 characters from letters, digits, '.', '_', or '-'"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn split_csv(value: &str) -> Vec<String> {
     value
         .split(',')
@@ -1765,6 +1961,102 @@ fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
 }
 
+fn build_gpu_worker(config: GpuWorkerFileConfig) -> Result<GpuWorkerConfig, String> {
+    let defaults = GpuWorkerConfig::default();
+    let backend = env_nonempty("SAP_GPU_BACKEND")
+        .or(config.backend)
+        .unwrap_or(defaults.backend);
+    let backend = backend.trim().to_ascii_lowercase();
+    match backend.as_str() {
+        "auto" | "cpu" | "cuda" | "vulkan" | "metal" | "rocm" | "cpu_accel" | "cpu-accel" => {}
+        other => {
+            return Err(format!(
+                "unknown SAP_GPU_BACKEND/gpu_worker.backend '{other}'; expected auto, cpu, cuda, vulkan, metal, or rocm"
+            ));
+        }
+    }
+    let device = env_nonempty("SAP_GPU_DEVICE").or(config.device);
+    let isolation_value = env_nonempty("SAP_GPU_ISOLATION")
+        .or(config.isolation)
+        .unwrap_or_else(|| "shared".into());
+    let isolation = isolation_value
+        .parse::<sap_gpu_worker::IsolationMode>()
+        .map_err(|error| format!("invalid SAP_GPU_ISOLATION/gpu_worker.isolation: {error}"))?;
+    let load_timeout_seconds = env_parse("SAP_GPU_LOAD_TIMEOUT_SECONDS")?
+        .or(config.load_timeout_seconds)
+        .unwrap_or(defaults.load_timeout_seconds);
+    if load_timeout_seconds == 0 {
+        return Err("gpu_worker.load_timeout_seconds must be at least 1".into());
+    }
+    let transcribe_timeout_seconds = env_parse("SAP_GPU_TRANSCRIBE_TIMEOUT_SECONDS")?
+        .or(config.transcribe_timeout_seconds)
+        .unwrap_or(defaults.transcribe_timeout_seconds);
+    if transcribe_timeout_seconds == 0 {
+        return Err("gpu_worker.transcribe_timeout_seconds must be at least 1".into());
+    }
+    let max_consecutive_crashes = env_parse("SAP_GPU_MAX_CONSECUTIVE_CRASHES")?
+        .or(config.max_consecutive_crashes)
+        .unwrap_or(defaults.max_consecutive_crashes);
+    if max_consecutive_crashes == 0 {
+        return Err("gpu_worker.max_consecutive_crashes must be at least 1".into());
+    }
+    let max_clip_crashes = env_parse("SAP_GPU_MAX_CLIP_CRASHES")?
+        .or(config.max_clip_crashes)
+        .unwrap_or(defaults.max_clip_crashes);
+    if max_clip_crashes < 2 {
+        return Err("gpu_worker.max_clip_crashes must be at least 2".into());
+    }
+    let restart_backoff_ms = env_parse("SAP_GPU_RESTART_BACKOFF_MS")?
+        .or(config.restart_backoff_ms)
+        .unwrap_or(defaults.restart_backoff_ms);
+    let gpu_memory_mb = env_parse("SAP_GPU_MEMORY_MB")?.or(config.gpu_memory_mb);
+    if gpu_memory_mb == Some(0) {
+        return Err("gpu_worker.gpu_memory_mb must be greater than zero".into());
+    }
+    Ok(GpuWorkerConfig {
+        backend,
+        device,
+        isolation,
+        load_timeout_seconds,
+        transcribe_timeout_seconds,
+        max_consecutive_crashes,
+        max_clip_crashes,
+        restart_backoff_ms,
+        gpu_memory_mb,
+    })
+}
+
+fn build_asr_batch(config: &WorkerConfig) -> Result<sap_processing::BatchConfig, String> {
+    let defaults = sap_processing::BatchConfig::default();
+    let batch_size = env_parse("SAP_ASR_BATCH_SIZE")?
+        .or(config.asr_batch_size)
+        .unwrap_or(defaults.batch_size);
+    if !(1..=64).contains(&batch_size) {
+        return Err("worker.asr_batch_size/SAP_ASR_BATCH_SIZE must be between 1 and 64".into());
+    }
+    let batch_wait_ms = env_parse("SAP_ASR_BATCH_WAIT_MS")?
+        .or(config.asr_batch_wait_ms)
+        .unwrap_or(defaults.batch_wait_ms);
+    if batch_wait_ms > 10_000 {
+        return Err("worker.asr_batch_wait_ms/SAP_ASR_BATCH_WAIT_MS must be at most 10000".into());
+    }
+    let max_parallel_segments = env_parse("SAP_ASR_MAX_PARALLEL_SEGMENTS")?
+        .or(config.asr_max_parallel_segments)
+        .unwrap_or(defaults.max_parallel_segments);
+    if !(1..=256).contains(&max_parallel_segments) {
+        return Err(
+            "worker.asr_max_parallel_segments/SAP_ASR_MAX_PARALLEL_SEGMENTS must be between 1 and 256"
+                .into(),
+        );
+    }
+    Ok(sap_processing::BatchConfig {
+        batch_size,
+        batch_wait_ms,
+        max_parallel_segments,
+        ..defaults
+    })
+}
+
 fn build_model_pipeline(
     models: ModelsConfig,
     pipeline: Option<PipelineSpec>,
@@ -1772,6 +2064,7 @@ fn build_model_pipeline(
     window_ms: u64,
     confidence: ConfidenceConfig,
     speech_second_check: LoudnessConfig,
+    asr_batch: sap_processing::BatchConfig,
 ) -> Result<Option<ModelPipelineConfig>, String> {
     let Some(spec) = pipeline else {
         if models.manifest_dir.is_some() || models.manifests.is_some() {
@@ -1848,6 +2141,9 @@ fn build_model_pipeline(
         confidence,
         speech_second_check,
         filter_invented_text: true,
+        asr_batch,
+        gpu_worker: GpuWorkerConfig::default(),
+        worker_role: false,
     }))
 }
 
@@ -2515,6 +2811,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -2532,6 +2829,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .err()
         .unwrap();
@@ -2544,6 +2842,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .err()
         .unwrap();
@@ -2799,6 +3098,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -2827,6 +3127,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -2860,6 +3161,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .err()
         .unwrap();
@@ -2871,6 +3173,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap();
         assert!(allowed.is_some());
@@ -3083,6 +3386,7 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -3257,6 +3561,145 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             );
             let parsed: FileConfig = toml::from_str(&raw).unwrap();
             assert!(build_email_config(parsed.email).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn parses_asr_batch_configuration_and_rejects_bad_values() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            asr_batch_size = 8
+            asr_batch_wait_ms = 35
+            asr_max_parallel_segments = 12
+            "#,
+        )
+        .unwrap();
+        let parsed = build_asr_batch(&config.worker).unwrap();
+        assert_eq!(parsed.batch_size, 8);
+        assert_eq!(parsed.batch_wait_ms, 35);
+        assert_eq!(parsed.max_parallel_segments, 12);
+        assert_eq!(
+            parsed.max_queued_bytes,
+            sap_processing::DEFAULT_MAX_QUEUED_BYTES
+        );
+
+        let defaults = build_asr_batch(&WorkerConfig::default()).unwrap();
+        assert_eq!(defaults, sap_processing::BatchConfig::default());
+        let max_ok = build_asr_batch(&WorkerConfig {
+            asr_batch_size: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(max_ok.batch_size, 64);
+
+        for (bad, needle) in [
+            (
+                WorkerConfig {
+                    asr_batch_size: Some(0),
+                    ..Default::default()
+                },
+                "asr_batch_size",
+            ),
+            (
+                WorkerConfig {
+                    asr_batch_size: Some(65),
+                    ..Default::default()
+                },
+                "asr_batch_size",
+            ),
+            (
+                WorkerConfig {
+                    asr_batch_wait_ms: Some(10_001),
+                    ..Default::default()
+                },
+                "asr_batch_wait_ms",
+            ),
+            (
+                WorkerConfig {
+                    asr_max_parallel_segments: Some(0),
+                    ..Default::default()
+                },
+                "asr_max_parallel_segments",
+            ),
+        ] {
+            let error = build_asr_batch(&bad).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
+    }
+
+    #[test]
+    fn legacy_worker_queues_expand_to_include_recordings_and_live_final() {
+        let explicit =
+            resolve_recordings_queues(Some(vec!["premium".into()]), Some(vec!["old".into()]));
+        assert_eq!(explicit, vec!["premium"]);
+        let expanded =
+            resolve_recordings_queues(None, Some(vec!["default".into(), "premium".into()]));
+        assert_eq!(
+            expanded,
+            vec!["default", "premium", "recordings", "live-final"]
+        );
+        let defaults = resolve_recordings_queues(None, None);
+        assert_eq!(defaults, vec!["recordings", "live-final", "default"]);
+        validate_queues(&expanded).unwrap();
+        assert!(validate_queues(&["bad queue".into()]).is_err());
+        assert!(validate_queues(&["bad\"quote".into()]).is_err());
+    }
+
+    #[test]
+    fn parses_gpu_worker_configuration_and_rejects_bad_values() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [gpu_worker]
+            backend = "cuda"
+            device = "cuda:0"
+            isolation = "per_model"
+            load_timeout_seconds = 400
+            transcribe_timeout_seconds = 90
+            max_consecutive_crashes = 5
+            max_clip_crashes = 2
+            restart_backoff_ms = 250
+            gpu_memory_mb = 24576
+            "#,
+        )
+        .unwrap();
+        let parsed = build_gpu_worker(config.gpu_worker).unwrap();
+        assert_eq!(parsed.backend, "cuda");
+        assert_eq!(parsed.device.as_deref(), Some("cuda:0"));
+        assert_eq!(parsed.isolation, sap_gpu_worker::IsolationMode::PerModel);
+        assert_eq!(parsed.load_timeout_seconds, 400);
+        assert_eq!(parsed.transcribe_timeout_seconds, 90);
+        assert_eq!(parsed.max_consecutive_crashes, 5);
+        assert_eq!(parsed.restart_backoff_ms, 250);
+        assert_eq!(parsed.gpu_memory_mb, Some(24_576));
+
+        let defaults = build_gpu_worker(GpuWorkerFileConfig::default()).unwrap();
+        assert_eq!(defaults, GpuWorkerConfig::default());
+        for (bad, needle) in [
+            (
+                GpuWorkerFileConfig {
+                    backend: Some("tpu".into()),
+                    ..Default::default()
+                },
+                "unknown SAP_GPU_BACKEND",
+            ),
+            (
+                GpuWorkerFileConfig {
+                    isolation: Some("nonsense".into()),
+                    ..Default::default()
+                },
+                "isolation",
+            ),
+            (
+                GpuWorkerFileConfig {
+                    max_clip_crashes: Some(1),
+                    ..Default::default()
+                },
+                "max_clip_crashes",
+            ),
+        ] {
+            let error = build_gpu_worker(bad).unwrap_err();
+            assert!(error.contains(needle), "{error}");
         }
     }
 }

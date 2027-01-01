@@ -7,7 +7,7 @@ with weighted ROVER voting.
 
 | Model | Service | Default weight | Languages | Role |
 |---|---|---:|---|---|
-| Qwen3-ASR | `services/vllm-qwen3-asr` | `1.0` | 30 languages, including `en`, `zh`, `hi`, `ko` | Multilingual primary |
+| Qwen3-ASR | shared Rust GPU worker (`transcribe_cpp`) | `1.0` | 30 languages, including `en`, `zh`, `hi`, `ko` | Multilingual primary |
 | Parakeet-TDT | `services/onnx-parakeet` | `1.0` | 25 European languages; no `zh`, `hi`, or `ko` | Fast European tertiary |
 | Whisper large-v3 | `services/onnx-whisper` | `0.8` | 99 languages | Lowest-weight secondary |
 
@@ -17,16 +17,87 @@ Each HTTP transcriber declares its model's supported language codes through
 `WHISPER_LANGUAGES`). When the request names a language the model does not support, the
 multi-model transcriber skips that call instead of sending audio it cannot transcribe.
 
-Configure URLs with `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, and `SAP_ASR_URL`
-(secondary). Weights use `SAP_ASR_PRIMARY_WEIGHT`, `SAP_ASR_TERTIARY_WEIGHT`, and
-`SAP_ASR_SECONDARY_WEIGHT`. If only one model is configured it is used directly.
+Legacy HTTP sidecar slots configure URLs with `SAP_ASR_PRIMARY_URL`,
+`SAP_ASR_TERTIARY_URL`, and `SAP_ASR_URL` (secondary), with weights
+`SAP_ASR_PRIMARY_WEIGHT`, `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT`.
+Model manifests and `[pipeline]` replace this fixed wiring; GPU speech models use
+`backend = "transcribe_cpp"` in the shared Rust GPU worker (see
+[model-registry.md](model-registry.md)). If only one model is configured it is used
+directly.
 
-Qwen3-ASR and Parakeet-TDT have comparable public benchmark results: Qwen3-1.7B reports
+The older `vllm-qwen3-asr` Python service is removed; Qwen3-ASR GGUF files are hosted
+through the model registry with checksum verification. Qwen3-ASR and Parakeet-TDT have
+comparable public benchmark results: Qwen3-1.7B reports
 4.90 FLEURS and 8.55 MLS (Qwen model card), while Parakeet v3 reports 4.48 average FLEURS
 across English/Spanish/French and 1.93 LibriSpeech-clean (NVIDIA model card). Whisper
 large-v3 reports 5.27 FLEURS, 8.62 MLS, and 10.77 CommonVoice in the Qwen comparison table,
 so it receives the lower 0.8 weight. The weights are starting points and should be tuned
 on a development corpus.
+
+## Expected languages
+
+A processing policy on jobs, sessions, recordings, and retry requests can limit automatic
+language detection to the languages a speaker may use:
+
+```json
+{ "expected_languages": ["en", "es-MX"] }
+```
+
+`expected_languages` accepts 1 to 100 known ISO 639-1/BCP 47 tags. At the acceptance
+boundary, API requests and worker/session policy loads canonicalize every entry to its
+lowercase primary subtag and deduplicate in first-seen order before storing or forwarding:
+`en-US`/`EN_us`→`en`, `es_MX`→`es`, `iw`→`he`, `jw`→`jv`, `fil`→`tl`, `nb`→`no`, and
+additionally `cmn`→`zh`. Malformed, whitespace-padded, empty, oversized, or unknown codes
+are rejected with an `expected_languages` error. A single `language` hint takes precedence:
+when `language` is set, the list is ignored and no model receives it. Results without a
+list are unchanged.
+
+The normalized canonical-primary list is sent to the GPU worker and passed through the
+pinned `transcribe-cpp` fork's `allowed_languages` option. The fork's
+`src/transcribe-allowed-languages.cpp` canonicalizes requested codes to lowercase primary
+subtags with aliases (`iw`→`he`, `jw`→`jv`, `in`→`id`, `ji`→`yi`, `nb`→`no`, `fil`→`tl`)
+and matches model codes by canonical primary subtag, so the forwarded canonical list is
+accepted without loss; it rejects empty/NULL entries and ignores codes a model does not
+know. Per-family support is mapped in `crates/sap-processing/src/expected_languages.rs`:
+
+| Family | Mode | What the list does |
+| --- | --- | --- |
+| Whisper (GPU fork and native Candle), Qwen3-ASR, Cohere Transcribe 2 | `Pick` | Restricts the model's language choice to the list; GPU fork and native Candle Whisper report `language_evidence.allowed_mass` (share of language score inside the list) and `fallback_used` |
+| Parakeet, Granite Speech 5 CTC (including `granite`, `granite_speech`, `granite_speech_nar`) | `Script` | Masks letters from writing systems the listed languages do not use; evidence has `allowed_mass: null` |
+| Everything else | `Unsupported` | Ignores the list and appends a warning such as `canary does not support expected_languages; expected_languages ignored` |
+
+Legacy HTTP sidecar transcribers and live streaming paths report that they ignore
+`expected_languages` (for example `live streaming does not support expected_languages;
+expected_languages ignored`) because those protocols carry only a single language hint.
+Unsupported families, HTTP sidecars, and streaming keep their existing output other than
+the warning. Native Candle Whisper applies the list using its tokenizer language tokens;
+English-only checkpoints that cannot apply a list report an ignored warning.
+
+Supported `Pick` models record `Transcript.language_evidence` with `allowed_mass`,
+`fallback_used`, and `low_score`. A model that knows none of the listed codes runs plain
+auto without restricted-pick evidence (matching the fork), and `Script` models record an
+evidence object with `allowed_mass: null`. Unsupported models, streaming paths, and
+English-only Candle Whisper ignore-warnings omit `language_evidence`. Initial review
+thresholds are the upstream fork defaults (Whisper `0.7`, Qwen3/Cohere `0.9`) and are not
+yet tuned on SAP's own data; low scores set the existing `flagged_for_review` flag on the
+transcript's utterances so they feed the review-flag work in #135. These thresholds and the
+choice of fallback need measurement on `dev` data that allows `tuning` (see
+[qa-calibration.md](qa-calibration.md)); do not treat the defaults as calibrated.
+
+Issue #133's detector and #134's router are not on this branch. Their integration seam is
+`TranscribePolicy::effective_expected_languages()` for the effective list and
+`LanguageEvidence::low_score` for routing speech outside the list to "something else"
+instead of trusting a forced listed language. The worker deliberately does not set the
+fork's `fallback_language`, because a fallback would still force a listed language. Until
+those pieces land, the transcript carries the chosen listed language plus the evidence and
+review flag for downstream handling.
+
+The fork is pinned by `[patch.crates-io]` to
+`anomalyco/transcribe.cpp@e5570b1e4584eacfb075d245366dc22a940e0f6e` and recorded in
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md), including the plan to drop the patch
+once upstream includes `allowed_languages` (or after a manual fork-vs-minimal-patch
+decision). The fork also changes Parakeet, Cohere, and Metal code, so compare it with
+plain `transcribe-cpp` 0.6.0 on the local corpus before production GPU rollout.
 
 ## Keyterms and prompts
 
@@ -52,14 +123,62 @@ A processing policy (on jobs, sessions, recordings, and retry requests) may incl
 
 `prompt` is a short scene-setting description (at most 512 characters). `keyterms`
 are correct spellings, optionally grouped as alternate spellings of one term: at most
-128 entries, 128 characters per spelling, and 2048 characters total. Qwen3-ASR
-receives the prompt and expanded keyterm guidance as chat context; it is the only
-configured model with contextual biasing. Whisper and Parakeet ignore both fields and
-report that in the transcript's `warnings` array (for example `secondary ASR does not
-support prompts; prompt ignored`). Every detected keyterm spelling is returned per
-utterance in `keyterms[]` with canonical `key`, `value`, character `start_index` /
-`end_index`, `confidence`, and `replaced: false`. Prompt, keyterms, and generated
-guidance are patient data and are never logged.
+128 entries, 128 characters per spelling, and 2048 characters total. Every detected
+keyterm spelling is returned per utterance in `keyterms[]` with canonical `key`,
+`value`, character `start_index` / `end_index`, `confidence`, and `replaced: false`.
+Prompt, keyterms, and generated guidance are patient data and are never logged,
+echoed in errors, or included in transcript warnings.
+
+| Model path | Keyterms | Prompt |
+| --- | --- | --- |
+| Qwen3-ASR (GPU `transcribe_cpp` or Qwen sidecar) | supported as context guidance / GPU vocabulary | supported |
+| Whisper on the GPU `transcribe_cpp` fork | supported as audio-checked `vocabulary` | supported |
+| Parakeet-TDT / RNN-T on the GPU `transcribe_cpp` fork | supported as audio-checked vocabulary with Parakeet rescoring | unsupported (warns) |
+| Cohere Transcribe 2 and GPU families without `Feature::Vocabulary` / `Feature::ContextPrompt` | unsupported (warns) | supported only when the model advertises `Feature::ContextPrompt` |
+| ONNX Whisper/Parakeet HTTP sidecars and native Candle Whisper | unsupported (warns) | unsupported (warns) |
+| Stateful live streaming (WebSocket) | unsupported (warns) | unsupported (warns) |
+| Windowed live sessions | same as the configured model path above | same as the configured model path above |
+
+The GPU worker probes each loaded model's runtime feature bits rather than trusting
+its manifest label: models that ignore keyterms still append a warning such as
+`{model} does not support keyterm biasing; keyterms ignored`, and Parakeet (which has
+no prompt slot) warns `{model} does not support prompts; prompt ignored` instead of
+sending the prompt. Flattened keyterms are canonical spellings first, then alternate
+spellings, deduplicated in order. The pin also gives `transcribe_cpp` Parakeet
+vocabulary rescoring: in the fork, each term is scored against the same audio as the
+heard words (TDT rescoring after greedy decode, RNN-T vocabulary-tree branching) and
+replaces the span only when its score plus boost wins; results without keyterms are
+unchanged. The fork's default boost (1.5) is not tuned on SAP data yet; tuning and
+plain-vs-fork/no-terms measurements belong with #179 on `tuning`-allowed `dev` data.
+
+Parakeet keeps every keyterm spelling in audio-checked vocabulary; a keyterm group's
+alternate spellings are not automatically sounds-like replacements. Sounds-like
+spellings are sent only from `find_replace` rules with `replace: true` whose target
+term is already a keyterm (for example a rule rewriting a mishearing to the term).
+Target matching uses the same Unicode lowercase folding as transcript matching after
+trimming the rule key/value, and returns the actual keyterm spelling; an ambiguous
+spelling mapped to two different keyterms is refused with a count-only warning.
+`replace: false` rules are annotation-only ("warn") and never become Parakeet
+sounds-like replacements, because the fork replaces an exact sounds-like spelling
+without checking the audio. Models that support vocabulary but not the Parakeet
+sounds-like extension ignore those spellings with a count-only warning. Parakeet's
+limits are 128 vocabulary terms, 128 UTF-8 bytes per term or spelling, and 256
+sounds-like spellings; the worker truncates longer lists in priority order and appends
+a count-only warning (never the dropped values). The fork also drops terms longer than
+12 SentencePiece pieces or containing characters the model cannot write; those
+fork-internal drops are currently silent (not counted in the worker warning) because
+native transcribe-cpp logging is disabled in the GPU child so its diagnostics cannot
+leak term text.
+
+Live draft hints (`draft_hints`) are bounded untrusted transcript text and are never
+passed as Parakeet vocabulary. Non-Parakeet GPU models keep their existing hint
+handling. Stateful live streaming (WebSocket) cannot apply keyterms or prompts, so it
+appends the ignored warnings alongside `expected_languages`. Windowed live sessions
+(non-streaming live windows) send the policy to the configured model path and run
+post-processing, so keyterms/prompts apply according to the table above and
+unsupported-model warnings pass through. For #134's router, sessions with keyterms can
+use Qwen3-ASR, GPU-fork Whisper, or GPU-fork Parakeet; Cohere 2, HTTP ONNX sidecars,
+native Candle Whisper, and stateful live streaming ignore them and warn.
 
 `find_replace` rules run on the final reconciled transcript text after model
 votes are merged. Matching is literal, case-insensitive, and longest-first, and each

@@ -67,10 +67,13 @@ The Python model services use `uv` with per-service lockfiles and virtual enviro
 Their FastAPI tests do not require GPU libraries:
 
 ```bash
-(cd services/vllm-qwen3-asr && uv sync && uv run pytest)
 (cd services/vllm-qwen3-tts && uv sync && uv run pytest)
 (cd services/torch-chatterbox && uv sync && uv run pytest)
 ```
+
+GPU speech models are Rust (`crates/sap-gpu-worker`); run `cargo test -p sap-gpu-worker`
+and `cargo test -p sap-gpu-worker --features engine` without model weights. Real-weight
+and CUDA verification is manual on a GPU host.
 
 Install the GPU/model runtime dependencies into a service venv with
 `uv sync --extra model`. Containers run `uv sync --frozen --no-dev --extra model`.

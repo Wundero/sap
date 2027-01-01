@@ -91,8 +91,10 @@ API path differs from production by using the in-process test API/worker harness
      postgres onnx-whisper onnx-parakeet onnx-diarization
    ```
 
-   Qwen3-ASR is optional; add `SAP_ASR_PRIMARY_URL=http://127.0.0.1:8085` if
-   `vllm-qwen3-asr` is also started.
+   Qwen3-ASR is optional; starting the shared Rust GPU worker
+   (`--profile gpu-worker` with `SAP_GPU_CONFIG` and a `transcribe_cpp` pipeline) does not
+   expose the removed `qwen_chat` HTTP service, so the long-session scenario below uses the
+   Whisper and Parakeet HTTP endpoints.
 
 3. Prepare a two-speaker WebM/Opus recording of the target duration (2-3 hours) and two
    enrollment WAV clips, one per speaker, at 16 kHz mono. For example, extract ten seconds
@@ -126,12 +128,14 @@ API path differs from production by using the in-process test API/worker harness
      cargo test -p sap-e2e --test long_session real_model_long_session_from_env -- --ignored --nocapture
    ```
 
-   `LONG_SESSION_MEDIA_TYPE` defaults to `audio/webm`. `SAP_ASR_URL` is Whisper,
-   `SAP_ASR_TERTIARY_URL` is Parakeet, and `SAP_ASR_PRIMARY_URL` (Qwen3) is optional. The
-   scenario requires at least one ASR URL and a diarization URL; supplying both speaker
-   samples requires `SAP_EMBEDDING_URL` and checks that both enrolled external IDs appear
-   in the final transcript. The 2-hour RTX 4090 run recorded below used Qwen3-ASR as
-   primary (on the GPU) and Parakeet as tertiary; Whisper is optional.
+   `LONG_SESSION_MEDIA_TYPE` defaults to `audio/webm`. `SAP_ASR_URL` is Whisper and
+   `SAP_ASR_TERTIARY_URL` is Parakeet; an optional legacy `SAP_ASR_PRIMARY_URL` may point at
+   a compatible external HTTP primary bridge, but the default Compose stack no longer
+   provides the removed Python Qwen HTTP service. The scenario requires at least one ASR
+   URL and a diarization URL; supplying both speaker samples requires `SAP_EMBEDDING_URL`
+   and checks that both enrolled external IDs appear in the final transcript. The historical
+   2-hour RTX 4090 run recorded below used the former Python Qwen3-ASR primary plus
+   Parakeet tertiary.
 
 5. Expected result: the recording reaches `ready`, the final transcript is non-empty with
    ordered timestamps inside the decoded duration, the assembled audio bytes match the
@@ -147,4 +151,4 @@ manual real-weight run on the RTX 4090 host.
 
 | Host | Models | Recording | Result |
 |---|---|---|---|
-| NVIDIA GeForce RTX 4090 host (CUDA GPU for Qwen3-ASR, 32-core CPU) | Qwen3-ASR-1.7B (`Qwen/Qwen3-ASR-1.7B-hf`, revision `bcd2b5b`, bf16 CUDA), Parakeet-TDT 0.6B v3 (int8 ONNX), Pyannote segmentation 3.0 + 3D-Speaker embedding | 2-hour (7200.008 s) two-speaker WebM/Opus (24 kbps) with long silences and a trailing utterance, plus two 10 s enrolled speaker WAVs | Passed (373 s): non-empty transcript with ordered timestamps inside the duration, both enrolled speakers matched, assembled bytes equal the uploaded WebM. Run 2026-12-27. |
+| NVIDIA GeForce RTX 4090 host (32-core CPU) | Historical pre-Rust-worker run: Qwen3-ASR-1.7B (`Qwen/Qwen3-ASR-1.7B-hf`, revision `bcd2b5b`, bf16 CUDA via removed Python service), Parakeet-TDT 0.6B v3 (int8 ONNX), Pyannote segmentation 3.0 + 3D-Speaker embedding | 2-hour (7200.008 s) two-speaker WebM/Opus (24 kbps) with long silences and a trailing utterance, plus two 10 s enrolled speaker WAVs | Passed (373 s): non-empty transcript with ordered timestamps inside the duration, both enrolled speakers matched, assembled bytes equal the uploaded WebM. Run 2026-12-27. |

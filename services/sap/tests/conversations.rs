@@ -67,6 +67,7 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

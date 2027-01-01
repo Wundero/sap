@@ -136,6 +136,7 @@ async fn setup() -> TestServer {
         compliance: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        scheduling: Default::default(),
         email: Some(noop_runtime()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

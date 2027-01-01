@@ -138,8 +138,39 @@ impl Transcriber for BoundAsr {
         Ok(transcript)
     }
 
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
+        let mut results = self.inner.transcribe_batch(clips, policy).await;
+        for transcript in results.iter_mut().flatten() {
+            self.stamp_provenance(transcript);
+        }
+        results
+    }
+
     fn supports_source(&self) -> bool {
         self.inner.supports_source()
+    }
+
+    fn supports_reader(&self) -> bool {
+        self.inner.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let mut transcript = self
+            .inner
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await?;
+        self.stamp_provenance(&mut transcript);
+        Ok(transcript)
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -852,6 +883,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -898,6 +930,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),

@@ -175,46 +175,22 @@ else
     echo "LID model already present at $LID_DIR"
 fi
 
-# --- Qwen3-ASR (vllm-qwen3-asr) ---
-# Native Transformers uses the official HF-format checkpoint (top-level audio_config/text_config).
-QWEN_DIR="$MODELS_DIR/qwen3-asr-1.7b"
-QWEN_REPO="Qwen/Qwen3-ASR-1.7B-hf"
-QWEN_REVISION="bcd2b5b7f32b480ab5790554cfa8347f246a14f3"
-QWEN_FILES=(
-    chat_template.jinja config.json generation_config.json model.safetensors
-    processor_config.json tokenizer.json tokenizer_config.json
-)
-qwen_complete() {
-    local file
-    for file in "${QWEN_FILES[@]}"; do
-        [ -s "$QWEN_DIR/$file" ] || return 1
-    done
-}
-if ! qwen_complete; then
-    echo "Downloading Qwen3-ASR-1.7B from Hugging Face..."
-    TMP="$(mktemp -d "$MODELS_DIR/.qwen3-asr.XXXXXX")"
-    download_ok=1
-    for file in "${QWEN_FILES[@]}"; do
-        if ! curl -fSL --retry 3 -o "$TMP/$file" \
-            "https://huggingface.co/$QWEN_REPO/resolve/$QWEN_REVISION/$file"; then
-            download_ok=0
-            break
-        fi
-        if [ ! -s "$TMP/$file" ]; then
-            download_ok=0
-            break
-        fi
-    done
-    if [ "$download_ok" -ne 1 ]; then
-        rm -rf "$TMP"
-        echo "ERROR: Qwen3-ASR download failed; existing directory left untouched" >&2
-        exit 1
-    fi
-    rm -rf "$QWEN_DIR"
-    mv "$TMP" "$QWEN_DIR"
-    echo "Qwen3-ASR → $QWEN_DIR"
+# --- GPU speech models (sap GPU worker) ---
+# Deployments fetch GGUF weights from S3 through the model registry (see
+# docs/model-registry.md). This copy is for local runs and `sap gpu-bench`.
+# The commit and checksum match config/models/qwen3-asr-1.7b-q8_0.toml.
+QWEN_ASR_FILE="$MODELS_DIR/qwen3-asr-gguf/Qwen3-ASR-1.7B-Q8_0.gguf"
+QWEN_ASR_SHA256="9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7"
+if [ ! -f "$QWEN_ASR_FILE" ]; then
+    echo "Downloading Qwen3-ASR 1.7B Q8_0 GGUF (2.2 GB)..."
+    mkdir -p "$(dirname "$QWEN_ASR_FILE")"
+    curl -fSL --retry 3 -o "$QWEN_ASR_FILE.part" \
+        "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/3555bd238a8572bbace3ebf60d23b036dc0a5dbe/Qwen3-ASR-1.7B-Q8_0.gguf"
+    echo "$QWEN_ASR_SHA256  $QWEN_ASR_FILE.part" | sha256sum -c -
+    mv "$QWEN_ASR_FILE.part" "$QWEN_ASR_FILE"
+    echo "Qwen3-ASR → $QWEN_ASR_FILE"
 else
-    echo "Qwen3-ASR already present at $QWEN_DIR"
+    echo "Qwen3-ASR already present at $QWEN_ASR_FILE"
 fi
 
 # --- TTS model services (Phase 20) ---
@@ -255,8 +231,7 @@ for dir in \
     "$FUNASR_DIR" \
     "$ZIPF_DIR" \
     "$VAD_DIR" \
-    "$LID_DIR" \
-    "$QWEN_DIR"; do
+    "$LID_DIR"; do
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
         file_count=$(find "$dir" -type f | wc -l)
         echo "  OK: $dir ($file_count files)"

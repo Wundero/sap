@@ -310,6 +310,7 @@ impl Transcriber for FixedCorrector {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -511,6 +512,7 @@ async fn late_correction_never_replaces_final_transcript() {
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: Some("en".into()),
         utterances: vec![utterance(
@@ -674,6 +676,7 @@ async fn session_api_validates_and_exposes_rolling_correction() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

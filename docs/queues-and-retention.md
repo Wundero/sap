@@ -21,8 +21,34 @@ line-skipping.
 {"audio_id":"...","queue":"premium","priority":2}
 ```
 
-Session jobs derive queue/priority from session policy fields of the same names. Successor
+Live work never uses the work queue: live provisional text runs in the `live` role with
+its own session limit, and only the final pass is queued. Uploaded recordings default to
+queue `recordings` priority `0`; the final pass after a live session defaults to queue
+`live-final` priority `2` (urgent) so someone waiting for a finished session does not sit
+behind uploads. Both use the same session assembly and transcription handler. Explicit
+session/job policy fields `queue` and `priority` still override these defaults. Successor
 transcription work inherits its job's queue and priority.
+
+Rolling correction does not enter the work queue. It has its own role pool and table;
+new windows are skipped when the same tenant+app already has too many pending/active
+windows, and late windows (age over `SAP_CORRECTION_MAX_AGE_MS`, or a final transcript
+already exists) are skipped before calling the model. Expired leases that exhausted
+`max_attempts` are marked `failed` and excluded from pending/running counts before the
+next claim, so they cannot poison capacity or scaling. Recording backlog therefore cannot
+make corrections wait in the same queue. Recordings workers claim fresh `live-final`
+work before fresh `recordings` work, but claim order lets aging dominate the entire
+priority range: the score is `priority*2000 + wait_ms*(3-priority)`, so lower-priority
+work ages faster, priority-0 catches a waiting priority-2 job after about 2 seconds, and
+a sustained aged priority-2 backlog cannot starve priority-0. Queue names are restricted
+to letters, digits, `.`, `_`, and `-`, and metric labels are escaped.
+
+Scheduling metrics are exposed on `/metrics` for API, live, correction, and recordings
+roles: `sap_work_waiting_seconds_{sum,count}{class}`, `sap_work_running{class}`,
+`sap_work_run_seconds_{sum,count}{class}`, `sap_work_skipped_total{class}`,
+`sap_work_skipped_reason_total{class,reason}`, `sap_live_active_sessions`,
+`sap_work_pending{queue}`, `sap_work_outstanding{queue}`, `sap_correction_pending`, and
+`sap_correction_running`. `sap_work_outstanding` counts pending and leased work and is the
+safe scale-to-zero signal for recordings.
 
 ## Postgres wakeups versus polling
 

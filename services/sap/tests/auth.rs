@@ -92,6 +92,7 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
         email: None,

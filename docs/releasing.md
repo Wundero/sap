@@ -18,7 +18,6 @@ published for `linux/amd64` only. Those images go to `ghcr.io/<owner>/<image>:<t
 | `onnx-whisper` | `services/onnx-whisper/Cargo.toml` | server binary |
 | `onnx-diarization` | `services/onnx-diarization/Cargo.toml` | server binary |
 | `onnx-parakeet` | `services/onnx-parakeet/Cargo.toml` | server binary |
-| `vllm-qwen3-asr` | `services/vllm-qwen3-asr/pyproject.toml` | container image |
 | `vllm-qwen3-tts` | `services/vllm-qwen3-tts/pyproject.toml` | container image |
 | `torch-chatterbox` | `services/torch-chatterbox/pyproject.toml` | container image |
 | `@sam-audio/client-sdk` | `packages/sap-client-sdk/package.json` | npm |

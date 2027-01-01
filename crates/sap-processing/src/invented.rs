@@ -538,6 +538,7 @@ mod tests {
 
     fn make_transcript(utterances: Vec<Utterance>) -> Transcript {
         Transcript {
+            language_evidence: None,
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

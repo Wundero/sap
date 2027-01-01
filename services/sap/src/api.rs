@@ -42,6 +42,7 @@ pub struct AppState {
     pub audit: crate::config::AuditConfig,
     pub settings: crate::settings::SettingsRuntime,
     pub email: Option<Arc<crate::email::EmailRuntime>>,
+    pub scheduling: Arc<crate::scheduling::SchedulingState>,
     pub shutdown: crate::shutdown::Shutdown,
 }
 
@@ -93,6 +94,7 @@ fn register_public_routes(
         inventory,
         "/health" => [get: health],
         "/ready" => [get: ready],
+        "/metrics" => [get: metrics],
         "/openapi/public.json" => [get: crate::openapi::public_openapi],
         "/.well-known/oauth-authorization-server" => [
             get: crate::oauth::authorization_server_metadata
@@ -782,10 +784,9 @@ async fn health() -> &'static str {
     responses((status = 200, description = "Successful response"))
 )]
 async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
-    if state.shutdown.is_draining() {
-        (StatusCode::SERVICE_UNAVAILABLE, "draining")
-    } else {
-        (StatusCode::OK, "ready")
+    match crate::health::readiness(state.pipeline.as_ref(), &state.shutdown) {
+        Ok(()) => (StatusCode::OK, "ready"),
+        Err(reason) => (StatusCode::SERVICE_UNAVAILABLE, reason),
     }
 }
 
@@ -810,6 +811,24 @@ async fn cluster_metrics(
     let value =
         serde_json::to_value(metrics).map_err(|error| ApiError::Internal(error.to_string()))?;
     Ok(Json(value))
+}
+
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    operation_id = "metrics",
+    tag = "system",
+    summary = "Prometheus metrics including GPU worker model health",
+    responses((status = 200, description = "Prometheus text exposition format", body = String))
+)]
+async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
+    let body = crate::health::metrics_body(
+        state.pipeline.as_ref(),
+        Some(&state.scheduling),
+        Some(&state.store),
+    )
+    .await;
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -940,7 +959,7 @@ async fn upload_audio(
         return Err(error.into());
     }
     if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await {
-        let _ = state.store.delete_session(owner, session_id).await;
+        crate::recordings::delete_session_and_objects(&state, owner, session_id).await;
         let _ = audio_store.delete(&key).await;
         let _ = state.store.abort_storage_object(&destination, &key).await;
         return Err(error);
@@ -959,7 +978,7 @@ async fn upload_audio(
     {
         Ok(recording_id) => recording_id,
         Err(error) => {
-            let _ = state.store.delete_session(owner, session_id).await;
+            crate::recordings::delete_session_and_objects(&state, owner, session_id).await;
             let _ = audio_store.delete(&key).await;
             let _ = state.store.abort_storage_object(&destination, &key).await;
             return Err(error.into());
@@ -1069,7 +1088,7 @@ async fn create_job(
     } else {
         request.policy
     };
-    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;

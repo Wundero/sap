@@ -382,6 +382,7 @@ pub(crate) async fn create_recording(
                     "destination": destination,
                     "media_type": media_type,
                     "policy": policy,
+                    "settings_version": policy.get("settings_version"),
                     "track_relationships": track_relationships,
                     "draft_mode": draft_mode,
                     "expected_size_bytes": expected_size_bytes,

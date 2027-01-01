@@ -14,9 +14,9 @@ pub(crate) fn transcript_from_pieces(
         .filter_map(|words| utterance_from_words(&words))
         .collect();
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: Some(language.to_owned()),
-        language_evidence: None,
         utterances,
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),

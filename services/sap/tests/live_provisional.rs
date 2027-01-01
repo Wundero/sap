@@ -181,6 +181,7 @@ impl Transcriber for WindowEvidenceTranscriber {
             }),
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            languages: Vec::new(),
             utterances: vec![Utterance {
                 id: uuid::Uuid::new_v4(),
                 start_ms: 0,
@@ -189,13 +190,23 @@ impl Transcriber for WindowEvidenceTranscriber {
                 speaker: None,
                 words: Vec::new(),
                 agreement_score: None,
+                confidence_score: None,
                 flagged_for_review: false,
+                flag_reasons: Vec::new(),
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         })
     }
 
@@ -261,6 +272,8 @@ async fn live_multi_window_keeps_expected_languages_and_merges_evidence() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        speech_second_check: Default::default(),
+        filter_invented_text: true,
         scheduling: Default::default(),
         audit: Default::default(),
     });

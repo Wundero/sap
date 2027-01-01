@@ -442,9 +442,9 @@ mod tests {
             text_similarity: 0.95,
         });
         let transcript = Transcript {
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
-            language_evidence: None,
             utterances: vec![kept.clone(), marked.clone()],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),

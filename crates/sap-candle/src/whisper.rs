@@ -151,7 +151,8 @@ impl WhisperOutput {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
-            language_evidence: self.language_evidence,            status: TranscriptStatus::Final,
+            language_evidence: self.language_evidence,
+            status: TranscriptStatus::Final,
             language: language.clone(),
             utterances,
             model_provenance: Vec::new(),
@@ -160,7 +161,8 @@ impl WhisperOutput {
             languages: Vec::new(),
         };
         apply_language_review_flag(&mut transcript);
-        transcript.update_language_summary();        transcript
+        transcript.update_language_summary();
+        transcript
     }
 }
 
@@ -981,6 +983,8 @@ mod tests {
         assert!(end_ms <= trimmed.original_duration_ms());
         let transcript = WhisperOutput {
             language: Some("en".into()),
+            language_evidence: None,
+            warnings: Vec::new(),
             segments: vec![WhisperSegment {
                 start_ms,
                 end_ms,

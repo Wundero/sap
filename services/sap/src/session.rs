@@ -17,7 +17,8 @@ use sap_processing::{
     Transcriber, annotate_keyterms, apply_language_review_flag, audio_duration_ms,
     check_pcm_speech, decode_pcm16k, ensure_model_provenance, is_below_silence_floor,
     is_stock_phrase, mark_uncertain, merge_language_evidence, merge_model_provenance,
-    pcm16k_to_wav, postprocess_transcript,};
+    pcm16k_to_wav, postprocess_transcript,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -1324,7 +1325,8 @@ impl LiveSession {
                 for warning in std::mem::take(&mut window.warnings) {
                     if !track.transcript.warnings.contains(&warning) {
                         track.transcript.warnings.push(warning);
-                    }                }
+                    }
+                }
                 let whole = window
                     .utterances
                     .iter()

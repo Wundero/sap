@@ -33,9 +33,9 @@ fn transcript(mut utterances: Vec<Utterance>) -> Transcript {
         utterance.echo = None;
     }
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: Some("en".into()),
-        language_evidence: None,
         utterances,
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),

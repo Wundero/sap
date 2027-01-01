@@ -47,6 +47,15 @@
         "typescript": "catalog:",
       },
     },
+    "packages/sap-admin-sdk": {
+      "name": "@sam-audio/admin-sdk",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@types/bun": "latest",
+        "oxlint": "^1.99.0",
+        "typescript": "catalog:",
+      },
+    },
     "packages/sap-client-sdk": {
       "name": "@sam-audio/client-sdk",
       "version": "0.1.0",
@@ -483,6 +492,8 @@
     "@redocly/config": ["@redocly/config@0.22.0", "", {}, "sha512-gAy93Ddo01Z3bHuVdPWfCwzgfaYgMdaZPcfL7JZ7hWJoK9V0lXDbigTWkhiPFAaLWzbOJ+kbUQG1+XwIm0KRGQ=="],
 
     "@redocly/openapi-core": ["@redocly/openapi-core@1.34.25", "", { "dependencies": { "@redocly/ajv": "8.11.2", "@redocly/config": "0.22.0", "colorette": "1.4.0", "https-proxy-agent": "7.0.6", "js-levenshtein": "1.1.6", "js-yaml": "4.3.3", "minimatch": "5.1.9", "pluralize": "8.0.0", "yaml-ast-parser": "0.0.43" } }, "sha512-f4X045YvM+H2q7C3yyeyNSxBXtAipqA0PVDztV5/TgBTIrvi2HwHxZB4XK19Yuc+q6Vpkx47ejFNODGmSd631g=="],
+
+    "@sam-audio/admin-sdk": ["@sam-audio/admin-sdk@workspace:packages/sap-admin-sdk"],
 
     "@sam-audio/client-sdk": ["@sam-audio/client-sdk@workspace:packages/sap-client-sdk"],
 

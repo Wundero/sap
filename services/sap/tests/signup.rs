@@ -635,7 +635,7 @@ async fn approval_mode_creates_pending_blocks_audio_notifies_and_allows_approve_
         .latest_body(&server.admin_address, "admin_signup_waiting")
         .await
         .unwrap();
-    assert!(admin_body.contains("/signups"));
+    assert!(admin_body.contains("/tenants"));
     assert!(!admin_body.contains(&pending_email));
     let events = notifications.lock().await.clone();
     assert_eq!(events.len(), 1);
@@ -681,7 +681,7 @@ async fn approval_mode_creates_pending_blocks_audio_notifies_and_allows_approve_
         .latest_body(&pending_email, "signup_rejected")
         .await
         .unwrap();
-    assert!(rejection_body.contains("/login"));
+    assert!(rejection_body.contains("/sign-in"));
     let pending_after = server
         .admin(
             reqwest::Method::GET,
@@ -728,7 +728,7 @@ async fn approval_mode_creates_pending_blocks_audio_notifies_and_allows_approve_
         .latest_body(&approved_email, "signup_approved")
         .await
         .unwrap();
-    assert!(approval_body.contains("/login"));
+    assert!(approval_body.contains("/sign-in"));
     let second_event = notifications.lock().await.last().cloned().unwrap();
     assert_eq!(second_event["event"], "signup.pending");
     let recover = server.recover(&approved_email).await;

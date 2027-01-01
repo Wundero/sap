@@ -111,9 +111,9 @@ pub(crate) async fn create_conversation(
     )
     .map_err(ApiError::BadRequest)?;
     sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
-    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
     let config = json!({
         "voice": &request.voice,
         "language": &request.language,
@@ -883,14 +883,17 @@ pub(crate) async fn attach_stream(
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
     let forward_owner = crate::session::cluster_session_owner(&state, session.id).await?;
-    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    let requirements = state
+        .compliance
+        .requirements_for_policy(&session.policy)
+        .await;
     if forward_owner.is_some() {
         state
             .compliance
             .check_profiles(&requirements)
             .map_err(|error| ApiError::Unavailable(error.to_string()))?;
     } else {
-        crate::compliance::validate_backends(&state, &requirements).await?;
+        crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
     }
     let expires_at = caller
         .grant()

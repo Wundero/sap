@@ -134,7 +134,7 @@ async fn run_audit_command(args: &[String]) -> Result<(), Box<dyn std::error::Er
     }
 }
 
-fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+async fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
     use sap_asr_eval::gate::{GateThresholds, GoldenSet, evaluate_gate};
     use sap_asr_eval::runner::RunRecord;
     let parsed = sap_asr_eval::cli::parse(
@@ -148,8 +148,10 @@ fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error
             "--candidate-system",
             "--current-system",
             "--split",
+            "--database-url",
+            "--manifest",
         ],
-        &["--json"],
+        &["--json", "--record"],
     )
     .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
     let golden = GoldenSet::load_with_data_dir(
@@ -180,6 +182,28 @@ fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error
         report.render_text()
     };
     if report.passed {
+        if parsed.has_flag("--record") {
+            let manifest_path = parsed.required("--manifest")?;
+            let database_url = parsed
+                .optional("--database-url")
+                .map(str::to_owned)
+                .or_else(|| std::env::var("DATABASE_URL").ok())
+                .ok_or("--record requires --database-url or DATABASE_URL")?;
+            let manifest =
+                sap_processing::ModelManifest::load(std::path::Path::new(manifest_path))?;
+            let store = Store::connect(&database_url).await?;
+            let summary = serde_json::to_value(&report)?;
+            store
+                .record_model_evaluation_gate(
+                    &manifest.id,
+                    &manifest.version,
+                    &manifest.binding().checksum,
+                    &report.golden_commit,
+                    true,
+                    &summary,
+                )
+                .await?;
+        }
         Ok(rendered)
     } else {
         Err(rendered.into())
@@ -432,7 +456,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if std::env::args().nth(1).as_deref() == Some("eval") {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        match run_eval_command(&args) {
+        match run_eval_command(&args).await {
             Ok(output) => print!("{output}"),
             Err(error) => {
                 eprintln!("{error}");
@@ -516,13 +540,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let sinks = config.audit.sinks.clone();
         tokio::spawn(async move {
             audit::run_audit_outbox_worker(outbox_store, sinks).await;
-        });
-    }
-    if config.audit.retention_seconds > 0 {
-        let retention_store = store.clone();
-        let retention_seconds = config.audit.retention_seconds;
-        tokio::spawn(async move {
-            audit::run_audit_retention(retention_store, retention_seconds).await;
         });
     }
     let quota_store = store.clone();
@@ -704,18 +721,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let model_load = Arc::new(AtomicU32::new(0));
+    let settings_runtime =
+        sap_server::settings::SettingsRuntime::from_config(&config, model_runtime.clone());
+    sap_server::settings::load_startup(&store, &settings_runtime).await;
+    tokio::spawn(sap_server::settings::run_propagation(
+        store.clone(),
+        settings_runtime.clone(),
+    ));
+    {
+        let retention_store = store.clone();
+        let retention_seconds = config.audit.retention_seconds;
+        let retention_settings = settings_runtime.clone();
+        tokio::spawn(async move {
+            audit::run_audit_retention(retention_store, retention_seconds, retention_settings)
+                .await;
+        });
+    }
     if let Some(handle) = &cluster_handle {
         sap_server::cluster::spawn_load_reporter(handle.clone(), model_load.clone());
         if let Some(runtime) = &model_runtime {
             sap_server::cluster::spawn_gpu_health_reporter(handle.clone(), runtime.clone());
         }
     }
-    if let Some(runtime) = model_runtime.clone()
-        && config.audit.retention_seconds > 0
-    {
+    if let Some(runtime) = model_runtime.clone() {
         let retention_seconds = config.audit.retention_seconds;
+        let retention_settings = settings_runtime.clone();
         tokio::spawn(async move {
-            sap_server::model_pipeline::run_weight_retention(runtime, retention_seconds).await;
+            sap_server::model_pipeline::run_weight_retention(
+                runtime,
+                retention_seconds,
+                retention_settings,
+            )
+            .await;
         });
     }
     let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {
@@ -810,6 +847,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let runtime_compliance = sap_server::compliance::RuntimeCompliance {
         settings: config.compliance,
+        runtime: Some(settings_runtime.clone()),
         legacy_asr: live_transcriber
             .is_some()
             .then(ModelCompliance::unknown_remote),
@@ -836,6 +874,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             speech_second_check: config.speech_second_check,
             filter_invented_text: config.filter_invented_text,
             audit: config.audit.clone(),
+            settings: settings_runtime.clone(),
             scheduling: scheduling.clone(),
             shutdown: shutdown.clone(),
         });
@@ -884,6 +923,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             compliance: runtime_compliance,
             speech_second_check: config.speech_second_check,
             audit: config.audit.clone(),
+            settings: settings_runtime.clone(),
             scheduling: scheduling.clone(),
             shutdown: shutdown.clone(),
         };
@@ -1039,7 +1079,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let transcriber: Arc<dyn Transcriber> = Arc::new(
                 sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),
             );
-            for index in 0..config.recordings_concurrency {
+            let max_worker_slots = config.recordings_concurrency.max(64);
+            for index in 0..max_worker_slots {
                 let store = store.clone();
                 let audio_stores = config.audio_stores.clone();
                 let transcriber = transcriber.clone();
@@ -1055,8 +1096,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let assembly_destinations = audio_stores.clone();
                 let worker_runtime = model_runtime_for_worker.clone();
                 let worker_sinks = audit_sinks.clone();
+                let worker_settings = settings_runtime.clone();
+                let worker_fallback = config.recordings_concurrency;
                 drain_tasks.spawn(async move {
-                    worker::run_with_scheduling(
+                    worker::run_with_filter_controlled(
                         store,
                         audio_stores,
                         transcriber,
@@ -1072,34 +1115,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         worker_scheduling,
                         worker_shutdown,
                         filter_invented_text,
+                        Some(worker_settings),
+                        index,
+                        Some(worker_fallback),
                     )
                     .await;
                 });
                 let assembly_queues = config.recordings_queues.clone();
                 let assembly_shutdown = shutdown.clone();
                 let assembly_scheduling = scheduling.clone();
+                let assembly_settings = settings_runtime.clone();
+                let assembly_fallback = config.recordings_concurrency;
                 drain_tasks.spawn(async move {
-                    worker::run_session_assembly_with_scheduling(
+                    worker::run_session_assembly_controlled(
                         assembly_store,
                         assembly_destinations,
                         assembly_queues,
                         format!("assembly-{index}"),
                         assembly_scheduling,
                         assembly_shutdown,
+                        Some(assembly_settings),
+                        index,
+                        Some(assembly_fallback),
                     )
                     .await;
                 });
                 let echo_queues = config.recordings_queues.clone();
                 let echo_config = config.echo;
                 let echo_shutdown = shutdown.clone();
+                let echo_settings = settings_runtime.clone();
+                let echo_fallback = config.recordings_concurrency;
                 drain_tasks.spawn(async move {
-                    worker::run_track_echo(
+                    worker::run_track_echo_controlled(
                         echo_store,
                         echo_destinations,
                         echo_queues,
                         format!("echo-{index}"),
                         echo_config,
                         echo_shutdown,
+                        Some(echo_settings),
+                        index,
+                        Some(echo_fallback),
                     )
                     .await;
                 });
@@ -1107,23 +1163,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if config.correction {
             if let Some(correction_transcriber) = correction_transcriber {
-                let slots = config.correction_concurrency;
-                for index in 0..slots {
+                let max_worker_slots = config.correction_concurrency.max(64);
+                for index in 0..max_worker_slots {
                     let store = store.clone();
                     let audio_stores = config.audio_stores.clone();
                     let transcriber = correction_transcriber.clone();
                     let worker_id = format!("{}-correction-{index}", config.worker_id);
                     let correction_scheduling = scheduling.clone();
                     let correction_shutdown = shutdown.clone();
+                    let correction_settings = settings_runtime.clone();
+                    let correction_fallback = config.correction_concurrency;
                     drain_tasks.spawn(async move {
-                        sap_server::correction::run_scheduled(
+                        sap_server::correction::run_controlled(
                             store,
                             audio_stores,
                             transcriber,
                             worker_id,
+                            filter_invented_text,
+                            Some(correction_settings),
+                            index,
+                            Some(correction_fallback),
                             correction_scheduling,
                             correction_shutdown,
-                            filter_invented_text,
                         )
                         .await;
                     });
@@ -1136,12 +1197,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if config.retention_seconds > 0 {
+    {
         let store = store.clone();
         let audio_stores = config.audio_stores.clone();
         let retention = std::time::Duration::from_secs(config.retention_seconds);
+        let retention_settings = settings_runtime.clone();
         tokio::spawn(async move {
-            retention::run(store, audio_stores, retention).await;
+            retention::run(store, audio_stores, retention, retention_settings).await;
         });
     }
 

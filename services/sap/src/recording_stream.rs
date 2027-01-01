@@ -101,14 +101,17 @@ pub(crate) async fn attach_recording_stream(
     } else {
         None
     };
-    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    let requirements = state
+        .compliance
+        .requirements_for_policy(&session.policy)
+        .await;
     if forward_owner.is_some() {
         state
             .compliance
             .check_profiles(&requirements)
             .map_err(|error| ApiError::Unavailable(error.to_string()))?;
     } else {
-        crate::compliance::validate_backends(&state, &requirements).await?;
+        crate::compliance::validate_backends(&state, Some(owner.tenant_id), &requirements).await?;
     }
     let live_permit = if forward_owner.is_none() {
         admit_server_live(&state, record.source, session.draft_mode)?
@@ -190,7 +193,10 @@ pub(crate) async fn attach_session_stream(
         return Err(ApiError::Internal("recording disappeared".into()));
     };
     let after = query.after.unwrap_or(0);
-    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    let requirements = state
+        .compliance
+        .requirements_for_policy(&session.policy)
+        .await;
     let forward_owner = crate::session::cluster_session_owner(&state, session_id).await?;
     if forward_owner.is_some() {
         state
@@ -198,7 +204,7 @@ pub(crate) async fn attach_session_stream(
             .check_profiles(&requirements)
             .map_err(|error| ApiError::Unavailable(error.to_string()))?;
     } else {
-        crate::compliance::validate_backends(&state, &requirements).await?;
+        crate::compliance::validate_backends(&state, Some(owner.tenant_id), &requirements).await?;
     }
     let live_permit = if forward_owner.is_none() {
         admit_server_live(&state, RecordingSource::Live, session.draft_mode)?

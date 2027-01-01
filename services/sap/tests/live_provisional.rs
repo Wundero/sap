@@ -276,6 +276,7 @@ async fn live_multi_window_keeps_expected_languages_and_merges_evidence() {
         filter_invented_text: true,
         scheduling: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -425,6 +426,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         compliance: Default::default(),
         scheduling: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -541,6 +543,7 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
         compliance: Default::default(),
         scheduling: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -617,6 +620,7 @@ async fn live_app(
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
         scheduling: Default::default(),
     })
 }

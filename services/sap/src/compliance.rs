@@ -1,8 +1,8 @@
 //! Server-side resolution and enforcement of compliance policies.
 
 use sap_processing::{
-    ComplianceData, ComplianceError, ComplianceInput, ComplianceRequirements, DeploymentCompliance,
-    ModelCompliance,
+    ComplianceData, ComplianceError, ComplianceInput, ComplianceLevel, ComplianceRequirements,
+    DeploymentCompliance, ModelCompliance,
 };
 use serde_json::{Value, json};
 
@@ -14,6 +14,8 @@ use crate::auth::{Action, Caller};
 pub struct RuntimeCompliance {
     /// Global default level, hard ceiling and reason policy.
     pub settings: DeploymentCompliance,
+    /// Optional live runtime settings overlay.
+    pub runtime: Option<crate::settings::SettingsRuntime>,
     /// Profile for legacy `[worker]` HTTP transcription endpoints.
     pub legacy_asr: Option<ModelCompliance>,
     /// Profile for the configured speaker embedding service.
@@ -25,10 +27,18 @@ pub struct RuntimeCompliance {
 }
 
 impl RuntimeCompliance {
+    /// Returns the effective deployment compliance settings after live overrides.
+    pub async fn effective_settings(&self) -> DeploymentCompliance {
+        match &self.runtime {
+            Some(runtime) => runtime.compliance(self.settings).await,
+            None => self.settings,
+        }
+    }
+
     /// Returns the effective requirements carried by a stored policy.
-    #[must_use]
-    pub fn requirements_for_policy(&self, policy: &Value) -> ComplianceRequirements {
-        policy_requirements(policy, self.settings.default_requirements())
+    pub async fn requirements_for_policy(&self, policy: &Value) -> ComplianceRequirements {
+        let settings = self.effective_settings().await;
+        policy_requirements(policy, settings.default_requirements())
     }
 
     /// Checks one backend profile for a data category under `requirements`.
@@ -85,11 +95,26 @@ impl RuntimeCompliance {
 
 /// Resolves `policy.compliance` against the deployment settings and caller permissions,
 /// then writes the effective policy back into `policy` for durable storage.
-pub(crate) fn resolve_policy(
+pub(crate) async fn resolve_policy(
     state: &AppState,
     caller: &Caller,
     policy: &mut Value,
 ) -> Result<ComplianceRequirements, ApiError> {
+    let mut deployment = state.compliance.effective_settings().await;
+    if let Some(tenant_id) = caller.tenant_id
+        && let Some(override_record) = state.store.get_tenant_setting_override(tenant_id).await?
+        && let Some(level) = override_record.compliance_level.as_deref()
+    {
+        let and = ComplianceLevel::parse(level)
+            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        if and > deployment.loosest_level {
+            return Err(ApiError::BadRequest(format!(
+                "tenant compliance override '{and}' is looser than the deployment ceiling '{}'",
+                deployment.loosest_level
+            )));
+        }
+        deployment.default_level = and;
+    }
     let input = match policy.get("compliance") {
         None | Some(Value::Null) => None,
         Some(value) => Some(
@@ -100,9 +125,7 @@ pub(crate) fn resolve_policy(
                 .into_request(),
         ),
     };
-    let resolution = state
-        .compliance
-        .settings
+    let resolution = deployment
         .resolve(input.as_ref())
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     if resolution.loosened && !caller.allows(Action::ComplianceOverride) {
@@ -125,23 +148,37 @@ pub(crate) fn resolve_policy(
         normalized["reason"] = json!(reason);
     }
     policy["compliance"] = normalized;
+    policy["settings_version"] = json!(state.settings.applied_version().await);
     Ok(resolution.requirements)
 }
 
 /// Fails session start when any configured stage has no permitted backend.
 pub(crate) async fn validate_backends(
     state: &AppState,
+    tenant_id: Option<sap_domain::TenantId>,
     requirements: &ComplianceRequirements,
 ) -> Result<(), ApiError> {
     state
         .compliance
         .check_profiles(requirements)
         .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    let allowed_models = match tenant_id {
+        Some(tenant_id) => state
+            .store
+            .get_tenant_setting_override(tenant_id)
+            .await?
+            .map_or_else(Vec::new, |record| record.allowed_models),
+        None => Vec::new(),
+    };
     if let Some(runtime) = &state.pipeline {
         runtime
-            .pipeline_for(requirements)
+            .pipeline_for_tenant(requirements, &allowed_models)
             .await
             .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    } else if !allowed_models.is_empty() {
+        return Err(ApiError::Unavailable(
+            "tenant allowed_models requires a configured model pipeline".into(),
+        ));
     }
     Ok(())
 }

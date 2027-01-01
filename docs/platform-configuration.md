@@ -50,6 +50,10 @@ default_level = "private" # local | private | baa | open; default open
 loosest_level = "baa" # hard ceiling for any session, including overrides; default open
 require_override_reason = true # require policy.compliance.reason when loosening above default
 
+[settings]
+# Keys or prefixes locked to this deployment file; runtime settings never override them.
+locked = ["worker.qa_flag_threshold", "compliance"]
+
 [logging]
 filter = "info" # tracing EnvFilter directives; RUST_LOG is also supported
 format = "text" # or "json"
@@ -411,6 +415,66 @@ audio_snippet_column = "audio"
   up to 128 rules, 128 characters per key or alternate spelling, 128 alternates per rule,
   512 characters per value, 2048 characters total) and premade `mode` names
   (`pharmaceutical`, `legal`) that bundle prompt, keyterms, and replacements.
+
+
+## Runtime settings
+
+TOML remains the starting point and works without Postgres overrides. When `[settings] locked`
+lists a key or prefix (for example `worker.qa_flag_threshold` or `compliance`), the file value
+wins and admin API changes to that setting are rejected as locked. Runtime-adjustable keys are
+the pipeline model slots, shadow/alignment models, review threshold and confidence calibration,
+transcription window, concurrency, echo and second-check thresholds, invented-text filtering,
+content retention, audit retention, compliance default/ceiling/reason policy, and deployment
+default tenant limits. File/environment-only values are never accepted by runtime settings:
+database and listen addresses, authentication/OIDC, encryption keys, storage credentials,
+external API keys, cluster join secrets/keys, SMTP credentials, and audit sink secrets. Unknown
+or secret-looking keys are rejected.
+
+Every change is stored in Postgres as an immutable, complete, numbered settings version with the
+author (reported `X-Sap-Actor` when present), required reason, complete before/after documents,
+validation result, and optional `restored_from` version. Admin endpoints under
+`/v1/admin/settings` provide:
+
+- `GET /v1/admin/settings` — current effective document, version, and locked paths.
+- `POST /v1/admin/settings/preview` — merge a partial update, validate it, and list changed keys
+  and dangerous-change flags without saving.
+- `POST /v1/admin/settings` — validate, save, and apply a complete next version. The body carries
+  `expected_version`; a stale value returns `409 conflict` instead of overwriting another edit.
+- `POST /v1/admin/settings/restore/{version}` — restore an earlier version as a new immutable
+  version while preserving current deployment locks.
+- `GET /v1/admin/settings/history` and `/history/{version}` — immutable version visibility.
+- `GET /v1/admin/settings/export` — current effective settings rendered as TOML.
+- `GET /v1/admin/settings/status` — applied version, per-node status, and apply alerts.
+
+Validation applies the existing pipeline, licence, compliance, retention, and model evaluation
+gate rules. Pipeline changes are validated against refreshed manifests and every newly selected
+model binding needs a passing evaluation gate record (`sap eval --record --manifest <file>`);
+`POST /v1/admin/settings` can never promote an ungated model. Invalid or incompatible versions
+are rejected before saving. A node that cannot validate or apply a version keeps its last good
+version, records an alert, logs the failure, and reports the error in `/v1/admin/settings/status`.
+
+Propagation is bounded at **10 seconds** (`PROPAGATION_BOUND_SECONDS = 10`): API and worker
+processes poll Postgres every 5 seconds and apply the newest version atomically. Every API
+response includes `X-Sap-Settings-Version`, and admin status reports each node's applied version.
+Processes identify themselves with `SAP_NODE_ID` (default: API process id or worker id). Live
+sessions keep the pipeline snapshot they captured at start; new sessions/jobs use the applied
+version, and each session/job policy, transcript response, and model audit record includes
+`settings_version`.
+
+Admin scopes are additive: normal runtime settings changes use the `settings` scope (or legacy
+unscoped sysadmin/`full`). Loosening compliance defaults/ceilings/reason policy or shortening
+audit retention needs the stronger `full` admin scope plus a non-empty reason. `POST
+/v1/admin/credentials` still requires `full` (or legacy unscoped) and cannot be reached with
+`settings`, so a settings credential cannot create a `full` credential.
+
+Per-tenant overrides use `GET|PUT|DELETE /v1/admin/tenants/{tenant_id}/settings`. Supported
+fields are `limits` (known quota dimensions, `-1` unlimited; applied to tenant-scope quota
+policies), `spend_reset_period` (`daily`, `weekly`, `monthly`, or `yearly`), `markup_bps`
+(`0..=100000`), `compliance_level` (bounded by the deployment ceiling; loosening above the
+deployment default requires `full` and a reason), and `allowed_models` (unique safe model ids or
+`id@version`, checked against the model registry when a pipeline is configured; non-empty lists
+restrict pipeline model selection for that tenant). Spend reset period and markup are stored and
+validated here for the spend-limit and pricing slices to consume when those features land.
 
 ## Authentication and application ownership
 

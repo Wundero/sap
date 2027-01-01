@@ -10,6 +10,7 @@ mod lifecycle;
 mod ops;
 mod quotas;
 mod recordings;
+mod settings;
 mod tenants;
 mod webhooks;
 
@@ -35,6 +36,10 @@ pub use ops::{
     AdminWorkQueueRecord, AdminWorkerRecord, NewAdminModelEvaluation, NewAdminShadowResult,
 };
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
+pub use settings::{
+    ModelEvaluationGateRecord, NewSettingsVersion, SettingsAlertRecord, SettingsNodeRecord,
+    SettingsVersionRecord, TenantSettingOverrideRecord,
+};
 pub use tenants::{ApiKeyMetadata, TenantDeletionPlan, TenantRecord};
 pub use webhooks::{
     ClaimedDelivery, ClaimedVerification, EVENT_TYPES, WebhookDelivery, WebhookEndpoint,

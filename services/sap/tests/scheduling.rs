@@ -207,6 +207,7 @@ fn app_state(fixture: &Fixture, scheduling: Arc<SchedulingState>, live: bool) ->
         speech_second_check: Default::default(),
         filter_invented_text: true,
         audit: Default::default(),
+        settings: Default::default(),
         scheduling,
     }
 }

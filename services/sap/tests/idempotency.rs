@@ -104,6 +104,7 @@ async fn setup_with_agent(
         compliance: Default::default(),
         scheduling: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

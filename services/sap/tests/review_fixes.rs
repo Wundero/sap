@@ -149,6 +149,7 @@ fn state_with(
         compliance: Default::default(),
         scheduling: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     };
     customize(&mut state);
     state

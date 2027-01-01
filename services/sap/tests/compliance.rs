@@ -97,6 +97,7 @@ fn router(store: Store, root: &std::path::Path, compliance: RuntimeCompliance) -
         compliance,
         scheduling: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
         shutdown: Default::default(),
     })
 }

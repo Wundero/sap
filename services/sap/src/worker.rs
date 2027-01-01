@@ -66,11 +66,19 @@ struct TranscriptionHandler {
     pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
     audit_sinks: Vec<String>,
     filter_invented_text: bool,
+    settings: Option<crate::settings::SettingsRuntime>,
+    slot_index: usize,
+    fallback_concurrency: Option<usize>,
 }
 
 #[async_trait]
 impl WorkHandler for TranscriptionHandler {
     async fn ready(&self) -> bool {
+        if let (Some(settings), Some(fallback)) = (&self.settings, self.fallback_concurrency)
+            && settings.worker_concurrency(fallback).await <= self.slot_index
+        {
+            return false;
+        }
         match &self.pipeline {
             Some(runtime) => runtime.is_ready().await,
             None => true,
@@ -102,6 +110,27 @@ impl WorkHandler for TranscriptionHandler {
             .map_err(HandlerError::new)?;
         let mut policy = policy.resolved().for_channel();
         crate::apply_tenant_batch_isolation(&mut policy, owner);
+        if let Some(settings) = &self.settings
+            && policy.qa_flag_threshold.is_none()
+        {
+            policy.qa_flag_threshold = Some(settings.qa_flag_threshold(0.7).await);
+        }
+        let filter_invented_text = match &self.settings {
+            Some(settings) => {
+                settings
+                    .filter_invented_text(self.filter_invented_text)
+                    .await
+            }
+            None => self.filter_invented_text,
+        };
+        let default_requirements = match &self.settings {
+            Some(settings) => {
+                settings
+                    .default_requirements(self.default_requirements)
+                    .await
+            }
+            None => self.default_requirements,
+        };
         let drafts = if policy.draft_hints {
             match self.store.get_job_session_id(owner, claim.job_id).await {
                 Ok(Some(session_id)) => self
@@ -121,7 +150,7 @@ impl WorkHandler for TranscriptionHandler {
                 "speaker source requires a configured embedding service",
             ));
         }
-        let requirements = policy.compliance.unwrap_or(self.default_requirements);
+        let requirements = policy.compliance.unwrap_or(default_requirements);
         if let Some(profile) = &self.compliance_profile {
             for data in [
                 ComplianceData::Audio,
@@ -153,7 +182,7 @@ impl WorkHandler for TranscriptionHandler {
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         let audit_policy =
-            crate::audit::policy_with_filter_flag(&claim.input, self.filter_invented_text);
+            crate::audit::policy_with_filter_flag(&claim.input, filter_invented_text);
         let audit_records = crate::audit::plan_model_audit(
             self.pipeline.as_deref(),
             self.compliance_profile.as_ref(),
@@ -357,7 +386,7 @@ impl WorkHandler for TranscriptionHandler {
                 transcript
             };
             ensure_transcriber_provenance(&mut transcript, self.transcriber.as_ref());
-            if self.filter_invented_text {
+            if filter_invented_text {
                 filter_transcript(&mut transcript, policy.keyterms.as_deref(), false);
             }
             postprocess_transcript(&mut transcript, &policy);
@@ -365,7 +394,7 @@ impl WorkHandler for TranscriptionHandler {
                 let records = crate::audit::with_invented_text_removals(
                     &audit_records,
                     transcript.invented_text_removed,
-                    self.filter_invented_text,
+                    filter_invented_text,
                 );
                 self.store
                     .ensure_model_audit(
@@ -592,8 +621,56 @@ pub async fn run_with_scheduling(
     shutdown: crate::shutdown::Shutdown,
     filter_invented_text: bool,
 ) {
+    run_with_filter_controlled(
+        store,
+        audio_stores,
+        transcriber,
+        embedder,
+        speaker_sources,
+        queues,
+        worker_id,
+        compliance_profile,
+        embedder_compliance,
+        default_requirements,
+        pipeline,
+        audit_sinks,
+        scheduling,
+        shutdown,
+        filter_invented_text,
+        None,
+        0,
+        None,
+    )
+    .await;
+}
+
+/// Runs one worker slot with live runtime settings and concurrency gating.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with_filter_controlled(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    transcriber: Arc<dyn Transcriber>,
+    embedder: Option<Arc<dyn Embedder>>,
+    speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
+    queues: Vec<String>,
+    worker_id: String,
+    compliance_profile: Option<ModelCompliance>,
+    embedder_compliance: Option<ModelCompliance>,
+    default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
+    scheduling: Arc<SchedulingState>,
+    shutdown: crate::shutdown::Shutdown,
+    filter_invented_text: bool,
+    settings: Option<crate::settings::SettingsRuntime>,
+    slot_index: usize,
+    fallback_concurrency: Option<usize>,
+) {
     let handler = TranscriptionHandler {
         filter_invented_text,
+        settings,
+        slot_index,
+        fallback_concurrency,
         store,
         audio_stores,
         transcriber,
@@ -629,6 +706,9 @@ struct TrackEchoHandler {
     store: Store,
     audio_stores: AudioStoreRegistry,
     config: EchoConfig,
+    settings: Option<crate::settings::SettingsRuntime>,
+    slot_index: usize,
+    fallback_concurrency: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -639,6 +719,15 @@ struct TrackEchoInput {
 
 #[async_trait]
 impl WorkHandler for TrackEchoHandler {
+    async fn ready(&self) -> bool {
+        if let (Some(settings), Some(fallback)) = (&self.settings, self.fallback_concurrency)
+            && settings.worker_concurrency(fallback).await <= self.slot_index
+        {
+            return false;
+        }
+        true
+    }
+
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
         let owner = claim.resource_owner;
         let input: TrackEchoInput = serde_json::from_value(claim.input.clone())
@@ -676,12 +765,16 @@ impl WorkHandler for TrackEchoHandler {
         let remote_pcm = decode_pcm16k(&remote_bytes, &remote_audio.media_type)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        let config = match &self.settings {
+            Some(settings) => settings.echo_config(self.config).await,
+            None => self.config,
+        };
         let report = mark_echo_utterances(
             &mut local_transcript,
             &remote_transcript,
             &local_pcm,
             &remote_pcm,
-            &self.config,
+            &config,
         );
         tracing::info!(
             session_id = %input.session_id,
@@ -723,10 +816,40 @@ pub async fn run_track_echo(
     config: EchoConfig,
     shutdown: crate::shutdown::Shutdown,
 ) {
+    run_track_echo_controlled(
+        store,
+        audio_stores,
+        queues,
+        worker_id,
+        config,
+        shutdown,
+        None,
+        0,
+        None,
+    )
+    .await;
+}
+
+/// Runs one track-echo worker slot with live settings and concurrency gating.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_track_echo_controlled(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    queues: Vec<String>,
+    worker_id: String,
+    config: EchoConfig,
+    shutdown: crate::shutdown::Shutdown,
+    settings: Option<crate::settings::SettingsRuntime>,
+    slot_index: usize,
+    fallback_concurrency: Option<usize>,
+) {
     let handler = TrackEchoHandler {
         store: store.clone(),
         audio_stores,
         config,
+        settings,
+        slot_index,
+        fallback_concurrency,
     };
     let options = WorkerOptions {
         worker_id,
@@ -741,6 +864,9 @@ pub async fn run_track_echo(
 struct AssembleSessionHandler {
     store: Store,
     audio_stores: AudioStoreRegistry,
+    settings: Option<crate::settings::SettingsRuntime>,
+    slot_index: usize,
+    fallback_concurrency: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -754,6 +880,15 @@ struct AssemblyInput {
 
 #[async_trait]
 impl WorkHandler for AssembleSessionHandler {
+    async fn ready(&self) -> bool {
+        if let (Some(settings), Some(fallback)) = (&self.settings, self.fallback_concurrency)
+            && settings.worker_concurrency(fallback).await <= self.slot_index
+        {
+            return false;
+        }
+        true
+    }
+
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
         let owner = claim.resource_owner;
         let input: AssemblyInput = serde_json::from_value(claim.input.clone())
@@ -874,9 +1009,40 @@ pub async fn run_session_assembly_with_scheduling(
     scheduling: Arc<SchedulingState>,
     shutdown: crate::shutdown::Shutdown,
 ) {
+    run_session_assembly_controlled(
+        store,
+        audio_stores,
+        queues,
+        worker_id,
+        scheduling,
+        shutdown,
+        None,
+        0,
+        None,
+    )
+    .await;
+}
+
+/// Runs one session-assembly worker slot with live settings, concurrency gating,
+/// scheduling and graceful shutdown.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_session_assembly_controlled(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    queues: Vec<String>,
+    worker_id: String,
+    scheduling: Arc<SchedulingState>,
+    shutdown: crate::shutdown::Shutdown,
+    settings: Option<crate::settings::SettingsRuntime>,
+    slot_index: usize,
+    fallback_concurrency: Option<usize>,
+) {
     let handler = AssembleSessionHandler {
         store,
         audio_stores,
+        settings,
+        slot_index,
+        fallback_concurrency,
     };
     let handler = MeteredHandler {
         inner: handler,
@@ -1173,6 +1339,9 @@ mod tests {
         assert!(transcriber.supports_reader());
         let handler = TranscriptionHandler {
             filter_invented_text: true,
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             store: store.clone(),
             audio_stores,
             transcriber,
@@ -1246,6 +1415,9 @@ mod tests {
         let job = queue_local_audio_job(&store, &local, "retry").await;
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,
@@ -1328,6 +1500,9 @@ mod tests {
         let _denied_job = queue_local_audio_job(&store, &local, "denied").await;
         let denied_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let denied_handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: AudioStoreRegistry::new(
@@ -1452,6 +1627,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             retry_delay: Duration::ZERO,
         };
         let non_owner = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -1485,6 +1663,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(attempts, 0, "a skipped claim must not consume an attempt");
 
         let owner = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,
@@ -1561,6 +1742,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .unwrap();
 
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,
@@ -1786,6 +1970,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             retry_delay: Duration::ZERO,
         };
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -1984,6 +2171,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 ),
             ]));
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,
@@ -2093,6 +2283,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 ),
             ]));
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,
@@ -2198,6 +2391,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .unwrap();
 
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,
@@ -2324,6 +2520,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .await
             .unwrap();
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,
@@ -2456,6 +2655,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
         let registry_for_assembly = registry.clone();
         let handler = AssembleSessionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             store: store.clone(),
             audio_stores: registry_for_assembly,
         };
@@ -2500,6 +2702,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .mount(&server)
             .await;
         let transcriber = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: registry,
@@ -2789,6 +2994,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let asr_calls = Arc::new(AtomicUsize::new(0));
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let first = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -2818,6 +3026,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(saved, 1);
 
         let retry = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -2876,6 +3087,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ));
         let first = TranscriptionHandler {
             filter_invented_text: true,
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: wrapped.clone(),
@@ -2905,6 +3119,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
         let retry = TranscriptionHandler {
             filter_invented_text: true,
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             store: store.clone(),
             audio_stores,
             transcriber: wrapped,
@@ -2946,6 +3163,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let asr_calls = Arc::new(AtomicUsize::new(0));
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let first = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -2978,6 +3198,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(saved, 0);
 
         let retry = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -3049,6 +3272,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let embed_calls = Arc::new(AtomicUsize::new(0));
         let first = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -3076,6 +3302,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(embed_calls.load(Ordering::SeqCst), 1);
 
         let retry = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -3155,6 +3384,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let diarize_calls = Arc::new(AtomicUsize::new(0));
         let embed_calls = Arc::new(AtomicUsize::new(0));
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -3238,6 +3470,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let job = queue_wav_audio_job(&store, &local, "stale").await;
         let embed_calls = Arc::new(AtomicUsize::new(0));
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
@@ -3541,6 +3776,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .await
             .unwrap();
         let handler = TrackEchoHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             store: store.clone(),
             audio_stores,
             config: sap_processing::EchoConfig::default(),
@@ -3710,6 +3948,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         .unwrap();
         let job = queue_local_audio_job(&store, &local, "invented").await;
         let handler = TranscriptionHandler {
+            settings: None,
+            slot_index: 0,
+            fallback_concurrency: None,
             filter_invented_text: true,
             store: store.clone(),
             audio_stores,

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::compliance::{ComplianceData, ComplianceRequirements};
 use crate::registry::{ModelBinding, ModelError, ModelRegistry, StageKind};
@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// Raw pipeline configuration parsed from TOML.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineSpec {
     /// ASR models and ROVER weights; the first model is also used for live previews.
@@ -36,7 +36,7 @@ pub struct PipelineSpec {
 }
 
 /// One ASR model entry in pipeline configuration.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct AsrSlotSpec {
     /// Manifest model id.
@@ -57,7 +57,7 @@ const fn default_weight() -> f32 {
 }
 
 /// One model sub-stage entry in pipeline configuration.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SubstageSpec {
     /// Manifest model id.
@@ -68,7 +68,7 @@ pub struct SubstageSpec {
 }
 
 /// Diarization configuration: either one combined model or all sub-stages.
-#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct DiarizationSpec {
     /// Combined diarization model id.

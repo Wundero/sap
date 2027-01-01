@@ -71,6 +71,8 @@ pub struct Config {
     pub audit: AuditConfig,
     pub cluster: Option<ClusterConfig>,
     pub tenant_default_limits: BTreeMap<String, i64>,
+    /// Setting keys or prefixes locked to this deployment file.
+    pub settings_locked: Vec<String>,
     pub gpu_worker: GpuWorkerConfig,
     pub health_bind: Option<SocketAddr>,
 }
@@ -326,7 +328,15 @@ struct FileConfig {
     #[serde(default)]
     tenants: TenantsFileConfig,
     #[serde(default)]
+    settings: SettingsFileConfig,
+    #[serde(default)]
     gpu_worker: GpuWorkerFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct SettingsFileConfig {
+    #[serde(default)]
+    locked: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -866,6 +876,13 @@ impl Config {
         }
         let cluster = build_cluster_config(file.cluster)?;
         let tenant_default_limits = build_tenant_default_limits(file.tenants.default_limits)?;
+        let settings_locked = build_settings_locked(file.settings.locked);
+        if let Some(entry) = settings_locked
+            .iter()
+            .find(|entry| !crate::settings::valid_lock_prefix(entry))
+        {
+            return Err(format!("settings.locked names unknown setting '{entry}'"));
+        }
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -954,6 +971,7 @@ impl Config {
             audit,
             cluster,
             tenant_default_limits,
+            settings_locked,
             gpu_worker,
             health_bind,
         })
@@ -1014,6 +1032,17 @@ fn build_tenant_default_limits(
         }
     }
     Ok(limits)
+}
+
+fn build_settings_locked(configured: Vec<String>) -> Vec<String> {
+    let mut locked = Vec::new();
+    for entry in configured {
+        let entry = entry.trim();
+        if !entry.is_empty() && !locked.iter().any(|existing| existing == entry) {
+            locked.push(entry.to_owned());
+        }
+    }
+    locked
 }
 
 fn build_audit(config: AuditFileConfig) -> Result<AuditConfig, String> {
@@ -1934,6 +1963,22 @@ mod tests {
         )
         .unwrap();
         assert!(build_tenant_default_limits(negative.tenants.default_limits).is_err());
+    }
+
+    #[test]
+    fn parses_locked_runtime_settings_from_file() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [settings]
+            locked = ["worker.qa_flag_threshold", " compliance ", "worker.qa_flag_threshold"]
+            "#,
+        )
+        .unwrap();
+        let locked = build_settings_locked(config.settings.locked);
+        assert_eq!(locked, vec!["worker.qa_flag_threshold", "compliance"]);
+        assert!(crate::settings::valid_lock_prefix(&locked[0]));
+        assert!(crate::settings::valid_lock_prefix(&locked[1]));
+        assert!(!crate::settings::valid_lock_prefix("database.url"));
     }
 
     #[test]

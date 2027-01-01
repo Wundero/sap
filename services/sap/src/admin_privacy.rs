@@ -133,6 +133,94 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
             "last_used_at",
         ],
     ),
+    (
+        "AdminSettingsAlert",
+        &[
+            "id",
+            "node_id",
+            "attempted_version",
+            "last_good_version",
+            "error",
+            "created_at",
+        ],
+    ),
+    ("AdminSettingsCurrent", &["version", "settings", "locked"]),
+    ("AdminSettingsExport", &["version", "toml"]),
+    ("AdminSettingsHistory", &["versions", "next_cursor"]),
+    (
+        "AdminSettingsNodeStatus",
+        &[
+            "node_id",
+            "role",
+            "applied_version",
+            "last_good_version",
+            "last_error",
+            "reported_at",
+        ],
+    ),
+    (
+        "AdminSettingsSaved",
+        &[
+            "version",
+            "settings",
+            "validation",
+            "applied",
+            "apply_error",
+        ],
+    ),
+    (
+        "AdminSettingsStatus",
+        &["applied_version", "nodes", "alerts"],
+    ),
+    (
+        "AdminSettingsVersion",
+        &[
+            "version",
+            "after",
+            "before",
+            "author",
+            "reason",
+            "validation",
+            "restored_from",
+            "created_at",
+        ],
+    ),
+    (
+        "AdminTenantSettings",
+        &[
+            "tenant_id",
+            "limits",
+            "spend_reset_period",
+            "markup_bps",
+            "compliance_level",
+            "allowed_models",
+            "reason",
+            "updated_by",
+            "updated_at",
+        ],
+    ),
+    (
+        "DangerousChange",
+        &["loosens_compliance", "shortens_audit_retention"],
+    ),
+    ("SettingChange", &["key", "before", "after", "locked"]),
+    (
+        "ValidationOutcome",
+        &["valid", "errors", "warnings", "changes", "dangerous"],
+    ),
+    (
+        "TenantApiKeyInfo",
+        &[
+            "id",
+            "principal_id",
+            "role",
+            "scopes",
+            "expires_at",
+            "revoked_at",
+            "created_at",
+            "last_used_at",
+        ],
+    ),
     ("TenantApiKeyList", &["keys", "next_cursor"]),
     (
         "TenantInfo",
@@ -372,6 +460,31 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "checksum"
             | "active"
             | "passed"
+            | "version"
+            | "settings_version"
+            | "restored_from"
+            | "changed_keys"
+            | "dangerous"
+            | "loosens_compliance"
+            | "shortens_audit_retention"
+            | "applied"
+            | "apply_error"
+            | "limits"
+            | "spend_reset_period"
+            | "markup_bps"
+            | "compliance_level"
+            | "allowed_models"
+            | "reason"
+            | "updated_by"
+            | "concurrent_jobs"
+            | "concurrent_live_sessions"
+            | "uploaded_bytes_month"
+            | "processed_audio_seconds_month"
+            | "llm_tokens_month"
+            | "tts_characters_month"
+            | "stored_bytes"
+            | "ws_connections"
+            | "requests_per_minute"
     ) || (key == "name" && target_type == "tenant")
 }
 
@@ -429,6 +542,7 @@ pub(crate) fn sanitize_model_audit_parameters(parameters: &Value) -> Value {
         "window_ms",
         "invented_text_removed",
         "align_words",
+        "settings_version",
     ];
     let Some(object) = parameters.as_object() else {
         return Value::Object(Map::new());

@@ -145,9 +145,9 @@ pub(crate) async fn create_recording(
     )
     .map_err(ApiError::BadRequest)?;
     sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
-    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
@@ -382,6 +382,7 @@ pub(crate) async fn create_recording(
                     "destination": destination,
                     "media_type": media_type,
                     "policy": policy,
+                    "settings_version": policy.get("settings_version"),
                     "track_relationships": track_relationships,
                     "draft_mode": draft_mode,
                     "expected_size_bytes": expected_size_bytes,
@@ -667,6 +668,7 @@ pub(crate) async fn get_transcript(
     Ok(Json(json!({
         "recording_id": record.id,
         "status": snapshot["status"],
+        "settings_version": snapshot["settings_version"],
         "parts": snapshot["parts"].as_array().map(|parts| parts.iter().map(|part| json!({
             "stream_id": part["stream_id"],
             "channel_index": part["channel_index"],
@@ -697,6 +699,11 @@ pub(crate) async fn get_revisions(
     caller.require_resource(Action::TranscriptRead, ResourceKind::Recording, id)?;
     let owner = caller.owner()?;
     let record = require_recording(&state, owner, RecordingId(id)).await?;
+    let record_session_version = state
+        .store
+        .get_session(owner, record.session_id)
+        .await?
+        .and_then(|session| session.policy.get("settings_version").cloned());
     let history = state
         .store
         .list_final_transcript_history(owner, record.session_id)
@@ -727,7 +734,9 @@ pub(crate) async fn get_revisions(
             }));
         }
     }
-    Ok(Json(json!({"revisions": revisions})))
+    Ok(Json(
+        json!({"revisions": revisions, "settings_version": record_session_version}),
+    ))
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -965,7 +974,7 @@ pub(crate) async fn transcribe_again(
                 .get("compliance")
                 .is_some_and(|value| !value.is_null());
             if explicit_compliance {
-                crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+                crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
             } else {
                 if !policy.is_object() {
                     return Err(ApiError::BadRequest("policy must be a JSON object".into()));
@@ -978,9 +987,15 @@ pub(crate) async fn transcribe_again(
         }
     };
     sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
-    let requirements = state.compliance.requirements_for_policy(&policy);
+    let requirements = state.compliance.requirements_for_policy(&policy).await;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
+    if let Some(object) = policy.as_object_mut() {
+        object.insert(
+            "settings_version".into(),
+            json!(state.settings.applied_version().await),
+        );
+    }
     let Some(key) = key else {
         let jobs = state
             .store
@@ -1444,6 +1459,7 @@ pub(crate) async fn snapshot_with_echo(
         "destination": session.destination,
         "media_type": session.media_type,
         "policy": session.policy,
+        "settings_version": session.policy.get("settings_version"),
         "track_relationships": session.track_relationships,
         "draft_mode": session.draft_mode,
         "expected_size_bytes": record.expected_size_bytes,

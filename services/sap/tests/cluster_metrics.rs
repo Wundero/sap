@@ -58,6 +58,7 @@ async fn state(
         speech_second_check: Default::default(),
         filter_invented_text: true,
         audit: Default::default(),
+        settings: Default::default(),
     }
 }
 

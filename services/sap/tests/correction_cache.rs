@@ -125,6 +125,7 @@ async fn state(store: &Store, local: Arc<dyn AudioStore>) -> api::AppState {
         filter_invented_text: true,
         scheduling: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     }
 }
 

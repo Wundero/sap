@@ -92,6 +92,21 @@ is not permitted is filtered out rather than contacted.
 
 ## Promotion, rollback, and retired weights
 
+Record a passing gate result against the candidate manifest before promotion:
+
+```bash
+sap eval --golden eval/golden/golden-v1.json \
+  --candidate /srv/sap-eval/runs/candidate.json \
+  --current /srv/sap-eval/runs/current.json \
+  --thresholds eval/golden/thresholds.json \
+  --record --manifest /path/to/candidate.toml --database-url "$DATABASE_URL"
+```
+
+`--record` only writes gate evidence when the gate passed and stores the manifest's
+model id, version, weight checksum, golden commit, and sanitized report summary.
+Runtime settings and admin panels cannot select a newly bound model without a
+passing recorded gate.
+
 Publish candidate manifests as immutable `id` + `version` files, then promote the
 active manifest for a model:
 
@@ -101,9 +116,9 @@ sap models list --model qwen3-asr
 sap models rollback --model qwen3-asr --manifest-dir /models
 ```
 
-Promotion and rollback validate and record the manifest in `model_versions`
-(Postgres) and atomically rewrite the model's active manifest file in the manifest
-directory. The runtime reload notices the change and builds a new immutable snapshot
+Promotion refuses a manifest with no passing recorded evaluation gate and then
+validates and records the manifest in `model_versions` (Postgres) and atomically
+rewrites the model's active manifest file in the manifest directory. The runtime reload notices the change and builds a new immutable snapshot
 for new sessions; existing live sessions and their transcriber stay on the snapshot
 they captured at start. Rollback restores the most recently retired manifest version.
 

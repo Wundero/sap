@@ -32,6 +32,16 @@ pub async fn promote(
     })?;
     let manifest = ModelManifest::load(candidate_path).map_err(|error| error.to_string())?;
     let checksum = manifest.binding().checksum;
+    if !store
+        .model_evaluation_gate_passed(&manifest.id, &manifest.version, &checksum)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Err(format!(
+            "model '{}' version '{}' has no passing evaluation gate; run `sap eval --record --manifest <candidate.toml>` first",
+            manifest.id, manifest.version
+        ));
+    }
     let target = Mutex::new(None);
     let promotion = store
         .activate_model_version_then(
@@ -79,6 +89,16 @@ pub async fn promote_manifest(
 ) -> Result<LifecycleOutcome, String> {
     let manifest = ModelManifest::parse(manifest_toml).map_err(|error| error.to_string())?;
     let checksum = manifest.binding().checksum;
+    if !store
+        .model_evaluation_gate_passed(&manifest.id, &manifest.version, &checksum)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Err(format!(
+            "model '{}' version '{}' has no passing evaluation gate; run `sap eval --record --manifest <candidate.toml>` first",
+            manifest.id, manifest.version
+        ));
+    }
     let target = Mutex::new(None);
     let promotion = store
         .activate_model_version_then(
@@ -252,6 +272,19 @@ sha256 = "{checksum}"
         let second = manifest_toml(&model_id, "1.1.0", &second_checksum);
         std::fs::write(&first_path, &first).unwrap();
         std::fs::write(&second_path, &second).unwrap();
+        for (version, checksum) in [("1.0.0", &first_checksum), ("1.1.0", &second_checksum)] {
+            store
+                .record_model_evaluation_gate(
+                    &model_id,
+                    version,
+                    checksum,
+                    "golden-test",
+                    true,
+                    &serde_json::json!({"passed": true}),
+                )
+                .await
+                .unwrap();
+        }
 
         let outcome = promote(&store, &first_path, &manifest_dir).await.unwrap();
         assert_eq!(outcome.promotion.active.version, "1.0.0");
@@ -286,6 +319,39 @@ sha256 = "{checksum}"
     }
 
     #[tokio::test]
+    async fn promotion_requires_passing_evaluation_gate() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+        let store = Store::connect(&url).await.unwrap();
+        let root =
+            std::env::temp_dir().join(format!("sap-lifecycle-gate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_id = format!("lifecycle-gate-{}", uuid::Uuid::new_v4().simple());
+        let checksum = "d".repeat(64);
+        let candidate = root.join("candidate.toml");
+        std::fs::write(&candidate, manifest_toml(&model_id, "1.0.0", &checksum)).unwrap();
+        let manifest_dir = root.join("manifests");
+        std::fs::create_dir_all(&manifest_dir).unwrap();
+        let error = promote(&store, &candidate, &manifest_dir)
+            .await
+            .unwrap_err();
+        assert!(error.contains("evaluation gate"), "{error}");
+        store
+            .record_model_evaluation_gate(
+                &model_id,
+                "1.0.0",
+                &checksum,
+                "golden-test",
+                true,
+                &serde_json::json!({"passed": true}),
+            )
+            .await
+            .unwrap();
+        promote(&store, &candidate, &manifest_dir).await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn lifecycle_file_errors_do_not_commit_db_state() {
         let url = std::env::var("TEST_DATABASE_URL")
             .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
@@ -302,6 +368,19 @@ sha256 = "{checksum}"
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(&first_path, &first).unwrap();
         std::fs::write(&second_path, &second).unwrap();
+        for (version, checksum) in [("1.0.0", &first_checksum), ("1.1.0", &second_checksum)] {
+            store
+                .record_model_evaluation_gate(
+                    &model_id,
+                    version,
+                    checksum,
+                    "golden-test",
+                    true,
+                    &serde_json::json!({"passed": true}),
+                )
+                .await
+                .unwrap();
+        }
 
         let promote_dir = root.join("promote");
         std::fs::create_dir_all(&promote_dir).unwrap();

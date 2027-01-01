@@ -330,9 +330,16 @@ impl ForwardHandler for SessionForwardHandler {
                 else {
                     return Ok(());
                 };
-                let requirements = state.compliance.requirements_for_policy(&session.policy);
-                if let Err(error) =
-                    crate::compliance::validate_backends(&state, &requirements).await
+                let requirements = state
+                    .compliance
+                    .requirements_for_policy(&session.policy)
+                    .await;
+                if let Err(error) = crate::compliance::validate_backends(
+                    &state,
+                    Some(owner.tenant_id),
+                    &requirements,
+                )
+                .await
                 {
                     let _ = crate::session::send(
                         &mut socket,
@@ -403,9 +410,16 @@ impl ForwardHandler for SessionForwardHandler {
                     .await;
                     return Ok(());
                 }
-                let requirements = state.compliance.requirements_for_policy(&session.policy);
-                if let Err(error) =
-                    crate::compliance::validate_backends(&state, &requirements).await
+                let requirements = state
+                    .compliance
+                    .requirements_for_policy(&session.policy)
+                    .await;
+                if let Err(error) = crate::compliance::validate_backends(
+                    &state,
+                    Some(owner.tenant_id),
+                    &requirements,
+                )
+                .await
                 {
                     let _ = crate::session::send(
                         &mut socket,
@@ -475,9 +489,16 @@ impl ForwardHandler for SessionForwardHandler {
                     .await;
                     return Ok(());
                 }
-                let requirements = state.compliance.requirements_for_policy(&session.policy);
-                if let Err(error) =
-                    crate::compliance::validate_backends(&state, &requirements).await
+                let requirements = state
+                    .compliance
+                    .requirements_for_policy(&session.policy)
+                    .await;
+                if let Err(error) = crate::compliance::validate_backends(
+                    &state,
+                    Some(owner.tenant_id),
+                    &requirements,
+                )
+                .await
                 {
                     let _ = crate::session::send(
                         &mut socket,

@@ -25,7 +25,8 @@ pub const DEFAULT_LOUD_FRAME_SHARE: f32 = 0.75;
 const FLOOR_PERCENTILE: f32 = 0.1;
 
 /// Configurable thresholds for the loudness second check.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct LoudnessConfig {
     /// Lowest quiet-window floor that enables the second check, in dBFS.
     pub raised_floor_db: f32,

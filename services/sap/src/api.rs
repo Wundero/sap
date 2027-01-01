@@ -40,8 +40,35 @@ pub struct AppState {
     pub speech_second_check: sap_processing::LoudnessConfig,
     pub filter_invented_text: bool,
     pub audit: crate::config::AuditConfig,
+    pub settings: crate::settings::SettingsRuntime,
     pub scheduling: Arc<crate::scheduling::SchedulingState>,
     pub shutdown: crate::shutdown::Shutdown,
+}
+
+impl AppState {
+    /// Returns the effective invented-text filter flag for new work.
+    pub async fn effective_filter_invented_text(&self) -> bool {
+        self.settings
+            .filter_invented_text(self.filter_invented_text)
+            .await
+    }
+
+    /// Returns effective loudness second-check thresholds for new work.
+    pub async fn effective_speech_second_check(&self) -> sap_processing::LoudnessConfig {
+        self.settings.second_check(self.speech_second_check).await
+    }
+
+    /// Returns the effective QA review threshold for new work.
+    pub async fn effective_qa_flag_threshold(&self) -> f64 {
+        self.settings.qa_flag_threshold(0.7).await
+    }
+
+    /// Returns effective echo thresholds for new work.
+    pub async fn effective_echo_config(&self) -> sap_processing::EchoConfig {
+        self.settings
+            .echo_config(sap_processing::EchoConfig::default())
+            .await
+    }
 }
 
 macro_rules! register_routes {
@@ -311,6 +338,25 @@ fn register_admin_protected_routes(
             post: crate::admin_ops::rollback_admin_model
         ],
         "/v1/admin/cluster" => [get: crate::admin_ops::get_admin_cluster_state],
+        "/v1/admin/settings" => [
+            get: crate::admin_settings::get_settings,
+            post: crate::admin_settings::save_settings
+        ],
+        "/v1/admin/settings/preview" => [post: crate::admin_settings::preview_settings],
+        "/v1/admin/settings/restore/{version}" => [
+            post: crate::admin_settings::restore_settings
+        ],
+        "/v1/admin/settings/history" => [get: crate::admin_settings::list_settings_history],
+        "/v1/admin/settings/history/{version}" => [
+            get: crate::admin_settings::get_settings_version
+        ],
+        "/v1/admin/settings/export" => [get: crate::admin_settings::export_settings],
+        "/v1/admin/settings/status" => [get: crate::admin_settings::settings_status],
+        "/v1/admin/tenants/{tenant_id}/settings" => [
+            get: crate::admin_settings::get_tenant_settings,
+            put: crate::admin_settings::put_tenant_settings,
+            delete: crate::admin_settings::delete_tenant_settings
+        ],
     )
 }
 
@@ -344,6 +390,10 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
     let router = Router::new().merge(public).merge(protected);
     let router = attach_docs(router, true)
         .layer(CorsLayer::very_permissive())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            report_settings_version,
+        ))
         .with_state(state);
     (router, inventory)
 }
@@ -361,6 +411,10 @@ pub fn router_without_admin(state: AppState) -> Router {
     let router = Router::new().merge(public).merge(protected);
     attach_docs(router, false)
         .layer(CorsLayer::very_permissive())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            report_settings_version,
+        ))
         .with_state(state)
 }
 
@@ -375,7 +429,26 @@ pub fn admin_router(state: AppState) -> Router {
         .route("/ready", get(ready));
     attach_docs(router, true)
         .layer(CorsLayer::very_permissive())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            report_settings_version,
+        ))
         .with_state(state)
+}
+
+async fn report_settings_version(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let version = state.settings.applied_version().await;
+    if let Ok(value) = HeaderValue::from_str(&version.to_string()) {
+        response
+            .headers_mut()
+            .insert("x-sap-settings-version", value);
+    }
+    response
 }
 
 fn apply_reported_actor(
@@ -651,8 +724,8 @@ async fn upload_audio(
         return Err(ApiError::Forbidden);
     }
     let mut policy = json!({});
-    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
+    crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
     let mut audit_records =
         crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None).await?;
     let content_length = headers
@@ -812,9 +885,9 @@ async fn create_job(
         request.policy
     };
     sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
-    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
     let mut audit_records =
         crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None).await?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
@@ -952,6 +1025,8 @@ pub(crate) enum ApiError {
     #[error("forbidden")]
     Forbidden,
     #[error("{0}")]
+    ForbiddenMessage(String),
+    #[error("{0}")]
     BadRequest(String),
     #[error("{0}")]
     Conflict(String),
@@ -1060,6 +1135,7 @@ impl IntoResponse for ApiError {
                 let (status, message) = match other {
                     Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_owned()),
                     Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_owned()),
+                    Self::ForbiddenMessage(message) => (StatusCode::FORBIDDEN, message),
                     Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
                     Self::Conflict(message) => (StatusCode::CONFLICT, message),
                     Self::NotFound(message) => (StatusCode::NOT_FOUND, message),

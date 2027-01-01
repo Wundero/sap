@@ -93,20 +93,27 @@ export {
   LocalModelRegistry,
   LocalTranscriptionSession,
   PINNED_MODEL_FILES,
+  ModelAssetError,
   builtInModels,
   fromPcmStream,
   fromSegmentFunction,
   fromStreamFunction,
+  createDirectAssetResolver,
   createProxyAssetResolver,
   detectWebGpuCapability,
   loadCactusWhistle,
   loadMoonshineModel,
   loadParakeetModel,
+  requestPersistentModelStorage,
 } from "./local";
 export type {
   BuiltInLoaderOptions,
+  DirectAssetResolverConfig,
+  DirectAssetResolverOptions,
   LocalModelAssetResolver,
   LocalModelDescriptor,
+  ModelAssetErrorCode,
+  ModelAssetErrorInit,
   ProxyAssetResolverConfig,
   ProxyAssetResolverOptions,
   LocalModelLoadContext,
@@ -121,6 +128,17 @@ export type {
   SegmentTranscriberFn,
   StreamTranscriberFn,
 } from "./local";
+export {
+  MODEL_CATALOG,
+  catalogAsset,
+  catalogAssetLicense,
+  catalogModel,
+} from "./model-catalog";
+export type {
+  ModelCatalogAsset,
+  ModelCatalogEntry,
+  ModelCatalogLicense,
+} from "./model-catalog";
 export type {
   AudioCodec,
   DeliveryErrorCode,

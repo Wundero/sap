@@ -64,8 +64,8 @@ def validate_entry(entry: dict, label: str, pack: bool) -> None:
             raise ValueError(f"{label}.languages must be a non-empty list of codes")
     else:
         name = validate_component(entry.get("name"), f"{label}.name")
-        if not name.endswith((".onnx", ".tpar")):
-            raise ValueError(f"{label}.name must end in .onnx or .tpar")
+        if not name.endswith((".onnx", ".tpar", ".bin")):
+            raise ValueError(f"{label}.name must end in .onnx, .tpar, or .bin")
         validate_component(entry.get("archive"), f"{label}.archive")
     url = entry.get("url")
     if not isinstance(url, str) or not url.strip():

@@ -9,7 +9,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -19,6 +19,10 @@ const UPLOAD_HEADER_SIZE = 48;
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(here, "..", "..");
 const repositoryRoot = resolve(packageRoot, "..", "..");
+const directModelRoot = resolve(here, "fixtures", "direct-model");
+const directModelRaw = readFileSync(resolve(directModelRoot, "model.bin"));
+const directModelGzip = readFileSync(resolve(directModelRoot, "model.bin.gz"));
+const directRequestCounts = new Map<string, number>();
 
 function modelDir(env: string): string | null {
   const configured = process.env[env];
@@ -40,6 +44,97 @@ function onDeviceModelDir(modelId: string): string | null {
     default:
       return null;
   }
+}
+
+function serveDirectMirror(path: string): Response {
+  const name = decodeURIComponent(path.slice("/direct-mirror/".length));
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Retry-After",
+    "Cache-Control": "no-store",
+  };
+  if (name === "missing.bin") {
+    return new Response("missing", { status: 404, headers });
+  }
+  if (name.startsWith("always-429")) {
+    return new Response("slow down", {
+      status: 429,
+      headers: { ...headers, "Retry-After": "0" },
+    });
+  }
+  if (name.startsWith("flaky-429")) {
+    const count = (directRequestCounts.get(name) ?? 0) + 1;
+    directRequestCounts.set(name, count);
+    if (count === 1) {
+      return new Response("slow down", {
+        status: 429,
+        headers: { ...headers, "Retry-After": "0" },
+      });
+    }
+    return new Response(directModelRaw, {
+      status: 200,
+      headers: {
+        ...headers,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(directModelRaw.length),
+      },
+    });
+  }
+  if (name.startsWith("slow-")) {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024));
+        timer = setInterval(() => {
+          try {
+            controller.enqueue(new Uint8Array(1024));
+          } catch {
+            if (timer !== undefined) clearInterval(timer);
+          }
+        }, 50);
+      },
+      cancel() {
+        if (timer !== undefined) clearInterval(timer);
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { ...headers, "Content-Type": "application/octet-stream" },
+    });
+  }
+  if (name === "wrong.bin") {
+    const wrong = new Uint8Array(directModelRaw);
+    wrong[0] = wrong[0]! ^ 0xff;
+    return new Response(wrong, {
+      status: 200,
+      headers: {
+        ...headers,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(wrong.length),
+      },
+    });
+  }
+  if (name === "model.bin" || name === "plain.bin") {
+    return new Response(directModelRaw, {
+      status: 200,
+      headers: {
+        ...headers,
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(directModelRaw.length),
+      },
+    });
+  }
+  if (name === "pack.tzf.gz" || name === "model.bin.gz") {
+    return new Response(directModelGzip, {
+      status: 200,
+      headers: {
+        ...headers,
+        "Content-Type": "application/gzip",
+        "Content-Length": String(directModelGzip.length),
+      },
+    });
+  }
+  return new Response("not found", { status: 404, headers });
 }
 
 function serveOnDeviceModel(modelId: string, file: string): Response | null {
@@ -812,10 +907,15 @@ function withIsolation(response: Response): Response {
   });
 }
 
+function shouldIsolate(url: URL): boolean {
+  return !url.pathname.startsWith("/direct-mirror/") && !url.searchParams.has("no-coi");
+}
+
 async function routeRequest(request: Request, server: any): Promise<Response | undefined> {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/__health") return new Response("ok");
+  if (path.startsWith("/direct-mirror/")) return serveDirectMirror(path);
   if (path === "/__model-available") {
     const modelPath = whistleModelPath();
     return Response.json({
@@ -860,8 +960,10 @@ async function routeRequest(request: Request, server: any): Promise<Response | u
 const server = Bun.serve({
   port: PORT,
   async fetch(request, server) {
+    const url = new URL(request.url);
     const response = await routeRequest(request, server);
-    return response === undefined ? undefined : withIsolation(response);
+    if (response === undefined) return undefined;
+    return shouldIsolate(url) ? withIsolation(response) : response;
   },
   websocket: {
     open(ws) {

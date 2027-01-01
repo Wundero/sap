@@ -1,0 +1,91 @@
+/** Generated model catalog types, lookup helpers, and licence metadata. */
+
+import { MODEL_CATALOG as GENERATED_MODEL_CATALOG } from "./model-catalog.generated";
+
+/** One pinned model asset from the generated catalog. */
+export interface ModelCatalogAsset {
+  /** Canonical runtime file name requested by loaders. */
+  name: string;
+  /** Immutable download URL for the stored file (gzip archive when compressed). */
+  url: string;
+  /** SHA-256 of the stored/downloaded bytes. */
+  sha256: string;
+  /** Byte length of the stored/downloaded file. */
+  sizeBytes: number;
+  /** Expected media type when served. */
+  mediaType: string;
+  /** Archive filename when it differs from the runtime `name`. */
+  downloadName?: string;
+  /** Compression applied to the stored file. */
+  compression?: "gzip";
+  /** SHA-256 of the runtime bytes after compression is removed. */
+  runtimeSha256?: string;
+  /** Byte length of the runtime bytes after compression is removed. */
+  runtimeSizeBytes?: number;
+  /** Per-asset licence override (for example MIT Silero VAD). */
+  license?: string;
+  /** Per-asset attribution override. */
+  attribution?: string;
+}
+
+/** One model group in the generated catalog. */
+export interface ModelCatalogEntry {
+  id: string;
+  name: string;
+  version: string;
+  languages?: readonly string[];
+  detectsLanguage?: boolean;
+  /** SPDX licence identifier for the model or model group. */
+  license: string;
+  /** Required attribution text for the model or model group. */
+  attribution: string;
+  /** Upstream licence text URL, when available. */
+  licenseUrl?: string;
+  files: readonly ModelCatalogAsset[];
+}
+
+/** Licence metadata for a catalog asset, honoring per-asset overrides. */
+export interface ModelCatalogLicense {
+  license: string;
+  attribution: string;
+  licenseUrl?: string;
+}
+
+/** All pinned model assets generated from `config/*.json`. */
+export const MODEL_CATALOG: readonly ModelCatalogEntry[] = GENERATED_MODEL_CATALOG;
+
+const CATALOG_BY_ID = new Map(MODEL_CATALOG.map((entry) => [entry.id, entry]));
+
+/** Find a catalog entry by model id. */
+export function catalogModel(id: string): ModelCatalogEntry | undefined {
+  return CATALOG_BY_ID.get(id);
+}
+
+/** Find a catalog asset by model id and runtime or archive filename. */
+export function catalogAsset(modelId: string, path: string): ModelCatalogAsset | undefined {
+  const entry = CATALOG_BY_ID.get(modelId);
+  if (entry === undefined) return undefined;
+  return entry.files.find((file) => {
+    if (file.name === path || file.downloadName === path) return true;
+    try {
+      return new URL(file.url).pathname.endsWith(`/${path}`);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Read licence and attribution text for a model asset from the catalog. */
+export function catalogAssetLicense(
+  model: ModelCatalogEntry,
+  asset: ModelCatalogAsset,
+): ModelCatalogLicense {
+  const license = asset.license ?? model.license;
+  const attribution = asset.attribution ?? model.attribution;
+  const overridden = asset.license !== undefined || asset.attribution !== undefined;
+  return {
+    license,
+    attribution,
+    ...(!overridden && model.licenseUrl !== undefined ? { licenseUrl: model.licenseUrl } : {}),
+  };
+}

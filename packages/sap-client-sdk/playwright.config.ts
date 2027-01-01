@@ -70,12 +70,12 @@ export default defineConfig({
     },
     {
       name: "firefox",
-      testMatch: ["**/recordings.spec.ts"],
+      testMatch: ["**/recordings.spec.ts", "**/direct-assets.spec.ts"],
       use: { ...devices["Desktop Firefox"] },
     },
     {
       name: "webkit",
-      testMatch: ["**/recordings.spec.ts"],
+      testMatch: ["**/recordings.spec.ts", "**/direct-assets.spec.ts"],
       use: { ...devices["Desktop Safari"] },
     },
   ],

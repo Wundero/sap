@@ -1,6 +1,12 @@
 /** Opt-in on-device transcription registry, provider interfaces, and draft gating. */
 
 import type { CredentialProvider } from "./transport";
+import {
+  MODEL_CATALOG,
+  catalogModel,
+  type ModelCatalogAsset,
+  type ModelCatalogEntry,
+} from "./model-catalog";
 
 export type LocalLanguage = string;
 
@@ -11,6 +17,8 @@ export interface LocalModelDescriptor {
   detectsLanguage: boolean;
   sizeBytes?: number;
   license: string;
+  attribution?: string;
+  licenseUrl?: string;
   capabilities: {
     fast?: boolean;
     high?: boolean;
@@ -73,8 +81,15 @@ export interface LocalModelAssetResolver {
 /** One pinned model asset with its immutable integrity metadata. */
 export interface PinnedModelFile {
   name: string;
+  /** SHA-256 of the bytes returned by loaders (unpacked bytes for gzip assets). */
   sha256: string;
+  /** Byte size of the bytes returned by loaders. */
   sizeBytes: number;
+  compression?: "gzip";
+  downloadName?: string;
+  /** SHA-256 and size of the downloaded archive for compressed assets. */
+  downloadSha256?: string;
+  downloadSizeBytes?: number;
 }
 
 export interface BuiltInLoaderOptions {
@@ -360,179 +375,80 @@ export class LocalModelRegistry {
   }
 }
 
-/** Pinned asset lists mirror `config/on-device-models.json`; keep them in sync. */
-export const PINNED_MODEL_FILES: Readonly<Record<string, readonly PinnedModelFile[]>> = {
-  "cactus-whistle": [
-    {
-      name: "whistle.cact",
-      sha256: "b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb",
-      sizeBytes: 16_919_407,
-    },
-  ],
-  "moonshine-tiny": [
-    {
-      name: "adapter.ort",
-      sha256: "22ecc949e146c49667fda28d102d4e30749a107dc88a396292aa8f277ef1347c",
-      sizeBytes: 1_319_664,
-    },
-    {
-      name: "cross_kv.ort",
-      sha256: "143a36667b8d05fd9d04e8c337b7ee121f37ef299aea6b3d82bdb3d3401950b4",
-      sizeBytes: 1_287_544,
-    },
-    {
-      name: "decoder_kv.ort",
-      sha256: "8852553f312adb6c9aa4d17418015049b30f412209ee569d336548c0044627de",
-      sizeBytes: 32_583_720,
-    },
-    {
-      name: "encoder.ort",
-      sha256: "a8414e1a5dedf9f2093d7680601dd8a9b0433e7020260eafe0e370ead91134ca",
-      sizeBytes: 7_675_440,
-    },
-    {
-      name: "frontend.ort",
-      sha256: "271a563251f11e6311949530f8025ed4d345c5d69d4ac1efa74093779927d636",
-      sizeBytes: 8_324_920,
-    },
-    {
-      name: "streaming_config.json",
-      sha256: "74fe5ddebd63b17caf59e8a3b18c17547ff7bce1642050edbb1c3962674f8950",
-      sizeBytes: 509,
-    },
-    {
-      name: "tokenizer.bin",
-      sha256: "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d",
-      sizeBytes: 249_974,
-    },
-  ],
-  "moonshine-small": [
-    {
-      name: "adapter.ort",
-      sha256: "c665f742364febad597cc9ac1e0b341ffbee0e24a1466e2f3bde95e6e4771762",
-      sizeBytes: 2_870_368,
-    },
-    {
-      name: "cross_kv.ort",
-      sha256: "e2d3417144e9514055ebfefe8dcc4c0a55a55adcb8530435844c75c53e352bf6",
-      sizeBytes: 5_356_536,
-    },
-    {
-      name: "decoder_kv.ort",
-      sha256: "1a05465b1dd955858dfcbee039c0020fb5dd982b0f5094c34e61735d518d771b",
-      sizeBytes: 81_878_600,
-    },
-    {
-      name: "encoder.ort",
-      sha256: "2d4d973e91e8aca08c51e7e7efa28a46ab265b63d809d5294d18b86bcd85b993",
-      sizeBytes: 44_148_576,
-    },
-    {
-      name: "frontend.ort",
-      sha256: "d1be8145bc9ef3e8625bb7bcb7a5b2930eeb828c91d6c1897bc215d7de6f2b93",
-      sizeBytes: 30_984_520,
-    },
-    {
-      name: "streaming_config.json",
-      sha256: "26f02b6afb22d60871a5efd85c3d38e569cc0ddb6c5eb6e93d3260152ae8a47a",
-      sizeBytes: 512,
-    },
-    {
-      name: "tokenizer.bin",
-      sha256: "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d",
-      sizeBytes: 249_974,
-    },
-  ],
-  "parakeet-v3": [
-    {
-      name: "encoder-model.int4.onnx",
-      sha256: "df4f1e5ff7a3af4e9d4b7078055164b11005e5d8a4c100e67f583c23975f7a31",
-      sizeBytes: 390_929_172,
-    },
-    {
-      name: "decoder_joint-model.int8.onnx",
-      sha256: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
-      sizeBytes: 18_202_004,
-    },
-    {
-      name: "vocab.txt",
-      sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-      sizeBytes: 93_939,
-    },
-  ],
+function toPinnedModelFile(asset: ModelCatalogAsset): PinnedModelFile {
+  if (
+    asset.compression === "gzip" &&
+    asset.runtimeSha256 !== undefined &&
+    asset.runtimeSizeBytes !== undefined
+  ) {
+    return {
+      name: asset.name,
+      sha256: asset.runtimeSha256,
+      sizeBytes: asset.runtimeSizeBytes,
+      compression: "gzip",
+      ...(asset.downloadName === undefined ? {} : { downloadName: asset.downloadName }),
+      downloadSha256: asset.sha256,
+      downloadSizeBytes: asset.sizeBytes,
+    };
+  }
+  return { name: asset.name, sha256: asset.sha256, sizeBytes: asset.sizeBytes };
+}
+
+/** Pinned asset metadata derived from the generated catalog (`config/*.json`). */
+export const PINNED_MODEL_FILES: Readonly<Record<string, readonly PinnedModelFile[]>> =
+  Object.fromEntries(
+    MODEL_CATALOG.map((entry) => [entry.id, entry.files.map(toPinnedModelFile)]),
+  );
+
+const BUILT_IN_MODEL_IDS = [
+  "cactus-whistle",
+  "moonshine-tiny",
+  "moonshine-small",
+  "parakeet-v3",
+] as const;
+
+const BUILT_IN_MODEL_LOADERS: Readonly<
+  Record<
+    (typeof BUILT_IN_MODEL_IDS)[number],
+    Pick<LocalModelDescriptor, "capabilities" | "load">
+  >
+> = {
+  "cactus-whistle": {
+    capabilities: { fast: true, streaming: true },
+    load: (context) => loadCactusWhistle(context.assets, loaderOptions(context)),
+  },
+  "moonshine-tiny": {
+    capabilities: { fast: true, streaming: true },
+    load: (context) => loadMoonshineModel("tiny", context.assets, loaderOptions(context)),
+  },
+  "moonshine-small": {
+    capabilities: { high: true, streaming: true },
+    load: (context) => loadMoonshineModel("small", context.assets, loaderOptions(context)),
+  },
+  "parakeet-v3": {
+    capabilities: { high: true, streaming: false, webgpu: true },
+    load: (context) => loadParakeetModel(context.assets, loaderOptions(context)),
+  },
 };
 
 export function builtInModels(): LocalModelDescriptor[] {
-  // Matches nvidia/parakeet-tdt-0.6b-v3's 25 European languages.
-  const parakeetLanguages = [
-    "en",
-    "es",
-    "fr",
-    "de",
-    "bg",
-    "hr",
-    "cs",
-    "da",
-    "nl",
-    "et",
-    "fi",
-    "el",
-    "hu",
-    "it",
-    "lv",
-    "lt",
-    "mt",
-    "pl",
-    "pt",
-    "ro",
-    "sk",
-    "sl",
-    "sv",
-    "ru",
-    "uk",
-  ];
-  return [
-    {
-      id: "cactus-whistle",
-      name: "Cactus Whistle",
-      languages: ["en", "fr", "es", "de", "it", "nl", "pl"],
-      detectsLanguage: true,
-      sizeBytes: 16_919_407,
-      license: "Apache-2.0",
-      capabilities: { fast: true, streaming: true },
-      load: (context) => loadCactusWhistle(context.assets, loaderOptions(context)),
-    },
-    {
-      id: "moonshine-tiny",
-      name: "Moonshine Tiny Streaming",
-      languages: ["en"],
-      detectsLanguage: false,
-      sizeBytes: 51_441_771,
-      license: "MIT",
-      capabilities: { fast: true, streaming: true },
-      load: (context) => loadMoonshineModel("tiny", context.assets, loaderOptions(context)),
-    },
-    {
-      id: "moonshine-small",
-      name: "Moonshine Small Streaming",
-      languages: ["en"],
-      detectsLanguage: false,
-      sizeBytes: 165_489_086,
-      license: "MIT",
-      capabilities: { high: true, streaming: true },
-      load: (context) => loadMoonshineModel("small", context.assets, loaderOptions(context)),
-    },
-    {
-      id: "parakeet-v3",
-      name: "NVIDIA Parakeet TDT 0.6B v3",
-      languages: parakeetLanguages,
-      detectsLanguage: true,
-      sizeBytes: 409_225_115,
-      license: "CC-BY-4.0",
-      capabilities: { high: true, streaming: false, webgpu: true },
-      load: (context) => loadParakeetModel(context.assets, loaderOptions(context)),
-    },
-  ];
+  return BUILT_IN_MODEL_IDS.map((id) => {
+    const entry = catalogModel(id);
+    if (entry === undefined) throw new Error(`model catalog is missing built-in model '${id}'`);
+    const loader = BUILT_IN_MODEL_LOADERS[id];
+    return {
+      id: entry.id,
+      name: entry.name,
+      languages: [...(entry.languages ?? [])],
+      detectsLanguage: entry.detectsLanguage ?? false,
+      sizeBytes: entry.files.reduce((sum, file) => sum + file.sizeBytes, 0),
+      license: entry.license,
+      ...(entry.attribution === undefined ? {} : { attribution: entry.attribution }),
+      ...(entry.licenseUrl === undefined ? {} : { licenseUrl: entry.licenseUrl }),
+      capabilities: loader.capabilities,
+      load: loader.load,
+    };
+  });
 }
 
 function loaderOptions(context: LocalModelLoadContext): BuiltInLoaderOptions {
@@ -733,11 +649,60 @@ async function* singleFrame(frame: LocalPcmFrame): AsyncIterable<LocalPcmFrame> 
 }
 
 function directAssetsResolver(model: LocalModelDescriptor): LocalModelAssetResolver {
+  let resolver: LocalModelAssetResolver | undefined;
+  const resolve = (): LocalModelAssetResolver => {
+    resolver ??= createDirectAssetResolver(model.id);
+    return resolver;
+  };
   return {
     async url(path: string): Promise<string> {
-      throw new Error(`model '${model.id}' requires an asset resolver for ${path}`);
+      return resolve().url(path);
+    },
+    async bytes(path: string, options?: ModelAssetRequestOptions): Promise<ArrayBuffer> {
+      return resolve().bytes!(path, options);
     },
   };
+}
+
+/** Error codes raised while resolving or downloading a model asset. */
+export type ModelAssetErrorCode =
+  | "unknown_asset"
+  | "not_found"
+  | "rate_limited"
+  | "unauthorized"
+  | "http_error"
+  | "network"
+  | "offline"
+  | "checksum_mismatch"
+  | "size_mismatch"
+  | "decompression_failed";
+
+export interface ModelAssetErrorInit {
+  code: ModelAssetErrorCode;
+  status?: number;
+  modelId?: string;
+  file?: string;
+  retryAfterMs?: number;
+  cause?: unknown;
+}
+
+/** Typed model asset download error with actionable status and retry metadata. */
+export class ModelAssetError extends Error {
+  public readonly code: ModelAssetErrorCode;
+  public readonly status?: number;
+  public readonly modelId?: string;
+  public readonly file?: string;
+  public readonly retryAfterMs?: number;
+
+  public constructor(message: string, init: ModelAssetErrorInit) {
+    super(message, init.cause === undefined ? undefined : { cause: init.cause });
+    this.name = init.code === "unauthorized" ? "NotAllowedError" : "ModelAssetError";
+    this.code = init.code;
+    this.status = init.status;
+    this.modelId = init.modelId;
+    this.file = init.file;
+    this.retryAfterMs = init.retryAfterMs;
+  }
 }
 
 export interface ProxyAssetResolverOptions {
@@ -755,12 +720,49 @@ export interface ProxyAssetResolverOptions {
 
 export type ProxyAssetResolverConfig = typeof fetch | ProxyAssetResolverOptions;
 
+export interface DirectAssetResolverOptions {
+  /** Injectable fetch implementation. */
+  fetch?: typeof fetch;
+  /** Replace pinned hosts with a custom base URL or ordered list of base URLs. */
+  baseUrl?: string | readonly string[];
+  /** Fallback mirrors tried after the pinned/base URL fails. `{file}` is optional. */
+  mirrors?: readonly string[];
+  /** Cache verified model files in Cache Storage. Default true. */
+  cache?: boolean;
+  /** Cache Storage bucket name. Defaults to `sap-models-v1`. */
+  cacheName?: string;
+  /** Opt in to `navigator.storage.persist()` on first use. Default false. */
+  persist?: boolean;
+  /** Maximum polite retries for HTTP 429 per source. Default 3. */
+  maxRetries?: number;
+  /** Base delay for HTTP 429 retries when Retry-After is absent. Default 1000 ms. */
+  retryDelayMs?: number;
+  /** Injectable abortable sleep (test seam). */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** Override the generated catalog (test/custom model seam). */
+  catalog?: readonly ModelCatalogEntry[];
+}
+
+export type DirectAssetResolverConfig = typeof fetch | DirectAssetResolverOptions;
+
 const DEFAULT_MODEL_CACHE_NAME = "sap-models-v1";
 
+function abortError(signal?: AbortSignal): unknown {
+  return signal?.reason !== undefined
+    ? signal.reason
+    : new DOMException("The operation was aborted.", "AbortError");
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted !== true) return;
-  if (signal.reason !== undefined) throw signal.reason;
-  throw new DOMException("The operation was aborted.", "AbortError");
+  if (signal?.aborted === true) throw abortError(signal);
+}
+
+function isAbortedError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { name?: unknown }).name === "AbortError"
+  );
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
@@ -774,22 +776,44 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return hex;
 }
 
+interface VerifyModelAssetOptions {
+  label?: string;
+  context?: string;
+  modelId?: string;
+  file?: string;
+  plainError?: boolean;
+}
+
 async function verifyModelAssetBytes(
   bytes: Uint8Array,
   expectedSha256?: string,
   expectedSize?: number,
+  options: VerifyModelAssetOptions = {},
 ): Promise<void> {
+  const label = options.label ?? "model asset";
+  const suffix = options.context === undefined ? "" : ` for ${options.context}`;
+  const errorContext = {
+    ...(options.modelId === undefined ? {} : { modelId: options.modelId }),
+    ...(options.file === undefined ? {} : { file: options.file }),
+  };
+  const sizeMessage =
+    options.plainError === true
+      ? `${label} size mismatch: expected ${expectedSize} bytes, got ${bytes.byteLength}`
+      : `${label} size mismatch${suffix}: expected ${expectedSize} bytes, got ${bytes.byteLength}`;
   if (expectedSize !== undefined && bytes.byteLength !== expectedSize) {
-    throw new Error(
-      `model asset size mismatch: expected ${expectedSize} bytes, got ${bytes.byteLength}`,
-    );
+    throw options.plainError === true
+      ? new Error(sizeMessage)
+      : new ModelAssetError(sizeMessage, { code: "size_mismatch", ...errorContext });
   }
   if (expectedSha256 !== undefined) {
     const actual = await sha256Hex(bytes);
     if (actual.toLowerCase() !== expectedSha256.toLowerCase()) {
-      throw new Error(
-        `model asset checksum mismatch: expected ${expectedSha256}, got ${actual}`,
-      );
+      const message = options.plainError === true
+        ? `${label} checksum mismatch: expected ${expectedSha256}, got ${actual}`
+        : `${label} checksum mismatch${suffix}: expected ${expectedSha256}, got ${actual}`;
+      throw options.plainError === true
+        ? new Error(message)
+        : new ModelAssetError(message, { code: "checksum_mismatch", ...errorContext });
     }
   }
 }
@@ -804,6 +828,75 @@ async function openModelCache(cacheName: string): Promise<Cache | null> {
   }
 }
 
+function parseRetryAfter(value: string | null): number | undefined {
+  if (value === null || value.trim().length === 0) return undefined;
+  const seconds = Number(value.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(seconds * 1000, 60_000);
+  }
+  const date = Date.parse(value);
+  if (!Number.isNaN(date)) return Math.min(Math.max(0, date - Date.now()), 60_000);
+  return undefined;
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    try {
+      throwIfAborted(signal);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(abortError(signal));
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      reject(abortError(signal));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function decompressGzipAsset(bytes: Uint8Array, label: string): Promise<Uint8Array> {
+  const Decompression = globalThis.DecompressionStream;
+  if (typeof Decompression !== "function") {
+    throw new ModelAssetError(
+      `gzip decompression is unavailable for model asset ${label}`,
+      { code: "decompression_failed" },
+    );
+  }
+  try {
+    const stream = new Blob([Uint8Array.from(bytes)])
+      .stream()
+      .pipeThrough(new Decompression("gzip"));
+    const buffer = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buffer);
+  } catch (error) {
+    throw new ModelAssetError(
+      `failed to decompress gzip model asset ${label}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      { code: "decompression_failed", cause: error },
+    );
+  }
+}
+
+interface ModelAssetTransport {
+  direct?: boolean;
+  cacheKey?: string;
+  fetchInit?: RequestInit;
+  beforeNetwork?: () => void;
+}
+
 async function fetchModelAssetBytes(
   fetchImpl: typeof fetch,
   url: string,
@@ -811,13 +904,17 @@ async function fetchModelAssetBytes(
   request: ModelAssetRequestOptions,
   modelId: string,
   file: string,
+  transport: ModelAssetTransport = {},
 ): Promise<ArrayBuffer> {
   const signal = request.signal;
+  const context = `${modelId}/${file}`;
   const cacheName = request.cacheName ?? DEFAULT_MODEL_CACHE_NAME;
+  const cacheKey = transport.cacheKey ?? url;
   const cache = request.cache === false ? null : await openModelCache(cacheName);
+  throwIfAborted(signal);
   if (cache !== null) {
     try {
-      const cached = await cache.match(url);
+      const cached = await cache.match(cacheKey);
       if (cached !== undefined) {
         const buffer = await cached.arrayBuffer();
         try {
@@ -825,11 +922,14 @@ async function fetchModelAssetBytes(
             new Uint8Array(buffer),
             request.expectedSha256,
             request.expectedSize,
+            transport.direct === true
+              ? { context, modelId, file }
+              : { plainError: true },
           );
           request.onProgress?.(buffer.byteLength, buffer.byteLength);
           return buffer;
         } catch {
-          await cache.delete(url).catch(() => undefined);
+          await cache.delete(cacheKey).catch(() => undefined);
         }
       }
     } catch {
@@ -837,15 +937,83 @@ async function fetchModelAssetBytes(
     }
   }
   throwIfAborted(signal);
-  const response = await fetchImpl(url, { headers, signal });
-  if (!response.ok) {
-    const error = new Error(
-      `model asset ${modelId}/${file} request failed with HTTP ${response.status}`,
+  transport.beforeNetwork?.();
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      ...transport.fetchInit,
+      ...(Object.keys(headers).length === 0 ? {} : { headers }),
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted === true) throw abortError(signal);
+    if (error instanceof ModelAssetError || isAbortedError(error)) throw error;
+    if (transport.direct !== true) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new ModelAssetError(
+      `model asset ${context} network request failed: ${detail}; check connectivity or configure a mirror`,
+      { code: "network", modelId, file, cause: error },
     );
-    error.name = response.status === 401 || response.status === 403 ? "NotAllowedError" : "Error";
-    throw error;
   }
+  if (!response.ok) {
+    const status = response.status;
+    if (transport.direct !== true) {
+      const error = new Error(
+        `model asset ${modelId}/${file} request failed with HTTP ${status}`,
+      );
+      error.name =
+        status === 401 || status === 403 ? "NotAllowedError" : "Error";
+      throw error;
+    }
+    if (status === 404) {
+      throw new ModelAssetError(
+        `model asset ${context} was not found (HTTP 404); check the model catalog or configure a mirror`,
+        { code: "not_found", status, modelId, file },
+      );
+    }
+    if (status === 429) {
+      const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
+      throw new ModelAssetError(
+        `model asset ${context} was rate limited (HTTP 429); retry later or configure a mirror`,
+        {
+          code: "rate_limited",
+          status,
+          modelId,
+          file,
+          ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+        },
+      );
+    }
+    throw new ModelAssetError(
+      `model asset ${context} request failed with HTTP ${status}`,
+      {
+        code: status === 401 || status === 403 ? "unauthorized" : "http_error",
+        status,
+        modelId,
+        file,
+      },
+    );
+  }
+  const sizeMismatch = (actual: number): Error => {
+    if (transport.direct === true) {
+      return new ModelAssetError(
+        `model asset size mismatch for ${context}: expected ${request.expectedSize} bytes, got ${actual}`,
+        { code: "size_mismatch", modelId, file },
+      );
+    }
+    return new Error(
+      `model asset size mismatch: expected ${request.expectedSize} bytes, got ${actual}`,
+    );
+  };
   const headerLength = Number.parseInt(response.headers.get("content-length") ?? "", 10);
+  if (
+    request.expectedSize !== undefined &&
+    Number.isFinite(headerLength) &&
+    headerLength > request.expectedSize
+  ) {
+    await response.body?.cancel().catch(() => undefined);
+    throw sizeMismatch(headerLength);
+  }
   const total =
     Number.isFinite(headerLength) && headerLength > 0 ? headerLength : request.expectedSize;
   let buffer: ArrayBuffer;
@@ -862,14 +1030,30 @@ async function fetchModelAssetBytes(
         const { done, value } = await reader.read();
         if (done) break;
         if (value !== undefined) {
-          chunks.push(value);
           loaded += value.byteLength;
+          if (request.expectedSize !== undefined && loaded > request.expectedSize) {
+            await reader.cancel().catch(() => undefined);
+            throw sizeMismatch(loaded);
+          }
+          chunks.push(value);
           request.onProgress?.(loaded, total);
         }
       }
     } catch (error) {
       await reader.cancel().catch(() => undefined);
-      throw error;
+      if (signal?.aborted === true) throw abortError(signal);
+      if (
+        transport.direct !== true ||
+        error instanceof ModelAssetError ||
+        isAbortedError(error)
+      ) {
+        throw error;
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new ModelAssetError(
+        `model asset ${context} download failed: ${detail}; check connectivity or configure a mirror`,
+        { code: "network", modelId, file, cause: error },
+      );
     }
     const bytes = new Uint8Array(loaded);
     let offset = 0;
@@ -880,11 +1064,16 @@ async function fetchModelAssetBytes(
     buffer = bytes.buffer;
   }
   throwIfAborted(signal);
-  await verifyModelAssetBytes(new Uint8Array(buffer), request.expectedSha256, request.expectedSize);
+  await verifyModelAssetBytes(
+    new Uint8Array(buffer),
+    request.expectedSha256,
+    request.expectedSize,
+    transport.direct === true ? { context, modelId, file } : { plainError: true },
+  );
   if (cache !== null) {
     try {
       await cache.put(
-        url,
+        cacheKey,
         new Response(buffer.slice(0), {
           headers: { "Content-Type": "application/octet-stream" },
         }),
@@ -894,6 +1083,216 @@ async function fetchModelAssetBytes(
     }
   }
   return buffer;
+}
+
+/** Opt in to persistent browser storage for cached model files. */
+export async function requestPersistentModelStorage(): Promise<boolean> {
+  const navigatorLike = globalThis.navigator as
+    | { storage?: { persist?: () => Promise<boolean> } }
+    | undefined;
+  const storage = navigatorLike?.storage;
+  if (storage === undefined || typeof storage.persist !== "function") {
+    return false;
+  }
+  const persist = storage.persist;
+  try {
+    return (await persist.call(storage)) === true;
+  } catch {
+    return false;
+  }
+}
+
+function findCatalogAsset(
+  entry: ModelCatalogEntry,
+  path: string,
+): ModelCatalogAsset | undefined {
+  return entry.files.find((file) => {
+    if (file.name === path || file.downloadName === path) return true;
+    try {
+      return new URL(file.url).pathname.endsWith(`/${path}`);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function mirrorAssetUrl(baseUrl: string, asset: ModelCatalogAsset): string {
+  const file = asset.downloadName ?? asset.name;
+  const base = baseUrl.replace(/\/+$/, "");
+  if (base.includes("{file}")) {
+    return base.replaceAll("{file}", encodeURIComponent(file));
+  }
+  return `${base}/${encodeURIComponent(file)}`;
+}
+
+/** Direct public-host model asset resolver; sends no sap credentials or custom headers. */
+export function createDirectAssetResolver(
+  modelId: string,
+  config: DirectAssetResolverConfig = globalThis.fetch,
+): LocalModelAssetResolver {
+  const options: DirectAssetResolverOptions =
+    typeof config === "function" ? { fetch: config } : config;
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const catalog = options.catalog ?? MODEL_CATALOG;
+  const entry = catalog.find((model) => model.id === modelId);
+  if (entry === undefined) {
+    throw new ModelAssetError(`unknown direct-download model '${modelId}'`, {
+      code: "unknown_asset",
+      modelId,
+    });
+  }
+  let persistPromise: Promise<boolean> | undefined;
+  const sourceUrlsFor = (asset: ModelCatalogAsset): string[] => {
+    const customBase =
+      typeof options.baseUrl === "string"
+        ? [options.baseUrl]
+        : options.baseUrl !== undefined && options.baseUrl.length > 0
+          ? [...options.baseUrl]
+          : [];
+    const urls =
+      customBase.length > 0
+        ? customBase.map((base) => mirrorAssetUrl(base, asset))
+        : [asset.url];
+    for (const mirror of options.mirrors ?? []) {
+      urls.push(mirrorAssetUrl(mirror, asset));
+    }
+    return [...new Set(urls)];
+  };
+  const requireAsset = (path: string): ModelCatalogAsset => {
+    const asset = findCatalogAsset(entry, path);
+    if (asset !== undefined) return asset;
+    throw new ModelAssetError(
+      `model '${modelId}' has no catalog asset '${path}'`,
+      { code: "unknown_asset", modelId, file: path },
+    );
+  };
+  return {
+    async url(path: string): Promise<string> {
+      const asset = requireAsset(path);
+      return sourceUrlsFor(asset)[0]!;
+    },
+    async bytes(path: string, request: ModelAssetRequestOptions = {}): Promise<ArrayBuffer> {
+      const asset = requireAsset(path);
+      const signal = request.signal;
+      throwIfAborted(signal);
+      if (options.persist === true) {
+        persistPromise ??= requestPersistentModelStorage();
+        await persistPromise;
+        throwIfAborted(signal);
+      }
+      const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? 3));
+      const retryDelayMs = Math.max(0, options.retryDelayMs ?? 1000);
+      const sleep = options.sleep ?? abortableSleep;
+      const callerOnProgress = request.onProgress;
+      const runtimeSize = asset.runtimeSizeBytes;
+      const reportProgress =
+        callerOnProgress === undefined
+          ? undefined
+          : asset.compression === "gzip" && runtimeSize !== undefined
+            ? (loaded: number, total: number | undefined): void => {
+                const compressedTotal =
+                  total !== undefined && total > 0 ? total : asset.sizeBytes;
+                const mapped =
+                  compressedTotal > 0
+                    ? Math.min(runtimeSize, Math.round((loaded / compressedTotal) * runtimeSize))
+                    : 0;
+                callerOnProgress(mapped, runtimeSize);
+              }
+            : callerOnProgress;
+      const baseRequest: ModelAssetRequestOptions = {
+        ...request,
+        cache: request.cache ?? options.cache,
+        cacheName: request.cacheName ?? options.cacheName,
+        expectedSha256: asset.sha256,
+        expectedSize: asset.sizeBytes,
+        ...(reportProgress === undefined ? {} : { onProgress: reportProgress }),
+      };
+      const transport: ModelAssetTransport = {
+        direct: true,
+        cacheKey: asset.url,
+        fetchInit: { credentials: "omit", mode: "cors" },
+        beforeNetwork: () => {
+          const online = (globalThis.navigator as { onLine?: boolean } | undefined)?.onLine;
+          if (online === false) {
+            throw new ModelAssetError(
+              `model asset ${modelId}/${path} cannot be downloaded offline and is not in Cache Storage; reconnect or configure a mirror`,
+              { code: "offline", modelId, file: path },
+            );
+          }
+        },
+      };
+      let raw: ArrayBuffer | undefined;
+      let lastError: unknown;
+      for (const sourceUrl of sourceUrlsFor(asset)) {
+        let attempt = 0;
+        for (;;) {
+          throwIfAborted(signal);
+          try {
+            raw = await fetchModelAssetBytes(
+              fetchImpl,
+              sourceUrl,
+              {},
+              baseRequest,
+              modelId,
+              path,
+              transport,
+            );
+            break;
+          } catch (error) {
+            if (signal?.aborted === true) throw abortError(signal);
+            if (isAbortedError(error)) throw error;
+            if (
+              error instanceof ModelAssetError &&
+              error.code === "rate_limited" &&
+              attempt < maxRetries
+            ) {
+              const delayMs = error.retryAfterMs ?? retryDelayMs * 2 ** attempt;
+              attempt += 1;
+              await sleep(delayMs, signal);
+              continue;
+            }
+            lastError = error;
+            break;
+          }
+        }
+        if (raw !== undefined) break;
+      }
+      if (raw === undefined) {
+        if (lastError instanceof Error) throw lastError;
+        throw new ModelAssetError(`model asset ${modelId}/${path} could not be downloaded`, {
+          code: "network",
+          modelId,
+          file: path,
+        });
+      }
+      let bytes: Uint8Array = new Uint8Array(raw);
+      if (asset.compression === "gzip") {
+        if (asset.runtimeSha256 === undefined || asset.runtimeSizeBytes === undefined) {
+          throw new ModelAssetError(
+            `model asset ${modelId}/${path} catalog is missing unpacked checksum metadata`,
+            { code: "decompression_failed", modelId, file: path },
+          );
+        }
+        bytes = await decompressGzipAsset(bytes, `${modelId}/${path}`);
+        await verifyModelAssetBytes(
+          bytes,
+          asset.runtimeSha256,
+          asset.runtimeSizeBytes,
+          { label: "model asset unpacked", context: `${modelId}/${path}`, modelId, file: path },
+        );
+      }
+      if (request.expectedSha256 !== undefined || request.expectedSize !== undefined) {
+        await verifyModelAssetBytes(
+          bytes,
+          request.expectedSha256,
+          request.expectedSize,
+          { context: `${modelId}/${path}`, modelId, file: path },
+        );
+      }
+      throwIfAborted(signal);
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    },
+  };
 }
 
 /** Server-proxied model asset resolver; keeps CSP locked down and caches client-side. */

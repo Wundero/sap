@@ -54,7 +54,7 @@ The same binary and image select roles with `SAP_ROLES`:
 | `onnx-whisper` | `linux/amd64`, `linux/arm64` | CPU Whisper ASR |
 | `onnx-parakeet` | `linux/amd64`, `linux/arm64` | CPU Parakeet ASR and live `/stream` |
 | `onnx-diarization` | `linux/amd64`, `linux/arm64` | CPU diarization and embeddings |
-| `vllm-qwen3-asr` | `linux/amd64` | NVIDIA GPU ASR |
+| `sap-server-gpu` | `linux/amd64` | Shared NVIDIA GPU speech worker |
 | `vllm-qwen3-tts` | `linux/amd64` | NVIDIA GPU TTS |
 | `torch-chatterbox` | `linux/amd64` | NVIDIA GPU TTS fallback |
 

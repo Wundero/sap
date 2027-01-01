@@ -16,6 +16,8 @@ use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;
 
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn db_url() -> String {
     std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into())
@@ -68,6 +70,7 @@ fn timestamp(hour: i64) -> String {
 
 #[tokio::test]
 async fn local_storage_byte_hours_mid_period_deletion_and_record_retention() {
+    let _guard = TEST_LOCK.lock().await;
     let store = Store::connect(&db_url()).await.unwrap();
     let (tenant, _app, owner) = owner(&store, "local").await;
     let (session_id, recording_id) = recording_for_local(&store, owner).await;
@@ -214,6 +217,7 @@ async fn local_storage_byte_hours_mid_period_deletion_and_record_retention() {
 
 #[tokio::test]
 async fn external_lifecycle_deletion_corrects_overaccrual_and_keeps_record() {
+    let _guard = TEST_LOCK.lock().await;
     let store = Store::connect(&db_url()).await.unwrap();
     let (tenant, _app, owner) = owner(&store, "external").await;
     let (session_id, recording_id) = recording_for_local(&store, owner).await;
@@ -345,6 +349,7 @@ async fn external_lifecycle_deletion_corrects_overaccrual_and_keeps_record() {
 
 #[tokio::test]
 async fn local_object_requests_are_counted_by_type_with_attribution_and_rollups() {
+    let _guard = TEST_LOCK.lock().await;
     let store = Store::connect(&db_url()).await.unwrap();
     let (tenant, _app, owner) = owner(&store, "requests").await;
     let (session_id, recording_id) = recording_for_local(&store, owner).await;
@@ -501,6 +506,7 @@ async fn local_object_requests_are_counted_by_type_with_attribution_and_rollups(
 
 #[tokio::test]
 async fn abandoned_multipart_uploads_are_counted_until_cleanup() {
+    let _guard = TEST_LOCK.lock().await;
     let store = Store::connect(&db_url()).await.unwrap();
     let (tenant, _app, owner) = owner(&store, "multipart").await;
     let (session_id, recording_id) = recording_for_local(&store, owner).await;
@@ -628,6 +634,7 @@ async fn abandoned_multipart_uploads_are_counted_until_cleanup() {
 
 #[tokio::test]
 async fn network_classes_shared_overhead_and_temporary_disk() {
+    let _guard = TEST_LOCK.lock().await;
     let store = Store::connect(&db_url()).await.unwrap();
     sqlx::query("DELETE FROM shared_storage_metering")
         .execute(store.pool())
@@ -872,6 +879,7 @@ async fn network_classes_shared_overhead_and_temporary_disk() {
 
 #[tokio::test]
 async fn periodic_check_detects_external_local_deletion() {
+    let _guard = TEST_LOCK.lock().await;
     let store = Store::connect(&db_url()).await.unwrap();
     let (_tenant, _app, owner) = owner(&store, "sweep").await;
     let (session_id, recording_id) = recording_for_local(&store, owner).await;
@@ -961,6 +969,7 @@ async fn periodic_check_detects_external_local_deletion() {
 
 #[tokio::test]
 async fn s3_compatible_accounting_for_multipart_requests_and_transfers() {
+    let _guard = TEST_LOCK.lock().await;
     let Ok(endpoint) = std::env::var("TEST_S3_ENDPOINT") else {
         return;
     };
@@ -1084,6 +1093,7 @@ async fn s3_compatible_accounting_for_multipart_requests_and_transfers() {
 
 #[tokio::test]
 async fn api_upload_records_client_network_and_storage_request() {
+    let _guard = TEST_LOCK.lock().await;
     let store = Store::connect(&db_url()).await.unwrap();
     let (tenant, app, _owner) = owner(&store, "api-network").await;
     store.allow_destination(app, "local").await.unwrap();

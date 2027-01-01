@@ -136,24 +136,28 @@ pub(crate) struct WhisperOutput {
 
 impl WhisperOutput {
     pub(crate) fn into_transcript(self) -> Transcript {
+        let language = self.language;
         let utterances = self
             .segments
             .into_iter()
             .filter(|segment| !segment.text.trim().is_empty())
-            .map(|segment| utterance_from_segment(&segment))
+            .map(|segment| utterance_from_segment(&segment, language.as_deref()))
             .collect();
-        Transcript {
+        let mut transcript = Transcript {
             status: TranscriptStatus::Final,
-            language: self.language,
+            language: language.clone(),
             utterances,
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
-        }
+            languages: Vec::new(),
+        };
+        transcript.update_language_summary();
+        transcript
     }
 }
 
-fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
+fn utterance_from_segment(segment: &WhisperSegment, language: Option<&str>) -> Utterance {
     let tokens: Vec<&str> = segment.text.split_whitespace().collect();
     let duration = segment.end_ms.saturating_sub(segment.start_ms);
     let step = if tokens.is_empty() {
@@ -190,6 +194,9 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
         echo: None,
+        language: language.map(str::to_owned),
+        language_confidence: language.map(|_| 1.0),
+        language_source: language.map(|_| sap_domain::LanguageSource::Detected),
     }
 }
 
@@ -678,7 +685,14 @@ mod tests {
         assert_eq!(transcript.status, TranscriptStatus::Final);
         assert_eq!(transcript.language.as_deref(), Some("en"));
         assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.languages, vec!["en".to_owned()]);
         let utterance = &transcript.utterances[0];
+        assert_eq!(utterance.language.as_deref(), Some("en"));
+        assert_eq!(
+            utterance.language_source,
+            Some(sap_domain::LanguageSource::Detected)
+        );
+        assert_eq!(utterance.language_confidence, Some(1.0));
         assert_eq!(utterance.text, "hello world");
         assert_eq!(utterance.start_ms, 1_000);
         assert_eq!(utterance.end_ms, 2_000);

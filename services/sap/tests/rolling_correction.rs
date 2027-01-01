@@ -81,6 +81,9 @@ fn utterance(id: Uuid, start_ms: u64, end_ms: u64, words: &[(&str, &str)]) -> Ut
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
         echo: None,
+        language: None,
+        language_confidence: None,
+        language_source: None,
     }
 }
 
@@ -315,10 +318,14 @@ impl Transcriber for FixedCorrector {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         })
     }
 }
@@ -502,6 +509,7 @@ async fn late_correction_never_replaces_final_transcript() {
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        languages: Vec::new(),
     };
     let content = serde_json::to_value(&final_transcript).unwrap();
     sqlx::query(

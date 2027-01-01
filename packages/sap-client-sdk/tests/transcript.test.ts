@@ -323,3 +323,34 @@ test("LiveRecordingController applies direct and durable correction events", () 
   });
   expect(controller.getTranscript()?.utterances[0].text).toBe("helo world");
 });
+test("language metadata is preserved through rolling corrections", () => {
+  const base: Transcript = {
+    ...transcript(),
+    language: "fr",
+    languages: ["fr", "en"],
+    utterances: [
+      {
+        ...transcript().utterances[0],
+        language: "en",
+        language_confidence: 0.9,
+        language_source: "detected",
+      },
+    ],
+  };
+  const updated = applyCorrection(
+    base,
+    correction({
+      utterance_id: "u1",
+      from_word_index: 0,
+      to_word_index: 1,
+      text: "hello",
+      kind: "replace",
+    }),
+  );
+  expect(updated.language).toBe("fr");
+  expect(updated.languages).toEqual(["fr", "en"]);
+  expect(updated.utterances[0]?.language).toBe("en");
+  expect(updated.utterances[0]?.language_confidence).toBe(0.9);
+  expect(updated.utterances[0]?.language_source).toBe("detected");
+});
+

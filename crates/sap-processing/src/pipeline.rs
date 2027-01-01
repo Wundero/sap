@@ -992,6 +992,7 @@ sha256 = "{checksum}"
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -1251,6 +1252,7 @@ clustering = { model = "native-cluster" }
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }

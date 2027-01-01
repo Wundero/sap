@@ -2,6 +2,11 @@ use std::borrow::Cow;
 
 use crate::io::{self, AudioData};
 
+const FRAME_LEN: usize = 256;
+const FRAME_SECONDS: f64 = 0.016;
+const MIN_SPEECH_FRAMES: usize = 7;
+const MIN_SILENCE_FRAMES: usize = 13;
+
 /// A detected speech segment with start and end times in seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpeechSegment {
@@ -29,11 +34,6 @@ impl VadDetector {
     #[must_use]
     #[tracing::instrument(level = "debug", skip_all, fields(samples = audio.samples.len(), sample_rate = audio.sample_rate))]
     pub fn detect_speech(&self, audio: &AudioData) -> Vec<SpeechSegment> {
-        const FRAME_LEN: usize = 256;
-        const FRAME_SECONDS: f64 = 0.016;
-        const MIN_SPEECH_FRAMES: usize = 7;
-        const MIN_SILENCE_FRAMES: usize = 13;
-
         let samples: Cow<'_, [f32]> = if audio.sample_rate == 16_000 {
             Cow::Borrowed(&audio.samples)
         } else {
@@ -44,59 +44,163 @@ impl VadDetector {
             return Vec::new();
         }
 
-        let mut detector = earshot::Detector::default();
-        let mut frame = [0.0_f32; FRAME_LEN];
+        let mut detector = StreamingVadDetector::new();
+        let mut segments = detector.push(&samples);
+        segments.extend(detector.finish());
+        segments
+    }
+}
 
+/// Incremental earshot detector that keeps frame and hysteresis state between pushes.
+pub struct StreamingVadDetector {
+    detector: earshot::Detector,
+    frame: [f32; FRAME_LEN],
+    frame_fill: usize,
+    processed_frames: usize,
+    in_speech: bool,
+    speech_start_idx: usize,
+    speech_frame_count: usize,
+    silence_frame_count: usize,
+}
+
+impl Default for StreamingVadDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StreamingVadDetector {
+    /// Creates a new streaming detector at the start of the audio stream.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            detector: earshot::Detector::default(),
+            frame: [0.0; FRAME_LEN],
+            frame_fill: 0,
+            processed_frames: 0,
+            in_speech: false,
+            speech_start_idx: 0,
+            speech_frame_count: 0,
+            silence_frame_count: 0,
+        }
+    }
+
+    /// Pushes 16 kHz mono samples and returns any segments closed by this input.
+    pub fn push(&mut self, samples: &[f32]) -> Vec<SpeechSegment> {
         let mut segments = Vec::new();
-        let mut in_speech = false;
-        let mut speech_start_idx = 0_usize;
-        let mut speech_frame_count = 0_usize;
-        let mut silence_frame_count = 0_usize;
-
-        let frame_count = samples.len().div_ceil(FRAME_LEN);
-
-        for i in 0..frame_count {
-            let start = i * FRAME_LEN;
-            let end = (start + FRAME_LEN).min(samples.len());
-            frame.fill(0.0);
-            frame[..end - start].copy_from_slice(&samples[start..end]);
-
-            let is_speech = detector.predict(&frame[..]).as_f32() >= 0.5;
-
-            if is_speech {
-                if !in_speech {
-                    speech_frame_count += 1;
-                    if speech_frame_count >= MIN_SPEECH_FRAMES {
-                        in_speech = true;
-                        speech_start_idx = i + 1 - speech_frame_count;
-                        silence_frame_count = 0;
-                    }
-                } else {
-                    silence_frame_count = 0;
-                }
-            } else if in_speech {
-                silence_frame_count += 1;
-                if silence_frame_count >= MIN_SILENCE_FRAMES {
-                    segments.push(SpeechSegment {
-                        start: speech_start_idx as f64 * FRAME_SECONDS,
-                        end: (i + 1 - silence_frame_count) as f64 * FRAME_SECONDS,
-                    });
-                    in_speech = false;
-                    speech_frame_count = 0;
-                }
-            } else {
-                speech_frame_count = 0;
+        let mut offset = 0;
+        while offset < samples.len() {
+            let available = FRAME_LEN - self.frame_fill;
+            let take = available.min(samples.len() - offset);
+            self.frame[self.frame_fill..self.frame_fill + take]
+                .copy_from_slice(&samples[offset..offset + take]);
+            self.frame_fill += take;
+            offset += take;
+            if self.frame_fill == FRAME_LEN {
+                self.process_frame(&mut segments);
+                self.frame_fill = 0;
             }
         }
-
-        if in_speech {
-            segments.push(SpeechSegment {
-                start: speech_start_idx as f64 * FRAME_SECONDS,
-                end: frame_count as f64 * FRAME_SECONDS,
-            });
-        }
-
         segments
+    }
+
+    /// Flushes a trailing partial frame and any open speech segment.
+    #[must_use]
+    pub fn finish(mut self) -> Vec<SpeechSegment> {
+        let mut segments = Vec::new();
+        if self.frame_fill > 0 {
+            self.frame[self.frame_fill..].fill(0.0);
+            self.frame_fill = 0;
+            self.process_frame(&mut segments);
+        }
+        if self.in_speech {
+            segments.push(SpeechSegment {
+                start: self.speech_start_idx as f64 * FRAME_SECONDS,
+                end: self.processed_frames as f64 * FRAME_SECONDS,
+            });
+            self.in_speech = false;
+        }
+        segments
+    }
+
+    /// Whether the detector is currently inside a speech segment.
+    #[must_use]
+    pub const fn in_speech(&self) -> bool {
+        self.in_speech
+    }
+
+    /// Start time of the currently open speech segment, when inside speech.
+    #[must_use]
+    pub fn speech_start_seconds(&self) -> Option<f64> {
+        self.in_speech
+            .then_some(self.speech_start_idx as f64 * FRAME_SECONDS)
+    }
+
+    /// End time of the confirmed speech seen so far in the open segment.
+    ///
+    /// Excludes trailing silence frames still waiting for the close hysteresis.
+    #[must_use]
+    pub fn active_speech_end_seconds(&self) -> Option<f64> {
+        self.in_speech.then_some(
+            self.processed_frames
+                .saturating_sub(self.silence_frame_count) as f64
+                * FRAME_SECONDS,
+        )
+    }
+
+    /// Earliest buffered time that may begin the next speech segment.
+    ///
+    /// Includes pending hysteresis frames (`MIN_SPEECH_FRAMES`) and samples
+    /// still waiting for a full frame, so callers can retain audio across push
+    /// boundaries without losing an onset.
+    #[must_use]
+    pub fn pending_speech_start_seconds(&self) -> Option<f64> {
+        if self.in_speech {
+            return self.speech_start_seconds();
+        }
+        if self.speech_frame_count == 0 && self.frame_fill == 0 {
+            return None;
+        }
+        let first_frame = self
+            .processed_frames
+            .saturating_sub(self.speech_frame_count);
+        Some(first_frame as f64 * FRAME_SECONDS)
+    }
+
+    /// Seconds of audio consumed so far, including a partial buffered frame.
+    #[must_use]
+    pub fn processed_seconds(&self) -> f64 {
+        (self.processed_frames * FRAME_LEN + self.frame_fill) as f64 / 16_000.0
+    }
+
+    fn process_frame(&mut self, segments: &mut Vec<SpeechSegment>) {
+        let frame_index = self.processed_frames;
+        self.processed_frames += 1;
+        let is_speech = self.detector.predict(&self.frame[..]).as_f32() >= 0.5;
+        if is_speech {
+            if !self.in_speech {
+                self.speech_frame_count += 1;
+                if self.speech_frame_count >= MIN_SPEECH_FRAMES {
+                    self.in_speech = true;
+                    self.speech_start_idx = frame_index + 1 - self.speech_frame_count;
+                    self.silence_frame_count = 0;
+                }
+            } else {
+                self.silence_frame_count = 0;
+            }
+        } else if self.in_speech {
+            self.silence_frame_count += 1;
+            if self.silence_frame_count >= MIN_SILENCE_FRAMES {
+                segments.push(SpeechSegment {
+                    start: self.speech_start_idx as f64 * FRAME_SECONDS,
+                    end: (frame_index + 1 - self.silence_frame_count) as f64 * FRAME_SECONDS,
+                });
+                self.in_speech = false;
+                self.speech_frame_count = 0;
+            }
+        } else {
+            self.speech_frame_count = 0;
+        }
     }
 }
 
@@ -168,5 +272,37 @@ mod tests {
             !segments.is_empty(),
             "expected at least one segment after resampling 44.1 kHz to 16 kHz"
         );
+    }
+
+    #[test]
+    fn streaming_vad_matches_batch_detection() {
+        let mut samples = io::generate_speech_like(SAMPLE_RATE, 0.5);
+        samples.extend(io::generate_silence(SAMPLE_RATE, 0.4));
+        samples.extend(io::generate_speech_like(SAMPLE_RATE, 0.6));
+
+        let batch = VadDetector::new().detect_speech(&audio(SAMPLE_RATE, samples.clone()));
+        let mut streaming = StreamingVadDetector::new();
+        let mut streamed = Vec::new();
+        for chunk in samples.chunks(1000) {
+            streamed.extend(streaming.push(chunk));
+        }
+        streamed.extend(streaming.finish());
+        assert_eq!(streamed.len(), batch.len());
+        for (left, right) in streamed.iter().zip(&batch) {
+            assert!((left.start - right.start).abs() < 1e-9);
+            assert!((left.end - right.end).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn streaming_vad_exposes_active_speech_start() {
+        let mut streaming = StreamingVadDetector::new();
+        let speech = io::generate_speech_like(SAMPLE_RATE, 0.5);
+        assert!(streaming.push(&speech).is_empty());
+        assert!(streaming.in_speech());
+        assert!(streaming.speech_start_seconds().is_some());
+        assert!(streaming.processed_seconds() > 0.0);
+        let finished = streaming.finish();
+        assert!(!finished.is_empty());
     }
 }

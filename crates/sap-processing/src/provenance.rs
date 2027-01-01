@@ -225,6 +225,7 @@ mod tests {
             )],
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         };
         ensure_model_provenance(
             &mut transcript,

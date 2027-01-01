@@ -24,6 +24,20 @@ use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
 
+fn ensure_transcriber_provenance(
+    transcript: &mut sap_domain::Transcript,
+    transcriber: &dyn Transcriber,
+) {
+    if transcript
+        .model_provenance
+        .iter()
+        .any(|entry| entry.purpose == ModelPurpose::Asr)
+    {
+        return;
+    }
+    ensure_model_provenance(transcript, &transcriber.models(), ModelPurpose::Asr);
+}
+
 struct TranscriptionHandler {
     store: Store,
     audio_stores: AudioStoreRegistry,
@@ -304,11 +318,7 @@ impl WorkHandler for TranscriptionHandler {
                 shadow_payload = Some((bytes, audio.media_type.clone()));
                 transcript
             };
-            ensure_model_provenance(
-                &mut transcript,
-                &self.transcriber.models(),
-                ModelPurpose::Asr,
-            );
+            ensure_transcriber_provenance(&mut transcript, self.transcriber.as_ref());
             postprocess_transcript(&mut transcript, &policy);
             if !transcript.warnings.is_empty() {
                 tracing::warn!(
@@ -828,10 +838,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -860,10 +874,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -1367,10 +1385,14 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -2248,10 +2270,14 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
 
@@ -2360,7 +2386,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         diarize_fail_at: Option<usize>,
         embedding_model: Option<&'static str>,
     ) -> Arc<dyn Transcriber> {
-        Arc::new(ProcessingPipeline::new(
+        let pipeline = ProcessingPipeline::new(
             Box::new(ChunkedTranscriber::new(
                 Box::new(StageAsr {
                     calls: asr_calls,
@@ -2373,6 +2399,10 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 fail_at: diarize_fail_at,
                 embedding_model,
             })),
+        );
+        Arc::new(crate::cluster::LoadTrackingTranscriber::new(
+            Arc::new(pipeline),
+            Arc::new(std::sync::atomic::AtomicU32::new(0)),
         ))
     }
 
@@ -2467,10 +2497,10 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let options = transcribe_options("stage-asr-a");
         assert!(run_once(&store, &first, &options).await.unwrap());
         assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(diarize_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let saved: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM processing_stage_results \
-             WHERE job_id = $1 AND stage = 'asr_window'",
+             WHERE job_id = $1 AND stage = 'asr_segment'",
         )
         .bind(job.0)
         .fetch_one(store.pool())
@@ -2499,8 +2529,8 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
-            4,
-            "only windows after the failure should be transcribed again"
+            5,
+            "only segments after the failure should be transcribed again"
         );
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let snapshot = store
@@ -2516,12 +2546,12 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .iter()
             .map(|utterance| utterance["text"].as_str().unwrap())
             .collect();
-        assert_eq!(texts, vec!["window-0", "window-2", "window-3"]);
+        assert_eq!(texts, vec!["window-0", "window-2", "window-3 window-4"]);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
     #[tokio::test]
-    async fn retry_after_diarization_failure_does_not_repeat_asr() {
+    async fn retry_after_diarization_failure_runs_asr_on_retry() {
         let (_guard, store, _db_lock) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-stage-dia-{}", uuid::Uuid::new_v4()));
         let local = Arc::new(LocalAudioStore::new(&root));
@@ -2548,7 +2578,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .await
                 .unwrap()
         );
-        assert_eq!(asr_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 0);
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let saved: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM processing_stage_results \
@@ -2581,8 +2611,8 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
-            3,
-            "diarization retry must not repeat ASR"
+            4,
+            "diarization retry runs ASR once speaker boundaries are available"
         );
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 2);
         let snapshot = store
@@ -2652,7 +2682,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .await
                 .unwrap()
         );
-        assert_eq!(asr_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 4);
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         assert_eq!(embed_calls.load(Ordering::SeqCst), 1);
 
@@ -2680,7 +2710,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
-            3,
+            4,
             "speaker matching retry must not repeat ASR"
         );
         assert_eq!(
@@ -2884,6 +2914,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }
     }
 
@@ -2994,6 +3027,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         };
         let remote_transcript = sap_domain::Transcript {
             status: sap_domain::TranscriptStatus::Final,
@@ -3011,6 +3045,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         };
         for (job_id, track, audio_id, transcript) in [
             (local_job, local_track, local_audio_id, &local_transcript),
@@ -3260,5 +3295,59 @@ mod hint_tests {
             };
             assert!(validate_qa_flag_threshold(&policy).is_err());
         }
+    }
+    struct ModelListTranscriber {
+        models: Vec<sap_processing::ModelInfo>,
+    }
+
+    #[async_trait]
+    impl Transcriber for ModelListTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
+            Err(sap_processing::TranscribeError::new("not used"))
+        }
+
+        fn models(&self) -> Vec<sap_processing::ModelInfo> {
+            self.models.clone()
+        }
+    }
+
+    #[test]
+    fn transcriber_provenance_is_not_appended_when_pipeline_already_scoped_it() {
+        let transcriber = ModelListTranscriber {
+            models: vec![
+                sap_processing::ModelInfo::new("private-asr", "1"),
+                sap_processing::ModelInfo::new("third-party-asr", "1"),
+            ],
+        };
+        let mut transcript = sap_domain::Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            languages: Vec::new(),
+            utterances: Vec::new(),
+            model_provenance: vec![sap_domain::ModelProvenance {
+                model: "private-asr".into(),
+                version: "1".into(),
+                purpose: sap_domain::ModelPurpose::Asr,
+                status: sap_domain::ModelStatus::Succeeded,
+                error: None,
+                manifest_id: None,
+            }],
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        ensure_transcriber_provenance(&mut transcript, &transcriber);
+        assert_eq!(transcript.model_provenance.len(), 1);
+        assert_eq!(transcript.model_provenance[0].model, "private-asr");
+
+        let mut empty = sap_domain::Transcript {
+            model_provenance: Vec::new(),
+            ..transcript
+        };
+        ensure_transcriber_provenance(&mut empty, &transcriber);
+        assert_eq!(empty.model_provenance.len(), 2);
     }
 }

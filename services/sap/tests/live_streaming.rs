@@ -341,10 +341,14 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             },
         )
         .await
@@ -383,10 +387,14 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }],
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        languages: Vec::new(),
     };
     store
         .publish_provisional_transcript(sap_server::auth::LOCAL_OWNER, session, &legacy)
@@ -407,10 +415,14 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }],
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        languages: Vec::new(),
     };
     store
         .publish_provisional_transcript_track(

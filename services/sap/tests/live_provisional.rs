@@ -36,10 +36,14 @@ impl Transcriber for FakeLiveTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: vec!["live model does not support keyterm biasing; keyterms ignored".into()],
+            languages: Vec::new(),
         })
     }
 
@@ -75,10 +79,14 @@ impl Transcriber for CapturingLiveTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         })
     }
 }

@@ -250,6 +250,8 @@ export interface TranscriptEchoInfo {
   text_similarity: number;
 }
 
+export type LanguageSource = "detected" | "inherited" | "caller";
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -263,11 +265,15 @@ export interface TranscriptUtterance {
   keyterms?: KeytermMatch[];
   /** Present when post-processing marked this utterance as remote microphone echo. */
   echo?: TranscriptEchoInfo | null;
+  language?: string | null;
+  language_confidence?: number | null;
+  language_source?: LanguageSource | null;
 }
 
 export interface Transcript {
   status: "provisional" | "final" | "superseded";
   language: string | null;
+  languages?: string[];
   utterances: TranscriptUtterance[];
   model_provenance: ModelProvenance[];
   warnings?: string[];

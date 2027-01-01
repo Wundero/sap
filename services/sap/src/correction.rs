@@ -215,13 +215,51 @@ pub async fn run(
     worker_id: String,
     filter_invented_text: bool,
 ) {
-    let handler = CorrectionHandler {
+    run_controlled(
         store,
         audio_stores,
         transcriber,
+        worker_id,
         filter_invented_text,
-    };
+        None,
+        0,
+        None,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_controlled(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    transcriber: Arc<dyn Transcriber>,
+    worker_id: String,
+    fallback_filter_invented_text: bool,
+    settings: Option<crate::settings::SettingsRuntime>,
+    slot_index: usize,
+    fallback_concurrency: Option<usize>,
+) {
     loop {
+        if let (Some(settings), Some(fallback)) = (&settings, fallback_concurrency)
+            && settings.rolling_correction_concurrency(fallback).await <= slot_index
+        {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+        let filter_invented_text = match &settings {
+            Some(settings) => {
+                settings
+                    .filter_invented_text(fallback_filter_invented_text)
+                    .await
+            }
+            None => fallback_filter_invented_text,
+        };
+        let handler = CorrectionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: transcriber.clone(),
+            filter_invented_text,
+        };
         match handler
             .process_next(&worker_id, Duration::from_secs(60))
             .await

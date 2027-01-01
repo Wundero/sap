@@ -104,9 +104,9 @@ pub(crate) async fn create_session(
     let mut policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
         .map_err(ApiError::BadRequest)?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
-    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy).await?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
-    crate::compliance::validate_backends(&state, &requirements).await?;
+    crate::compliance::validate_backends(&state, caller.tenant_id, &requirements).await?;
     let Some(key) = key else {
         let mut audit_records =
             crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None)
@@ -311,6 +311,7 @@ pub(crate) async fn get_transcript(
         "session_id": id,
         "status": record.status,
         "final_job_id": record.final_job_id,
+        "settings_version": record.policy.get("settings_version"),
         "transcript": transcript,
         "transcripts": transcripts.into_iter().map(|entry| json!({
             "stream_id": entry.stream_id,
@@ -618,7 +619,10 @@ impl LiveSession {
         let policy: TranscribePolicy =
             serde_json::from_value(record.policy.clone()).unwrap_or_default();
         let policy = policy.resolved();
-        let requirements = state.compliance.requirements_for_policy(&record.policy);
+        let requirements = state
+            .compliance
+            .requirements_for_policy(&record.policy)
+            .await;
         state
             .compliance
             .check_profiles(&requirements)
@@ -636,7 +640,7 @@ impl LiveSession {
                     .map_err(|error| format!("compliance policy: {error}"))?;
                 let audit_policy = crate::audit::policy_with_filter_flag(
                     &record.policy,
-                    state.filter_invented_text,
+                    state.effective_filter_invented_text().await,
                 );
                 let records = crate::audit::pipeline_audit_records(
                     &built.bindings,
@@ -949,7 +953,7 @@ impl LiveSession {
                 &mut track.transcript,
                 &mut new_utterances,
                 keyterms.as_deref(),
-                state.filter_invented_text && should_filter,
+                state.effective_filter_invented_text().await && should_filter,
                 false,
             );
             annotate_keyterms(&mut track.transcript, self.policy.keyterms.as_deref());
@@ -959,7 +963,11 @@ impl LiveSession {
             track.transcript.update_language_summary();
         } else {
             let duration_ms = samples_to_ms(new_pcm.len() as u64);
-            let plan = plan_live_speech(&new_pcm, &state.speech_second_check, base_ms);
+            let plan = plan_live_speech(
+                &new_pcm,
+                &state.effective_speech_second_check().await,
+                base_ms,
+            );
             if plan.silence {
                 apply_live_window_metadata(&mut track.transcript, &plan, duration_ms, None, false);
             } else {
@@ -992,7 +1000,7 @@ impl LiveSession {
                 filter_live_transcript(
                     &mut window,
                     policy.resolved().keyterms.as_deref(),
-                    state.filter_invented_text,
+                    state.effective_filter_invented_text().await,
                     plan.second_check,
                 );
                 postprocess_transcript(&mut window, &policy);
@@ -1080,7 +1088,8 @@ impl LiveSession {
         if let Some(removals) = session_removals {
             let requirements = state
                 .compliance
-                .requirements_for_policy(&self.record.policy);
+                .requirements_for_policy(&self.record.policy)
+                .await;
             match crate::audit::plan_session_audit(
                 state,
                 &requirements,
@@ -1095,7 +1104,7 @@ impl LiveSession {
                     let records = crate::audit::with_invented_text_removals(
                         &records,
                         removals,
-                        state.filter_invented_text,
+                        state.effective_filter_invented_text().await,
                     );
                     match crate::audit::ensure_audit_current(
                         state,

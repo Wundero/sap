@@ -188,7 +188,7 @@ export type OperationArgs<K extends AdminOperationId> = RequiresRequest<K> exten
   : [request?: OperationRequest<K>];
 
 export interface OperationMetadata {
-  readonly operationId: PublicOperationId;
+  readonly operationId: AdminOperationId;
   readonly method: HttpMethod;
   readonly path: string;
   readonly summary: string;
@@ -205,7 +205,7 @@ export interface OperationMetadata {
 
 export const operations = {
 ${metadata}
-} as const satisfies Record<PublicOperationId, OperationMetadata>;
+} as const satisfies Record<AdminOperationId, OperationMetadata>;
 
 export type GeneratedFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -253,7 +253,7 @@ async function executeOperation<K extends AdminOperationId>(
   operationId: K,
   request?: OperationRequest<K>,
 ): Promise<OperationResponse<K>> {
-  const metadata = operations[operationId];
+  const metadata: OperationMetadata = operations[operationId];
   if (metadata.websocket) {
     throw new Error(\`Operation \${operationId} requires a WebSocket connection\`);
   }

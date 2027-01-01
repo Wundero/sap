@@ -9,3 +9,4 @@ description = "Audio I/O, VAD, and denoising for SAP audio pipeline"
 tracing.workspace = true
 hound.workspace = true
 earshot.workspace = true
+serde.workspace = true

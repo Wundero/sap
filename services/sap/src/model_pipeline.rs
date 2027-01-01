@@ -9,16 +9,45 @@ use async_trait::async_trait;
 use sap_cluster::ModelKey;
 use sap_domain::{JobId, ModelPurpose, SessionId};
 use sap_processing::{
-    AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
-    ModelBinding, ModelCache, ModelError, ModelInfo, ModelRegistry, StageStore, TranscribeError,
-    TranscribePolicy, Transcriber, TranscriptionOutput, ValidatedPipeline, ensure_model_provenance,
-    prepare_pipeline_weights,
+    AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, ConfidenceConfig,
+    DeploymentCompliance, LoudnessConfig, ModelBinding, ModelCache, ModelError, ModelInfo,
+    ModelRegistry, PipelineSpec, StageStore, TranscribeError, TranscribePolicy, Transcriber,
+    TranscriptionOutput, ValidatedPipeline, ensure_model_provenance, prepare_pipeline_weights,
 };
 use sap_store::{NewAdminShadowResult, Store};
+use serde_json::Value;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config::ModelPipelineConfig;
 use crate::upload::sha256_hex;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PermitKey {
+    requirements: ComplianceRequirements,
+    allowed_models: Vec<String>,
+}
+
+/// Mutable per-process pipeline parameters applied from runtime settings.
+#[derive(Clone)]
+struct PipelineRuntimeSettings {
+    spec: PipelineSpec,
+    window_ms: u64,
+    confidence: ConfidenceConfig,
+    speech_second_check: LoudnessConfig,
+    filter_invented_text: bool,
+}
+
+impl PipelineRuntimeSettings {
+    fn from_config(config: &ModelPipelineConfig) -> Self {
+        Self {
+            spec: config.spec.clone(),
+            window_ms: config.window_ms,
+            confidence: config.confidence.clone(),
+            speech_second_check: config.speech_second_check,
+            filter_invented_text: config.filter_invented_text,
+        }
+    }
+}
 
 /// Holds the active immutable pipeline snapshot and observes manifest changes.
 ///
@@ -27,11 +56,12 @@ use crate::upload::sha256_hex;
 /// pipeline snapshot exists only while every pipeline model is loaded.
 pub struct ModelPipelineRuntime {
     config: ModelPipelineConfig,
+    runtime: std::sync::RwLock<PipelineRuntimeSettings>,
     cache: Arc<ModelCache>,
     backends: Arc<BackendRegistry>,
     internal_token: Option<String>,
     current: RwLock<Option<Arc<BuiltPipeline>>>,
-    permitted: RwLock<HashMap<ComplianceRequirements, (String, Arc<BuiltPipeline>)>>,
+    permitted: RwLock<HashMap<PermitKey, (String, Arc<BuiltPipeline>)>>,
     registry: RwLock<ModelRegistry>,
     pipeline: RwLock<ValidatedPipeline>,
     stamp: RwLock<String>,
@@ -99,8 +129,10 @@ impl ModelPipelineRuntime {
                 supports_source,
             )
         };
+        let runtime_settings = PipelineRuntimeSettings::from_config(&config);
         Ok(Self {
             config,
+            runtime: std::sync::RwLock::new(runtime_settings),
             cache,
             backends,
             internal_token,
@@ -157,8 +189,147 @@ impl ModelPipelineRuntime {
 
     /// Returns the configured worker window bound in milliseconds.
     #[must_use]
-    pub const fn window_ms(&self) -> u64 {
-        self.config.window_ms
+    pub fn window_ms(&self) -> u64 {
+        self.runtime
+            .read()
+            .map(|settings| settings.window_ms)
+            .unwrap_or(self.config.window_ms)
+    }
+
+    /// Returns the current runtime pipeline parameters for settings serialization.
+    #[must_use]
+    pub fn runtime_settings(&self) -> Value {
+        let runtime = self.runtime.read().ok();
+        let spec = runtime
+            .as_ref()
+            .map_or(&self.config.spec, |settings| &settings.spec);
+        let window_ms = runtime
+            .as_ref()
+            .map_or(self.config.window_ms, |settings| settings.window_ms);
+        let confidence = runtime
+            .as_ref()
+            .map_or(&self.config.confidence, |settings| &settings.confidence);
+        let second_check = runtime
+            .as_ref()
+            .map_or(&self.config.speech_second_check, |settings| {
+                &settings.speech_second_check
+            });
+        let filter_invented_text = runtime
+            .as_ref()
+            .map_or(self.config.filter_invented_text, |settings| {
+                settings.filter_invented_text
+            });
+        serde_json::json!({
+            "pipeline": spec,
+            "window_ms": window_ms,
+            "confidence": confidence,
+            "second_check": second_check,
+            "filter_invented_text": filter_invented_text,
+        })
+    }
+
+    /// Returns the registered model manifests currently known to this node.
+    pub async fn known_models(&self) -> Vec<ModelBinding> {
+        let registry = self.registry.read().await;
+        registry.iter().map(ModelBinding::from).collect()
+    }
+
+    /// Validates a candidate pipeline specification against refreshed manifests.
+    pub async fn validate_runtime_pipeline(
+        &self,
+        spec: &PipelineSpec,
+    ) -> Result<ValidatedPipeline, ModelError> {
+        let registry = {
+            let current = self.registry.read().await;
+            current.refresh(&self.config.manifests)?
+        };
+        ValidatedPipeline::from_spec(spec, &registry, &self.backends)
+    }
+
+    /// Validates and atomically applies new pipeline/runtime parameters for later work.
+    pub async fn apply_runtime_settings(
+        &self,
+        spec: PipelineSpec,
+        window_ms: u64,
+        confidence: ConfidenceConfig,
+        speech_second_check: LoudnessConfig,
+        filter_invented_text: bool,
+    ) -> Result<(), ModelError> {
+        confidence.validate().map_err(ModelError::InvalidPipeline)?;
+        speech_second_check
+            .validate()
+            .map_err(ModelError::InvalidPipeline)?;
+        let _guard = self.reload_lock.lock().await;
+        let _operations = self.operations.lock().await;
+        let registry = {
+            let current = self.registry.read().await;
+            current.refresh(&self.config.manifests)?
+        };
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &self.backends)?;
+        if self.managed {
+            let keep: BTreeSet<ModelKey> = self
+                .loaded
+                .read()
+                .await
+                .intersection(&pipeline_model_keys(&pipeline))
+                .cloned()
+                .collect();
+            *self.loaded.write().await = keep;
+            *self.registry.write().await = registry;
+            *self.pipeline.write().await = pipeline.clone();
+            {
+                let mut runtime = self
+                    .runtime
+                    .write()
+                    .map_err(|_| ModelError::InvalidPipeline("settings lock poisoned".into()))?;
+                runtime.spec = spec.clone();
+                runtime.window_ms = window_ms;
+                runtime.confidence = confidence.clone();
+                runtime.speech_second_check = speech_second_check;
+                runtime.filter_invented_text = filter_invented_text;
+            }
+            self.rebuild_if_complete_locked(&pipeline).await?;
+        } else {
+            let weights = prepare_pipeline_weights(&pipeline, &self.cache).await?;
+            let built = pipeline
+                .build_with_weights_and_settings_and_filter(
+                    &self.backends,
+                    self.internal_token.as_deref(),
+                    window_ms,
+                    &weights,
+                    &confidence,
+                    &speech_second_check,
+                    filter_invented_text,
+                )
+                .await?;
+            let previous = self.current.read().await.clone();
+            if let Some(previous) = previous {
+                self.retire_removed_weights(&previous.bindings, &built.bindings)
+                    .await;
+            }
+            let loaded = pipeline_model_keys(&pipeline);
+            *self.registry.write().await = registry;
+            *self.pipeline.write().await = pipeline;
+            *self.weights.write().await = weights;
+            *self.loaded.write().await = loaded;
+            self.supports_source
+                .store(built.transcriber.supports_source(), Ordering::Relaxed);
+            {
+                let mut runtime = self
+                    .runtime
+                    .write()
+                    .map_err(|_| ModelError::InvalidPipeline("settings lock poisoned".into()))?;
+                runtime.spec = spec;
+                runtime.window_ms = window_ms;
+                runtime.confidence = confidence;
+                runtime.speech_second_check = speech_second_check;
+                runtime.filter_invented_text = filter_invented_text;
+            }
+            *self.current.write().await = Some(Arc::new(built));
+        }
+        *self.permitted.write().await = HashMap::new();
+        *self.stamp.write().await = manifest_stamp(&self.config.manifests)?;
+        Ok(())
     }
 
     /// Returns the current snapshot, reloading it first when manifests changed.
@@ -317,15 +488,27 @@ impl ModelPipelineRuntime {
         pipeline: &ValidatedPipeline,
         weights: &BTreeMap<String, PathBuf>,
     ) -> Result<BuiltPipeline, ModelError> {
+        let (window_ms, confidence, second_check, filter) = {
+            let runtime = self
+                .runtime
+                .read()
+                .map_err(|_| ModelError::InvalidPipeline("settings lock poisoned".into()))?;
+            (
+                runtime.window_ms,
+                runtime.confidence.clone(),
+                runtime.speech_second_check,
+                runtime.filter_invented_text,
+            )
+        };
         pipeline
             .build_with_weights_and_settings_and_filter(
                 &self.backends,
                 self.internal_token.as_deref(),
-                self.config.window_ms,
+                window_ms,
                 weights,
-                &self.config.confidence,
-                &self.config.speech_second_check,
-                self.config.filter_invented_text,
+                &confidence,
+                &second_check,
+                filter,
             )
             .await
     }
@@ -339,35 +522,69 @@ impl ModelPipelineRuntime {
         &self,
         requirements: &ComplianceRequirements,
     ) -> Result<Arc<BuiltPipeline>, ModelError> {
+        self.pipeline_for_allowed(requirements, &[]).await
+    }
+
+    /// Returns a permitted pipeline further restricted to a tenant's allowed models.
+    pub async fn pipeline_for_tenant(
+        &self,
+        requirements: &ComplianceRequirements,
+        allowed_models: &[String],
+    ) -> Result<Arc<BuiltPipeline>, ModelError> {
+        let mut allowed: Vec<String> = allowed_models
+            .iter()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .collect();
+        allowed.sort();
+        allowed.dedup();
+        self.pipeline_for_allowed(requirements, &allowed).await
+    }
+
+    async fn pipeline_for_allowed(
+        &self,
+        requirements: &ComplianceRequirements,
+        allowed_models: &[String],
+    ) -> Result<Arc<BuiltPipeline>, ModelError> {
         let current = self.current_snapshot().await?;
         let stamp = self.stamp.read().await.clone();
-        let permitted = current.bindings.permit(requirements)?;
+        let mut permitted = current.bindings.permit(requirements)?;
+        if !allowed_models.is_empty() {
+            permit_allowed_models(&mut permitted, allowed_models)?;
+        }
         if permitted == current.bindings {
             return Ok(current);
         }
-        if let Some((cached_stamp, cached)) = self.permitted.read().await.get(requirements).cloned()
+        let key = PermitKey {
+            requirements: *requirements,
+            allowed_models: allowed_models.to_vec(),
+        };
+        if let Some((cached_stamp, cached)) = self.permitted.read().await.get(&key).cloned()
             && cached_stamp == stamp
         {
             return Ok(cached);
         }
+        let runtime = self
+            .runtime
+            .read()
+            .map_err(|_| ModelError::InvalidPipeline("settings lock poisoned".into()))?
+            .clone();
         let built = Arc::new(
-            build_snapshot_with_pipeline(
+            build_snapshot_with_runtime(
                 &self.config,
                 &permitted,
                 &self.cache,
                 &self.backends,
                 self.internal_token.as_deref(),
+                &runtime,
             )
             .await?,
         );
-        // Entries are tagged with the manifest stamp; a concurrent reload clears
-        // the map and changes the stamp, so an in-flight build from the old
-        // snapshot can never be served after the reload completes.
         if *self.stamp.read().await == stamp {
             self.permitted
                 .write()
                 .await
-                .insert(*requirements, (stamp, built.clone()));
+                .insert(key, (stamp, built.clone()));
         }
         Ok(built)
     }
@@ -389,8 +606,14 @@ impl ModelPipelineRuntime {
                 let current = self.registry.read().await;
                 current.refresh(&self.config.manifests)?
             };
-            let pipeline =
-                ValidatedPipeline::from_spec(&self.config.spec, &registry, &self.backends)?;
+            let spec = {
+                let runtime = self
+                    .runtime
+                    .read()
+                    .map_err(|_| ModelError::InvalidPipeline("settings lock poisoned".into()))?;
+                runtime.spec.clone()
+            };
+            let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &self.backends)?;
             if self.managed {
                 let keep: BTreeSet<ModelKey> = self
                     .loaded
@@ -495,21 +718,80 @@ impl ModelPipelineRuntime {
 }
 
 /// Periodically prunes retired model weights once audit retention expires.
-pub async fn run_weight_retention(runtime: Arc<ModelPipelineRuntime>, retention_seconds: u64) {
-    if retention_seconds == 0 {
-        return;
-    }
-    let retention = std::time::Duration::from_secs(retention_seconds);
+pub async fn run_weight_retention(
+    runtime: Arc<ModelPipelineRuntime>,
+    fallback_retention_seconds: u64,
+    settings: crate::settings::SettingsRuntime,
+) {
     loop {
-        match runtime.prune_retired_weights(retention).await {
-            Ok(deleted) if deleted > 0 => {
-                tracing::info!(deleted, "pruned retired model weights past audit retention");
+        let retention_seconds = settings
+            .audit_retention_seconds(fallback_retention_seconds)
+            .await;
+        if retention_seconds > 0 {
+            let retention = std::time::Duration::from_secs(retention_seconds);
+            match runtime.prune_retired_weights(retention).await {
+                Ok(deleted) if deleted > 0 => {
+                    tracing::info!(deleted, "pruned retired model weights past audit retention");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "model weight retention failed"),
             }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "model weight retention failed"),
         }
         tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     }
+}
+
+fn permit_allowed_models(
+    pipeline: &mut ValidatedPipeline,
+    allowed_models: &[String],
+) -> Result<(), ModelError> {
+    let allowed = |binding: &ModelBinding| {
+        allowed_models.iter().any(|entry| {
+            entry == &binding.id || *entry == format!("{}@{}", binding.id, binding.version)
+        })
+    };
+    let denied: Vec<String> = pipeline
+        .model_bindings()
+        .into_iter()
+        .filter(|binding| !allowed(binding))
+        .map(|binding| format!("{}@{}", binding.id, binding.version))
+        .collect();
+    pipeline.asr.retain(|slot| allowed(&slot.model));
+    if pipeline.asr.is_empty() {
+        return Err(ModelError::InvalidPipeline(format!(
+            "no configured ASR model is allowed for this tenant (allowed: {}; denied: {})",
+            allowed_models.join(", "),
+            denied.join(", ")
+        )));
+    }
+    pipeline.shadow.retain(|slot| allowed(&slot.model));
+    pipeline.alignment.retain(|stage| allowed(&stage.model));
+    if let Some(diarization) = &mut pipeline.diarization {
+        if let Some(model) = &diarization.model {
+            if !allowed(&model.model) {
+                return Err(ModelError::InvalidPipeline(format!(
+                    "diarization model '{}@{}' is not allowed for this tenant",
+                    model.model.id, model.model.version
+                )));
+            }
+        } else {
+            for (name, stage) in [
+                ("segmentation", &diarization.segmentation),
+                ("speaker_embedding", &diarization.speaker_embedding),
+                ("clustering", &diarization.clustering),
+            ] {
+                if let Some(stage) = stage
+                    && !allowed(&stage.model)
+                {
+                    return Err(ModelError::InvalidPipeline(format!(
+                        "diarization {name} model '{}@{}' is not allowed for this tenant",
+                        stage.model.id, stage.model.version
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn pipeline_model_keys(pipeline: &ValidatedPipeline) -> BTreeSet<ModelKey> {
@@ -530,6 +812,7 @@ fn binding_for_key<'a>(
         .find(|binding| binding.id == key.id && binding.version == key.version)
 }
 
+#[cfg(test)]
 async fn build_snapshot_with_pipeline(
     config: &ModelPipelineConfig,
     pipeline: &ValidatedPipeline,
@@ -537,16 +820,28 @@ async fn build_snapshot_with_pipeline(
     backends: &BackendRegistry,
     internal_token: Option<&str>,
 ) -> Result<BuiltPipeline, ModelError> {
+    let runtime = PipelineRuntimeSettings::from_config(config);
+    build_snapshot_with_runtime(config, pipeline, cache, backends, internal_token, &runtime).await
+}
+
+async fn build_snapshot_with_runtime(
+    _config: &ModelPipelineConfig,
+    pipeline: &ValidatedPipeline,
+    cache: &ModelCache,
+    backends: &BackendRegistry,
+    internal_token: Option<&str>,
+    runtime: &PipelineRuntimeSettings,
+) -> Result<BuiltPipeline, ModelError> {
     let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
         .build_with_weights_and_settings_and_filter(
             backends,
             internal_token,
-            config.window_ms,
+            runtime.window_ms,
             &weights,
-            &config.confidence,
-            &config.speech_second_check,
-            config.filter_invented_text,
+            &runtime.confidence,
+            &runtime.speech_second_check,
+            runtime.filter_invented_text,
         )
         .await
 }
@@ -1074,6 +1369,7 @@ sha256 = "{checksum}"
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let loaded = pipeline_model_keys(&pipeline);
         let runtime = ModelPipelineRuntime {
+            runtime: std::sync::RwLock::new(PipelineRuntimeSettings::from_config(&config)),
             config,
             cache,
             backends,
@@ -1242,6 +1538,7 @@ sha256 = "{checksum}"
             .unwrap();
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let runtime = Arc::new(ModelPipelineRuntime {
+            runtime: std::sync::RwLock::new(PipelineRuntimeSettings::from_config(&config)),
             config,
             cache,
             backends,
@@ -1431,6 +1728,7 @@ sha256 = "{checksum}"
             .unwrap();
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let runtime = Arc::new(ModelPipelineRuntime {
+            runtime: std::sync::RwLock::new(PipelineRuntimeSettings::from_config(&config)),
             config,
             cache,
             backends,
@@ -1661,6 +1959,7 @@ sha256 = "{checksum}"
             .unwrap();
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let runtime = Arc::new(ModelPipelineRuntime {
+            runtime: std::sync::RwLock::new(PipelineRuntimeSettings::from_config(&config)),
             config,
             cache,
             backends,
@@ -1831,6 +2130,7 @@ sha256 = "{checksum}"
         };
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let runtime = ModelPipelineRuntime {
+            runtime: std::sync::RwLock::new(PipelineRuntimeSettings::from_config(&config)),
             config,
             cache: Arc::new(ModelCache::new(directory.join("cache"), source)),
             backends,

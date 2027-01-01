@@ -64,6 +64,7 @@ fn base_inference_parameters(policy: &Value) -> Map<String, Value> {
         "stream_id",
         "channel_index",
         "filter_invented_text",
+        "settings_version",
     ] {
         if let Some(value) = policy.get(key)
             && !value.is_null()
@@ -384,7 +385,8 @@ pub(crate) async fn plan_session_audit(
     session_id: Option<SessionId>,
     job_id: Option<JobId>,
 ) -> Result<Vec<NewModelAuditRecord>, ApiError> {
-    let policy = policy_with_filter_flag(policy, state.filter_invented_text);
+    let filter_invented_text = state.effective_filter_invented_text().await;
+    let policy = policy_with_filter_flag(policy, filter_invented_text);
     plan_model_audit(
         state.pipeline.as_deref(),
         state.compliance.legacy_asr.as_ref(),
@@ -778,18 +780,24 @@ pub async fn run_audit_outbox_worker(store: Store, sinks: Vec<AuditSinkConfig>) 
 }
 
 /// Runs periodic audit retention pruning.
-pub async fn run_audit_retention(store: Store, retention_seconds: u64) {
-    if retention_seconds == 0 {
-        return;
-    }
-    let retention = Duration::from_secs(retention_seconds);
+pub async fn run_audit_retention(
+    store: Store,
+    fallback_retention_seconds: u64,
+    settings: crate::settings::SettingsRuntime,
+) {
     loop {
-        match store.prune_audit_records(retention).await {
-            Ok(deleted) if deleted > 0 => {
-                tracing::info!(deleted, "pruned expired model audit records");
+        let retention_seconds = settings
+            .audit_retention_seconds(fallback_retention_seconds)
+            .await;
+        if retention_seconds > 0 {
+            let retention = Duration::from_secs(retention_seconds);
+            match store.prune_audit_records(retention).await {
+                Ok(deleted) if deleted > 0 => {
+                    tracing::info!(deleted, "pruned expired model audit records");
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "model audit retention failed"),
             }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "model audit retention failed"),
         }
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }

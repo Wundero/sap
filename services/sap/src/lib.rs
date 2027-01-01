@@ -4,6 +4,7 @@
 pub mod admin;
 pub mod admin_ops;
 pub mod admin_privacy;
+pub mod admin_settings;
 pub mod agent;
 pub mod api;
 pub mod audit;
@@ -30,6 +31,7 @@ pub mod reembedding;
 pub mod retention;
 pub mod rolling;
 pub mod session;
+pub mod settings;
 pub mod shutdown;
 pub mod snippets;
 pub mod speaker_sources;

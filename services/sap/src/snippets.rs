@@ -318,7 +318,11 @@ pub(crate) async fn add_sample(
         .embedder
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("embedding service is not configured".into()))?;
-    let defaults = state.compliance.settings.default_requirements();
+    let defaults = state
+        .compliance
+        .effective_settings()
+        .await
+        .default_requirements();
     state
         .compliance
         .check_profiles(&defaults)

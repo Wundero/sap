@@ -147,6 +147,7 @@ fn state_with(
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     };
     customize(&mut state);
     state

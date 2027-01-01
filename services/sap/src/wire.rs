@@ -1,5 +1,7 @@
 //! API wire types documented by utoipa.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -820,6 +822,8 @@ pub(crate) struct RecordingTranscript {
     #[schema(required = true)]
     pub provisional: Option<Transcript>,
     pub drafts: Vec<DraftAnnotation>,
+    #[schema(required = true)]
+    pub settings_version: Option<i64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -878,6 +882,8 @@ pub(crate) struct SessionTranscript {
     pub provisional: Option<Transcript>,
     #[schema(required = false)]
     pub provisional_transcripts: Vec<SessionTranscriptEntry>,
+    #[schema(required = true)]
+    pub settings_version: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -902,6 +908,8 @@ pub(crate) struct TranscriptRevision {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct TranscriptRevisions {
     pub revisions: Vec<TranscriptRevision>,
+    #[schema(required = true)]
+    pub settings_version: Option<i64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1494,6 +1502,148 @@ pub(crate) struct AdminModelAuditList {
     pub items: Vec<AdminModelAuditItem>,
     #[schema(required = true)]
     pub next_cursor: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsCurrent {
+    pub version: i64,
+    #[schema(value_type = Value)]
+    pub settings: Value,
+    pub locked: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminSettingsPreviewRequest {
+    #[schema(value_type = Value)]
+    pub settings: Value,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminSettingsSaveRequest {
+    pub expected_version: i64,
+    pub reason: String,
+    #[schema(value_type = Value)]
+    pub settings: Value,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminSettingsRestoreRequest {
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsVersion {
+    pub version: i64,
+    #[schema(value_type = Value)]
+    pub after: Value,
+    #[schema(value_type = Value)]
+    pub before: Value,
+    pub author: String,
+    pub reason: String,
+    #[schema(value_type = Value)]
+    pub validation: Value,
+    #[schema(required = true)]
+    pub restored_from: Option<i64>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsHistory {
+    pub versions: Vec<AdminSettingsVersion>,
+    #[schema(required = true)]
+    pub next_cursor: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsSaved {
+    pub version: i64,
+    #[schema(value_type = Value)]
+    pub settings: Value,
+    #[schema(value_type = Value)]
+    pub validation: Value,
+    pub applied: bool,
+    #[schema(required = true)]
+    pub apply_error: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsExport {
+    pub version: i64,
+    pub toml: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsNodeStatus {
+    pub node_id: String,
+    pub role: String,
+    pub applied_version: i64,
+    pub last_good_version: i64,
+    #[schema(required = true)]
+    pub last_error: Option<String>,
+    pub reported_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsAlert {
+    pub id: i64,
+    pub node_id: String,
+    pub attempted_version: i64,
+    pub last_good_version: i64,
+    pub error: String,
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminSettingsStatus {
+    pub applied_version: i64,
+    pub nodes: Vec<AdminSettingsNodeStatus>,
+    pub alerts: Vec<AdminSettingsAlert>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminTenantSettingsRequest {
+    #[serde(default)]
+    pub limits: Option<BTreeMap<String, i64>>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub spend_reset_period: Option<String>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub markup_bps: Option<i32>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub compliance_level: Option<String>,
+    #[serde(default)]
+    pub allowed_models: Option<Vec<String>>,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminTenantSettings {
+    pub tenant_id: Uuid,
+    pub limits: BTreeMap<String, i64>,
+    #[schema(required = true)]
+    pub spend_reset_period: Option<String>,
+    #[schema(required = true)]
+    pub markup_bps: Option<i32>,
+    #[schema(required = true)]
+    pub compliance_level: Option<String>,
+    pub allowed_models: Vec<String>,
+    #[schema(required = true)]
+    pub reason: Option<String>,
+    #[schema(required = true)]
+    pub updated_by: Option<String>,
+    pub updated_at: String,
 }
 
 pub(crate) struct BinaryBody;

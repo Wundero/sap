@@ -64,6 +64,7 @@ async fn failed_auth_is_limited_per_source_across_rotating_credentials_and_ticke
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

@@ -93,8 +93,8 @@ credentials are created with `POST /v1/admin/credentials` and carry at least one
 | `read_only` | All admin GET/list/read endpoints for tenants, apps, keys, quotas, settings, audit, jobs, queues, workers, models, cluster state, evaluations and shadow results |
 | `billing` | Admin and model audit reads; future billing/reporting endpoints |
 | `tenants` | Tenant lifecycle/state/limits, apps, API keys, and quota policies (read and write) |
-| `settings` | Destinations, speaker sources, identity mappings, worker keys, and model evaluation/promotion/rollback (read and write) |
-| `full` | Every admin operation, including admin credential management |
+| `settings` | Destinations, speaker sources, identity mappings, worker keys, runtime settings, tenant overrides, and model evaluation/promotion/rollback (read and write, except dangerous settings changes) |
+| `full` | Every admin operation, including admin credential management and dangerous settings changes (loosening compliance or shortening audit retention with a reason) |
 
 Only `full` access can create, update, rotate, or revoke admin credentials, or widen an
 existing credential. Credentials can be rotated through an overlap window with

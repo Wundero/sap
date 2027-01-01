@@ -102,6 +102,8 @@ pub enum AdminAccess {
     SettingsRead,
     /// Mutate destination, speaker source, identity, and worker key settings.
     SettingsWrite,
+    /// Destructive settings changes: loosening compliance or shortening audit retention.
+    SettingsDangerous,
     /// Read admin and model audit records across tenants.
     AuditRead,
     /// Manage admin credentials (full access only).
@@ -225,6 +227,7 @@ impl Caller {
                 self.scopes.contains("read_only") || self.scopes.contains("settings")
             }
             AdminAccess::SettingsWrite => self.scopes.contains("settings"),
+            AdminAccess::SettingsDangerous => false,
             AdminAccess::AuditRead => {
                 self.scopes.contains("read_only") || self.scopes.contains("billing")
             }

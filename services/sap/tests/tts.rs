@@ -51,6 +51,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        settings: Default::default(),
     });
     (store, app)
 }

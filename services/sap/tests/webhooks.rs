@@ -38,8 +38,8 @@ async fn setup() -> (Store, String, ResourceOwner, String) {
         .await
         .unwrap();
     sqlx::query(
-        "DELETE FROM webhook_deliveries; DELETE FROM webhook_events; \
-         DELETE FROM webhook_endpoint_challenges; DELETE FROM webhook_endpoints",
+        "TRUNCATE webhook_deliveries, webhook_events, \
+         webhook_endpoint_challenges, webhook_endpoints CASCADE",
     )
     .execute(store.pool())
     .await

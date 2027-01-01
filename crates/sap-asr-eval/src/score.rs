@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::Reference;
-use crate::normalize::{normalize, normalize_mixed};
+use crate::normalize::{normalize, normalize_mixed_for_languages, same_language};
 
 /// Reference-word and error counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,18 +52,32 @@ struct Token {
 
 /// Scores one hypothesis against language-labelled reference turns.
 pub fn score_item(reference: &Reference, hypothesis: &str) -> Result<ItemScore, ScoreError> {
-    let mut reference_tokens = Vec::new();
-    let mut languages = Vec::new();
+    let mut languages: Vec<String> = Vec::new();
     for segment in &reference.segments {
-        if !languages.contains(&segment.language) {
+        if !languages
+            .iter()
+            .any(|language| same_language(language, &segment.language))
+        {
             languages.push(segment.language.clone());
         }
-        reference_tokens.extend(normalize(&segment.text, &segment.language).into_iter().map(
-            |text| Token {
-                text,
-                language: segment.language.clone(),
-            },
-        ));
+    }
+    let mixed = languages.len() > 1;
+    let mut reference_tokens = Vec::new();
+    for segment in &reference.segments {
+        let language = languages
+            .iter()
+            .find(|language| same_language(language, &segment.language))
+            .cloned()
+            .unwrap_or_else(|| segment.language.clone());
+        let tokens = if mixed {
+            normalize_mixed_for_languages(&segment.text, &languages)
+        } else {
+            normalize(&segment.text, &segment.language)
+        };
+        reference_tokens.extend(tokens.into_iter().map(|text| Token {
+            text,
+            language: language.clone(),
+        }));
     }
     if reference_tokens.is_empty() {
         return Err(ScoreError::EmptyReference);
@@ -88,7 +102,10 @@ pub fn score_item(reference: &Reference, hypothesis: &str) -> Result<ItemScore, 
     }
 
     Ok(ItemScore {
-        by_language: mixed_counts(&reference_tokens, &normalize_mixed(hypothesis)),
+        by_language: mixed_counts(
+            &reference_tokens,
+            &normalize_mixed_for_languages(hypothesis, &languages),
+        ),
     })
 }
 
@@ -377,5 +394,34 @@ mod tests {
         assert_eq!(counts["th"].errors, 0);
         assert_eq!(counts["en"].errors, 0);
         assert!(counts["th"].ref_words > 1);
+    }
+
+    #[test]
+    fn mixed_items_apply_language_rules_and_dedupe_region_variants() {
+        let counts = score(&[("en", "café"), ("fr", "bonjour")], "café bonjour");
+        assert_eq!(
+            counts["en"],
+            Counts {
+                ref_words: 1,
+                errors: 0
+            }
+        );
+        assert_eq!(
+            counts["fr"],
+            Counts {
+                ref_words: 1,
+                errors: 0
+            }
+        );
+
+        let counts = score(&[("en-US", "café"), ("en-GB", "hello")], "café hello");
+        assert_eq!(counts.len(), 1);
+        assert_eq!(
+            counts["en-US"],
+            Counts {
+                ref_words: 2,
+                errors: 0
+            }
+        );
     }
 }

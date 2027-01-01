@@ -88,6 +88,26 @@ pub fn normalize_mixed(text: &str) -> Vec<String> {
     mixed_tokens(&composed)
 }
 
+/// Normalizes code-switched text with the combined rules of its reference languages.
+///
+/// Reference segments use their own language rules, so the hypothesis applies the
+/// union of those rules to keep both sides comparable across diacritic folding and
+/// script variants.
+#[must_use]
+pub fn normalize_mixed_for_languages(text: &str, languages: &[String]) -> Vec<String> {
+    let composed = collapse_dotted_initialisms(&text.nfkc().collect::<String>().to_lowercase());
+    let mut rules: Vec<String> = languages
+        .iter()
+        .map(|language| base_language(language))
+        .collect();
+    rules.sort();
+    rules.dedup();
+    let processed = rules.iter().fold(composed, |text, language| {
+        apply_language_rules(&text, language)
+    });
+    mixed_tokens(&processed)
+}
+
 fn apply_language_rules(text: &str, language: &str) -> String {
     match language {
         "en" => strip_combining(text),

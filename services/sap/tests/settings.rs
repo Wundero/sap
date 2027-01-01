@@ -85,6 +85,7 @@ fn state_with(
             sinks: Vec::new(),
         },
         settings: Default::default(),
+        email: None,
     }
 }
 

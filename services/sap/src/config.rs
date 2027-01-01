@@ -3,6 +3,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::email::{
+    EmailBackendConfig, EmailConfig, SecretSource, SesConfig, SmtpConfig, SmtpTlsMode,
+};
 use sap_audio_store::{AudioDestinationInfo, AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{ModelPolicy, ReplicaCount};
 use sap_domain::{NetworkClass, NetworkClassifier};
@@ -74,6 +77,7 @@ pub struct Config {
     pub network: NetworkClassifier,
     pub costs: sap_domain::cost::PriceBook,
     pub reporting: ReportingConfig,
+    pub email: Option<EmailConfig>,
 }
 
 /// Deployment-wide reporting behavior.
@@ -311,6 +315,8 @@ struct FileConfig {
     costs: sap_domain::cost::PriceBook,
     #[serde(default)]
     reporting: ReportingFileConfig,
+    #[serde(default)]
+    email: EmailFileConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -342,6 +348,40 @@ struct TenantsFileConfig {
 struct UsageFileConfig {
     detail_retention_seconds: Option<u64>,
     rollup_retention_seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct EmailFileConfig {
+    backend: Option<String>,
+    from_address: Option<String>,
+    reply_to_address: Option<String>,
+    rate_limit_per_second: Option<u32>,
+    retention_days: Option<u64>,
+    #[serde(default)]
+    ses: SesFileConfig,
+    #[serde(default)]
+    smtp: SmtpFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SesFileConfig {
+    region: Option<String>,
+    configuration_set: Option<String>,
+    notification_topic_arn: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SmtpFileConfig {
+    host: Option<String>,
+    port: Option<u16>,
+    tls: Option<String>,
+    username: Option<String>,
+    password_env: Option<String>,
+    password_file: Option<PathBuf>,
+    password_command: Option<String>,
+    ca_file: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -564,6 +604,12 @@ fn build_second_check(configured: Option<SecondCheckFileConfig>) -> Result<Loudn
     }
     second_check.validate()?;
     Ok(second_check)
+}
+
+/// Loads only the email configuration for the `sap email` command.
+pub fn email_config_from_environment() -> Result<Option<EmailConfig>, String> {
+    let (file, _) = load_file()?;
+    build_email_config(file.email)
 }
 
 impl Config {
@@ -852,6 +898,7 @@ impl Config {
         let network = build_network_config(file.network)?;
         let costs = build_costs_config(file.costs, network.region.as_deref())?;
         let reporting = build_reporting_config(file.reporting)?;
+        let email = build_email_config(file.email)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -940,6 +987,7 @@ impl Config {
             network,
             costs,
             reporting,
+            email,
         })
     }
 }
@@ -1054,6 +1102,199 @@ fn build_reporting_config(config: ReportingFileConfig) -> Result<ReportingConfig
         .or(config.dollars_enabled)
         .unwrap_or(true);
     Ok(ReportingConfig { dollars_enabled })
+}
+
+fn build_email_config(config: EmailFileConfig) -> Result<Option<EmailConfig>, String> {
+    let backend_raw = env_nonempty("SAP_EMAIL_BACKEND").or(config.backend);
+    let Some(backend_raw) = backend_raw else {
+        let has_settings = config.from_address.is_some()
+            || config.reply_to_address.is_some()
+            || config.rate_limit_per_second.is_some()
+            || config.retention_days.is_some()
+            || config.ses.region.is_some()
+            || config.ses.configuration_set.is_some()
+            || config.ses.notification_topic_arn.is_some()
+            || config.smtp.host.is_some()
+            || config.smtp.port.is_some()
+            || config.smtp.tls.is_some()
+            || config.smtp.username.is_some()
+            || config.smtp.password_env.is_some()
+            || config.smtp.password_file.is_some()
+            || config.smtp.password_command.is_some()
+            || config.smtp.ca_file.is_some();
+        if has_settings {
+            return Err(
+                "email.backend must be explicitly set to ses or smtp when email settings are present"
+                    .into(),
+            );
+        }
+        return Ok(None);
+    };
+    let backend_raw = backend_raw.trim().to_ascii_lowercase();
+    if matches!(backend_raw.as_str(), "off" | "none" | "disabled") {
+        return Ok(None);
+    }
+    let from_address = env_nonempty("SAP_EMAIL_FROM")
+        .or(config.from_address)
+        .ok_or("email.from_address or SAP_EMAIL_FROM is required when email is enabled")?;
+    let from_address = sap_store::normalize_email_address(&from_address)
+        .map_err(|error| format!("invalid email.from_address: {error}"))?;
+    let reply_to_address = env_nonempty("SAP_EMAIL_REPLY_TO")
+        .or(config.reply_to_address)
+        .map(|value| {
+            sap_store::normalize_email_address(&value)
+                .map_err(|error| format!("invalid email.reply_to_address: {error}"))
+        })
+        .transpose()?;
+    let rate_limit_per_second = env_parse("SAP_EMAIL_RATE_LIMIT_PER_SECOND")?
+        .or(config.rate_limit_per_second)
+        .unwrap_or(1);
+    if rate_limit_per_second == 0 {
+        return Err("email.rate_limit_per_second must be at least 1".into());
+    }
+    let retention_days = env_parse("SAP_EMAIL_RETENTION_DAYS")?
+        .or(config.retention_days)
+        .unwrap_or(30);
+    let retention_seconds = retention_days
+        .checked_mul(86_400)
+        .ok_or("email.retention_days is too large")?;
+    let backend = match backend_raw.as_str() {
+        "ses" => {
+            let region = env_nonempty("SAP_SES_REGION")
+                .or_else(|| config.ses.region.clone())
+                .or_else(|| env_nonempty("AWS_REGION"))
+                .or_else(|| env_nonempty("AWS_DEFAULT_REGION"))
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .ok_or("email.ses.region, SAP_SES_REGION, or AWS_REGION is required for SES")?;
+            let configuration_set = env_nonempty("SAP_SES_CONFIGURATION_SET")
+                .or(config.ses.configuration_set)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            let notification_topic_arn = env_nonempty("SAP_SES_NOTIFICATION_TOPIC_ARN")
+                .or(config.ses.notification_topic_arn)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            if let Some(topic) = &notification_topic_arn
+                && !topic.starts_with("arn:")
+            {
+                return Err("email.ses.notification_topic_arn must be an SNS topic ARN".into());
+            }
+            EmailBackendConfig::Ses(SesConfig {
+                region,
+                configuration_set,
+                notification_topic_arn,
+            })
+        }
+        "smtp" => {
+            let host = env_nonempty("SAP_SMTP_HOST")
+                .or_else(|| config.smtp.host.clone())
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .ok_or("email.smtp.host or SAP_SMTP_HOST is required for SMTP")?;
+            let tls_raw = env_nonempty("SAP_SMTP_TLS")
+                .or_else(|| config.smtp.tls.clone())
+                .unwrap_or_else(|| "starttls".into());
+            let tls = match tls_raw.trim().to_ascii_lowercase().as_str() {
+                "starttls" | "start_tls" => SmtpTlsMode::StartTls,
+                "implicit" | "tls" | "wrapper" => SmtpTlsMode::Implicit,
+                other => {
+                    return Err(format!(
+                        "email.smtp.tls/SAP_SMTP_TLS must be starttls or implicit, got '{other}'"
+                    ));
+                }
+            };
+            let port = env_parse("SAP_SMTP_PORT")?
+                .or(config.smtp.port)
+                .unwrap_or(match tls {
+                    SmtpTlsMode::StartTls => 587,
+                    SmtpTlsMode::Implicit => 465,
+                });
+            let username = env_nonempty("SAP_SMTP_USERNAME")
+                .or_else(|| config.smtp.username.clone())
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            let ca_file = env_nonempty("SAP_SMTP_CA_FILE")
+                .map(PathBuf::from)
+                .or_else(|| config.smtp.ca_file.clone())
+                .filter(|path| !path.as_os_str().is_empty());
+            let password = build_smtp_secret_source(config.smtp)?;
+            if let Some(path) = &ca_file
+                && !path.exists()
+            {
+                return Err(format!(
+                    "email.smtp.ca_file/SAP_SMTP_CA_FILE {} does not exist",
+                    path.display()
+                ));
+            }
+            EmailBackendConfig::Smtp(SmtpConfig {
+                host,
+                port,
+                tls,
+                username,
+                password,
+                ca_file,
+            })
+        }
+        other => {
+            return Err(format!(
+                "email.backend/SAP_EMAIL_BACKEND must be ses or smtp, got '{other}'"
+            ));
+        }
+    };
+    Ok(Some(EmailConfig {
+        backend,
+        from_address,
+        reply_to_address,
+        rate_limit_per_second,
+        retention_seconds,
+    }))
+}
+
+fn build_smtp_secret_source(config: SmtpFileConfig) -> Result<SecretSource, String> {
+    let env_password = env_nonempty("SAP_SMTP_PASSWORD");
+    let env_file = env_nonempty("SAP_SMTP_PASSWORD_FILE").map(PathBuf::from);
+    let env_command = env_nonempty("SAP_SMTP_PASSWORD_COMMAND");
+    let configured = [
+        config.password_env.is_some(),
+        config.password_file.is_some(),
+        config.password_command.is_some(),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count();
+    let from_env = [
+        env_password.is_some(),
+        env_file.is_some(),
+        env_command.is_some(),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count();
+    if configured + from_env > 1 {
+        return Err(
+            "configure only one SMTP password secret source (env, file, or command)".into(),
+        );
+    }
+    if env_password.is_some() {
+        return Ok(SecretSource::Env("SAP_SMTP_PASSWORD".into()));
+    }
+    if let Some(path) = env_file {
+        return Ok(SecretSource::File(path));
+    }
+    if let Some(command) = env_command {
+        return Ok(SecretSource::Command(command));
+    }
+    if let Some(name) = config.password_env {
+        return Ok(SecretSource::Env(name));
+    }
+    if let Some(path) = config.password_file {
+        return Ok(SecretSource::File(path));
+    }
+    if let Some(command) = config.password_command {
+        return Ok(SecretSource::Command(command));
+    }
+    Ok(SecretSource::Env("SAP_SMTP_PASSWORD".into()))
 }
 
 fn build_usage_config(config: UsageFileConfig) -> Result<UsageConfig, String> {
@@ -2706,5 +2947,119 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             assert_eq!(pipeline.cache_dir, directory.join("weights"));
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn email_config_is_off_by_default_requires_explicit_backend_and_parses_backends() {
+        let off: FileConfig = toml::from_str("").unwrap();
+        assert!(build_email_config(off.email).unwrap().is_none());
+
+        let missing_backend: FileConfig = toml::from_str(
+            r#"
+            [email]
+            from_address = "sap@example.com"
+            [email.ses]
+            region = "us-east-1"
+            "#,
+        )
+        .unwrap();
+        assert!(build_email_config(missing_backend.email).is_err());
+
+        let missing_backend_with_settings: FileConfig = toml::from_str(
+            r#"
+            [email]
+            from_address = "sap@example.com"
+            "#,
+        )
+        .unwrap();
+        assert!(
+            build_email_config(missing_backend_with_settings.email)
+                .unwrap_err()
+                .contains("explicitly set")
+        );
+
+        let ses: FileConfig = toml::from_str(
+            r#"
+            [email]
+            backend = "ses"
+            from_address = "SAP@Example.COM"
+            reply_to_address = "support@example.com"
+            rate_limit_per_second = 5
+            retention_days = 7
+            [email.ses]
+            region = "us-west-2"
+            configuration_set = "sap"
+            notification_topic_arn = "arn:aws:sns:us-west-2:123456789012:sap"
+            "#,
+        )
+        .unwrap();
+        let ses = build_email_config(ses.email).unwrap().unwrap();
+        assert_eq!(ses.backend_name(), "ses");
+        assert_eq!(ses.from_address, "sap@example.com");
+        assert_eq!(ses.reply_to_address.as_deref(), Some("support@example.com"));
+        assert_eq!(ses.rate_limit_per_second, 5);
+        assert_eq!(ses.retention_seconds, 7 * 86_400);
+        match ses.backend {
+            EmailBackendConfig::Ses(config) => {
+                assert_eq!(config.region, "us-west-2");
+                assert_eq!(config.configuration_set.as_deref(), Some("sap"));
+                assert_eq!(
+                    config.notification_topic_arn.as_deref(),
+                    Some("arn:aws:sns:us-west-2:123456789012:sap")
+                );
+            }
+            EmailBackendConfig::Smtp(_) => panic!("expected SES"),
+        }
+
+        let smtp: FileConfig = toml::from_str(
+            r#"
+            [email]
+            backend = "smtp"
+            from_address = "sap@example.com"
+            [email.smtp]
+            host = "smtp.example.com"
+            tls = "implicit"
+            username = "sap"
+            password_file = "/run/secrets/smtp-password"
+            "#,
+        )
+        .unwrap();
+        let smtp = build_email_config(smtp.email).unwrap().unwrap();
+        match smtp.backend {
+            EmailBackendConfig::Smtp(config) => {
+                assert_eq!(config.host, "smtp.example.com");
+                assert_eq!(config.port, 465);
+                assert_eq!(config.tls, SmtpTlsMode::Implicit);
+                assert!(matches!(config.password, SecretSource::File(_)));
+            }
+            EmailBackendConfig::Ses(_) => panic!("expected SMTP"),
+        }
+
+        let plaintext: FileConfig = toml::from_str(
+            r#"
+            [email]
+            backend = "smtp"
+            from_address = "sap@example.com"
+            [email.smtp]
+            host = "smtp.example.com"
+            tls = "none"
+            "#,
+        )
+        .unwrap();
+        assert!(build_email_config(plaintext.email).is_err());
+
+        assert!(
+            toml::from_str::<FileConfig>(
+                r#"
+                [email]
+                backend = "smtp"
+                from_address = "sap@example.com"
+                [email.smtp]
+                host = "smtp.example.com"
+                password = "literal-secret"
+                "#,
+            )
+            .is_err()
+        );
     }
 }

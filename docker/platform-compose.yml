@@ -51,10 +51,28 @@ services:
       SAP_DEPLOYMENT_ENVIRONMENT: ${SAP_DEPLOYMENT_ENVIRONMENT:-docker}
       SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
       SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
+      SAP_EMAIL_BACKEND: ${SAP_EMAIL_BACKEND:-}
+      SAP_EMAIL_FROM: ${SAP_EMAIL_FROM:-}
+      SAP_EMAIL_REPLY_TO: ${SAP_EMAIL_REPLY_TO:-}
+      SAP_EMAIL_RATE_LIMIT_PER_SECOND: ${SAP_EMAIL_RATE_LIMIT_PER_SECOND:-}
+      SAP_EMAIL_RETENTION_DAYS: ${SAP_EMAIL_RETENTION_DAYS:-}
+      SAP_EMAIL_ENCRYPTION_KEY: ${SAP_EMAIL_ENCRYPTION_KEY:-}
+      SAP_SES_REGION: ${SAP_SES_REGION:-}
+      SAP_SES_CONFIGURATION_SET: ${SAP_SES_CONFIGURATION_SET:-}
+      SAP_SES_NOTIFICATION_TOPIC_ARN: ${SAP_SES_NOTIFICATION_TOPIC_ARN:-}
+      SAP_SMTP_HOST: ${SAP_SMTP_HOST:-}
+      SAP_SMTP_PORT: ${SAP_SMTP_PORT:-}
+      SAP_SMTP_TLS: ${SAP_SMTP_TLS:-}
+      SAP_SMTP_USERNAME: ${SAP_SMTP_USERNAME:-}
+      SAP_SMTP_PASSWORD: ${SAP_SMTP_PASSWORD:-}
+      SAP_SMTP_PASSWORD_FILE: ${SAP_SMTP_PASSWORD_FILE:-}
+      SAP_SMTP_PASSWORD_COMMAND: ${SAP_SMTP_PASSWORD_COMMAND:-}
+      SAP_SMTP_CA_FILE: ${SAP_SMTP_CA_FILE:-}
     ports:
       - "8080:8080"
     volumes:
       - platform_audio_data:/var/lib/sap/audio
+      - ./email/email-ca.pem:/etc/sap/email-ca.pem:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -172,6 +190,19 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+
+  mailpit:
+    profiles: ["email"]
+    image: axllent/mailpit:v1.30.2
+    environment:
+      MP_SMTP_TLS_CERT: /certs/email-cert.pem
+      MP_SMTP_TLS_KEY: /certs/email-key.pem
+      MP_SMTP_REQUIRE_STARTTLS: "true"
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    volumes:
+      - ./email:/certs:ro
 
   otel-collector:
     profiles: ["telemetry"]

@@ -94,6 +94,18 @@ spec:
                   name: {{ include "sap.secretName" . }}
                   key: {{ index .Values.secrets.keys "webhookEncryptionKey" | quote }}
                   optional: true
+            - name: SAP_EMAIL_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "emailEncryptionKey" | quote }}
+                  optional: true
+            - name: SAP_SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "smtpPassword" | quote }}
+                  optional: true
             {{- with .Values.api.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

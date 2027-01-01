@@ -92,6 +92,7 @@ The Compose bootstrap flow below sets both variables automatically.
 | `vllm-qwen3-asr` | `asr`, `gpu` | `127.0.0.1:8085` | NVIDIA GPU ASR model |
 | `vllm-qwen3-tts` | `tts`, `gpu` | `127.0.0.1:8086` | NVIDIA GPU TTS model |
 | `torch-chatterbox` | `tts`, `gpu` | `127.0.0.1:8087` | NVIDIA GPU fallback TTS model |
+| `mailpit` | `email` | `127.0.0.1:1025`, `127.0.0.1:8025` | Local SMTP mail catcher with STARTTLS; never sends real mail |
 
 GPU services are never started by a plain `docker compose up`; select them with the
 `asr`/`tts` profiles or the `gpu` profile. Model weights are mounted read-only from
@@ -205,6 +206,25 @@ logs. The `docker/env/*.env` files point at the in-network service names
 (`onnx-whisper:8080`, `onnx-parakeet:8080`, `vllm-qwen3-asr:8000`,
 `onnx-diarization:8080`, `vllm-qwen3-tts:8000`, `torch-chatterbox:8000`), while the
 host-side test and eval tools use the published `127.0.0.1` ports above.
+
+## Local email with Mailpit
+
+Email delivery is off by default in Compose. To exercise it without sending real
+mail, start the opt-in `email` profile with the local example file:
+
+```bash
+docker compose -f docker/platform-compose.yml \
+  --env-file docker/env/email.env \
+  --profile email up -d --build postgres mailpit sap-server
+```
+
+This routes SMTP over STARTTLS to `mailpit` (`docker/email/` holds the local-only
+certificate and CA); view captured messages at `http://127.0.0.1:8025`.
+`docker/env/email.env` includes a local-only encryption key. The outbox worker runs
+when `SAP_ROLES=api,worker` with a valid `SAP_WORKER_KEY`; `sap email test --to
+dev@example.com` queues and sends one message synchronously. See
+[email.md](email.md) for configuration, the minimal SES policy, SNS bounce/
+complaint verification, and retention details.
 
 ## First-time credential setup
 

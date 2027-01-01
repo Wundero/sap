@@ -79,6 +79,25 @@ same_region_hosts = ["storage.internal.example"] # hosts/suffixes treated as sam
 # Audio destinations may set lifecycle_days to record the expected external
 # lifecycle expiration used when correcting earlier external deletions.
 
+[email]
+# Email is off unless backend is explicitly set to "ses" or "smtp" (no fallback).
+# backend = "ses" # or "smtp"
+from_address = "sap@example.com"
+# reply_to_address = "support@example.com"
+# rate_limit_per_second = 1
+# retention_days = 30
+# [email.ses]
+# region = "us-east-1"
+# configuration_set = "sap-email"
+# notification_topic_arn = "arn:aws:sns:us-east-1:123456789012:sap-email-events"
+# [email.smtp]
+# host = "smtp.example.com"
+# port = 587
+# tls = "starttls" # starttls or implicit; plaintext rejected
+# username = "sap"
+# password_file = "/run/secrets/smtp-password" # never a literal password
+# ca_file = "/etc/ssl/certs/private-smtp-ca.pem"
+
 [audit]
 retention_seconds = 189216000 # model audit retention; default six years
 
@@ -388,6 +407,17 @@ audio_snippet_column = "audio"
   verified cache may be pruned. Outbox sinks (`cloudtrail_lake` or `webhook`) are
   delivered from Postgres after being written in the audit transaction. See
   [model-audit.md](model-audit.md).
+- `[email]` configures outbox-backed email delivery; it is off until `backend` is
+  explicitly `ses` or `smtp`, with no automatic fallback. SES v2 uses the AWS SDK
+  standard credential chain (ECS task role, EKS workload identity, EC2 instance
+  role, or local profile) and `email.ses.region`/`configuration_set`/
+  `notification_topic_arn`. SMTP requires STARTTLS or implicit TLS and a password
+  from `SAP_SMTP_PASSWORD`, `SAP_SMTP_PASSWORD_FILE`, or
+  `SAP_SMTP_PASSWORD_COMMAND`; file/command secrets are re-read each send for
+  rotation without downtime. `SAP_EMAIL_ENCRYPTION_KEY` (64 hex characters) encrypts
+  addresses at rest and `SAP_EMAIL_RETENTION_DAYS` controls retention. See
+  [email.md](email.md) for the minimal SES send policy, bounce/complaint
+  verification, Compose Mailpit catcher, admin stats scopes, and `sap email test`.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
   The model services use the same environment variables; `SAP_LOG_FILTER` takes

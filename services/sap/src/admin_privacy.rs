@@ -437,6 +437,35 @@ pub(crate) const ADMIN_RESPONSE_FIELDS: &[(&str, &[&str])] = &[
             "free_slots",
         ],
     ),
+    ("AdminEmailStats", &["configured", "backend", "rows"]),
+    (
+        "AdminEmailStatsRow",
+        &[
+            "message_type",
+            "tenant_id",
+            "total",
+            "pending",
+            "sent",
+            "failed",
+            "blocked",
+            "attempts",
+            "bounced",
+            "complained",
+            "cost_usd",
+        ],
+    ),
+    (
+        "AdminEmailSuppression",
+        &[
+            "address_hash",
+            "reason",
+            "provider_message_id",
+            "created_at",
+            "updated_at",
+            "cleared_at",
+        ],
+    ),
+    ("AdminEmailSuppressionList", &["suppressions"]),
     (
         "AdminClusterState",
         &[
@@ -722,6 +751,7 @@ fn audit_key_allowed(key: &str, target_type: &str) -> bool {
             | "source"
             | "issuer"
             | "deleted"
+            | "cleared"
             | "revoked"
             | "updated"
             | "allowed"

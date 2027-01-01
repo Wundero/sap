@@ -1646,6 +1646,47 @@ pub(crate) struct AdminTenantSettings {
     pub updated_at: String,
 }
 
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminEmailStats {
+    pub configured: bool,
+    #[schema(required = true)]
+    pub backend: Option<String>,
+    pub rows: Vec<AdminEmailStatsRow>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminEmailStatsRow {
+    pub message_type: String,
+    #[schema(required = true)]
+    pub tenant_id: Option<Uuid>,
+    pub total: i64,
+    pub pending: i64,
+    pub sent: i64,
+    pub failed: i64,
+    pub blocked: i64,
+    pub attempts: i64,
+    pub bounced: i64,
+    pub complained: i64,
+    pub cost_usd: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminEmailSuppression {
+    pub address_hash: String,
+    pub reason: String,
+    #[schema(required = true)]
+    pub provider_message_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[schema(required = true)]
+    pub cleared_at: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AdminEmailSuppressionList {
+    pub suppressions: Vec<AdminEmailSuppression>,
+}
+
 pub(crate) struct BinaryBody;
 
 impl utoipa::PartialSchema for BinaryBody {

@@ -351,7 +351,10 @@ pub(crate) struct PublicApi;
         crate::oauth_admin::create_oauth_client,
         crate::oauth_admin::get_oauth_client,
         crate::oauth_admin::rotate_oauth_client,
-        crate::oauth_admin::revoke_oauth_client
+        crate::oauth_admin::revoke_oauth_client,
+        crate::admin_email::email_stats,
+        crate::admin_email::list_suppressions,
+        crate::admin_email::clear_suppression
     ),
     components(schemas(
         crate::wire::CreateTenant,
@@ -458,6 +461,10 @@ pub(crate) struct PublicApi;
         crate::wire::AdminSettingsStatus,
         crate::wire::AdminTenantSettingsRequest,
         crate::wire::AdminTenantSettings,
+        crate::wire::AdminEmailStats,
+        crate::wire::AdminEmailStatsRow,
+        crate::wire::AdminEmailSuppression,
+        crate::wire::AdminEmailSuppressionList,
         crate::settings::ValidationOutcome,
         crate::settings::SettingChange,
         crate::settings::DangerousChange,

@@ -97,6 +97,8 @@ secrets:
     workerKey: worker-key
     internalToken: internal-token
     webhookEncryptionKey: webhook-encryption-key
+    emailEncryptionKey: email-encryption-key
+    smtpPassword: smtp-password
   # Used only when create=true. Empty optional values are omitted from the Secret,
   # so their env vars stay unset rather than being set to an empty string.
   data:
@@ -106,6 +108,11 @@ secrets:
     internalToken: ""
     # 64 hex characters, when webhooks/confidential idempotency are used.
     webhookEncryptionKey: ""
+    # 64 hex characters, when email delivery is enabled (opt-in/off by default).
+    emailEncryptionKey: ""
+    # SMTP password secret when email.backend = "smtp"; prefer a mounted secret file
+    # (SAP_SMTP_PASSWORD_FILE) or command for rotation without a pod restart.
+    smtpPassword: ""
 
 # Optional TOML config mounted at /etc/sap/sap.toml (SAP_CONFIG). Use for S3
 # destinations and other file-only options; environment variables still win.

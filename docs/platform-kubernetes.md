@@ -28,7 +28,9 @@ helm upgrade --install sap charts/sap \
 The chart's default secret values are placeholders. Supply real credentials through
 `secrets.data` (simple installs) or, preferably, `secrets.existingSecret` with the keys
 `database-url`, `worker-key`, `internal-token`, and `webhook-encryption-key` (key names
-are configurable under `secrets.keys`). A worker only starts once `worker-key` is an
+are configurable under `secrets.keys`). Optional keys for email are
+`email-encryption-key` and `smtp-password`; email delivery remains off unless you add
+`[email]` to `sapConfig` or set the `SAP_EMAIL_*` environment variables explicitly. A worker only starts once `worker-key` is an
 active credential from `POST /v1/admin/worker-keys`.
 
 Bootstrap the first sysadmin key once against the installed API:
@@ -131,7 +133,13 @@ use `serviceAccount.annotations` for any provider-specific annotations. Static k
 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, or `AWS_WEB_IDENTITY_TOKEN_FILE` can be
 set through `api.env`/`worker.env` or `extraEnv` if you do not use workload identity.
 For secret-manager webhook keys, set `SAP_WEBHOOK_ENCRYPTION_KEY_FILE`/`_COMMAND`
-through `env`/`extraEnv` instead of the inline key.
+through `env`/`extraEnv` instead of the inline key. For SES email, grant only the
+worker ServiceAccount/role the minimal `ses:SendEmail` policy from
+[email.md](email.md) and set `configuration_set` plus `notification_topic_arn` in
+`[email.ses]`; the API role does not need SES permission. For SMTP, provide the
+password through a mounted secret file or command (re-read per send for rotation)
+rather than a static Secret env value, and configure STARTTLS or implicit TLS. The
+SNS HTTPS notification subscription targets `POST /v1/email/ses/notifications`.
 
 Probes are fully configurable as Kubernetes probe objects:
 

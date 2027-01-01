@@ -148,6 +148,7 @@ fn state_with(
         compliance: Default::default(),
         audit: Default::default(),
         settings: Default::default(),
+        email: None,
     };
     customize(&mut state);
     state

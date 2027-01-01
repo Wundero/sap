@@ -1,6 +1,7 @@
 //! Errors produced by clustering, admission, placement, and routing.
 
 use crate::id::NodeId;
+use crate::remote::{RemoteFailure, RemoteRefusal};
 
 /// A clustering configuration, transport, admission, or routing failure.
 #[derive(Debug, thiserror::Error)]
@@ -51,4 +52,37 @@ pub enum ClusterError {
     /// Every suitable node refused work because it was full.
     #[error("all suitable nodes refused work for '{0}'")]
     AllNodesFull(String),
+    /// A remote node refused a remote execution request.
+    #[error("node '{node}' refused remote request: {refusal:?}")]
+    RemoteRefused {
+        /// Node that refused the request.
+        node: NodeId,
+        /// Structured refusal reason.
+        refusal: RemoteRefusal,
+    },
+    /// A remote node failed an accepted remote execution request.
+    #[error("node '{node}' failed remote request: {failure:?}")]
+    RemoteFailed {
+        /// Node where execution failed.
+        node: NodeId,
+        /// Structured failure reason.
+        failure: RemoteFailure,
+    },
+    /// A remote request attempt exceeded its time limit.
+    #[error("remote request '{request_id}' to '{node}' timed out")]
+    RemoteTimeout {
+        /// Node that did not answer in time.
+        node: NodeId,
+        /// Request identifier reused for retries.
+        request_id: String,
+    },
+    /// A remote request exceeded a configured byte limit.
+    #[error("remote request exceeded its limit of {limit} bytes")]
+    RemoteLimit {
+        /// Limit that was exceeded.
+        limit: u64,
+    },
+    /// A remote request was cancelled or its input stream was truncated.
+    #[error("remote request was cancelled")]
+    RemoteCancelled,
 }

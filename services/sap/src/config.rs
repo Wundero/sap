@@ -2080,6 +2080,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();

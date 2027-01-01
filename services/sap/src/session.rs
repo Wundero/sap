@@ -1350,14 +1350,20 @@ mod tests {
             transcript: Transcript {
                 status: TranscriptStatus::Provisional,
                 language: None,
+                languages: Vec::new(),
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
+                invented_text_removed: Default::default(),
             },
             session: None,
             utterance: None,
             next_utterance_start_ms: 0,
+            last_audited_removals: Default::default(),
         };
         for chunk in compressed.chunks(2048) {
             track.push_encoded(chunk).await;

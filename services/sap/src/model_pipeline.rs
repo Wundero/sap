@@ -179,7 +179,8 @@ impl ModelPipelineRuntime {
         } else {
             let weights = prepare_pipeline_weights(&pipeline, &cache).await?;
             let built = pipeline
-                .build_with_weights_and_settings_and_filter_and_batch(                    &backends,
+                .build_with_weights_and_settings_and_filter_and_batch(
+                    &backends,
                     internal_token.as_deref(),
                     config.window_ms,
                     &weights,
@@ -473,7 +474,8 @@ impl ModelPipelineRuntime {
     ) -> Result<BuiltPipeline, ModelError> {
         let _lifecycle = self.acquire_gpu_build_lock().await;
         pipeline
-            .build_with_weights_and_settings_and_filter_and_batch(                &self.backends,
+            .build_with_weights_and_settings_and_filter_and_batch(
+                &self.backends,
                 self.internal_token.as_deref(),
                 self.config.window_ms,
                 weights,
@@ -1094,14 +1096,15 @@ async fn build_snapshot_with_pipeline(
 ) -> Result<BuiltPipeline, ModelError> {
     let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build_with_weights_and_settings_and_filter_and_batch(            backends,
+        .build_with_weights_and_settings_and_filter_and_batch(
+            backends,
             internal_token,
             config.window_ms,
             &weights,
             &config.confidence,
             &config.speech_second_check,
             config.filter_invented_text,
-                    &config.asr_batch,
+            &config.asr_batch,
         )
         .await
 }
@@ -1344,6 +1347,10 @@ impl Transcriber for DynamicTranscriber {
             .unwrap_or_else(|| serde_json::json!({"kind": "dynamic_transcriber"}))
     }
 
+    fn supports_reader(&self) -> bool {
+        self.runtime.config.spec.diarization.is_none()
+    }
+
     async fn transcribe_reader(
         &self,
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
@@ -1351,11 +1358,13 @@ impl Transcriber for DynamicTranscriber {
         policy: &TranscribePolicy,
         stages: Option<&dyn sap_processing::StageStore>,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        let pipeline = self.pipeline_for(policy).await?;
-        pipeline
+        let pipeline = self.pipeline(policy).await?;
+        let mut transcript = pipeline
             .transcriber
             .transcribe_reader(reader, media_type, policy, stages)
-            .await
+            .await?;
+        ensure_pipeline_provenance(&mut transcript, &pipeline);
+        Ok(transcript)
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -2034,6 +2043,7 @@ sha256 = "{checksum}"
             window_ms: 30_000,
             confidence: Default::default(),
             speech_second_check: Default::default(),
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -4059,10 +4069,15 @@ asr = [
                     Ok(sap_domain::Transcript {
                         status: sap_domain::TranscriptStatus::Final,
                         language: Some("en".into()),
+                        languages: Vec::new(),
                         utterances: Vec::new(),
                         model_provenance: Vec::new(),
                         skipped_speaker_ids: Vec::new(),
                         warnings: Vec::new(),
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
+                        invented_text_removed: Default::default(),
                     })
                 })
                 .collect()
@@ -4079,10 +4094,15 @@ asr = [
             Ok(sap_domain::Transcript {
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
+                languages: Vec::new(),
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
+                invented_text_removed: Default::default(),
             })
         }
 
@@ -4098,10 +4118,15 @@ asr = [
                 transcript: sap_domain::Transcript {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
+                    languages: Vec::new(),
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
+                    invented_text_removed: Default::default(),
                 },
                 speaker_embeddings: Vec::new(),
                 embedding_model_id: Some("dynamic-embedding".into()),
@@ -4181,6 +4206,9 @@ asr = [
                 session_token: None,
             },
             window_ms: 30_000,
+            confidence: Default::default(),
+            speech_second_check: Default::default(),
+            filter_invented_text: true,
             asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,

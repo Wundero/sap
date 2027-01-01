@@ -387,29 +387,6 @@ impl sap_processing::StreamingSession for TrackedStreamingSession {
     }
 }
 
-struct TrackedStreamingSession {
-    inner: Box<dyn sap_processing::StreamingSession>,
-    _guard: ActiveRequest,
-}
-
-#[async_trait]
-impl sap_processing::StreamingSession for TrackedStreamingSession {
-    async fn push_pcm(
-        &mut self,
-        pcm: &[i16],
-    ) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
-        self.inner.push_pcm(pcm).await
-    }
-
-    async fn finish(&mut self) -> Result<Vec<sap_processing::StreamEvent>, TranscribeError> {
-        self.inner.finish().await
-    }
-
-    fn last_first_text_ms(&self) -> Option<u64> {
-        self.inner.last_first_text_ms()
-    }
-}
-
 #[async_trait]
 impl Transcriber for LoadTrackingTranscriber {
     async fn transcribe(
@@ -420,7 +397,6 @@ impl Transcriber for LoadTrackingTranscriber {
         let _guard = self.enter();
         self.inner.transcribe(audio, policy).await
     }
-
 
     async fn transcribe_batch(
         &self,
@@ -469,6 +445,23 @@ impl Transcriber for LoadTrackingTranscriber {
 
     fn supports_source(&self) -> bool {
         self.inner.supports_source()
+    }
+
+    fn supports_reader(&self) -> bool {
+        self.inner.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let _guard = self.enter();
+        self.inner
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -545,14 +538,14 @@ mod tests {
         }
     }
 
-    struct ForwardingProbe {
+    struct BatchForwardingProbe {
         tracked_calls: Arc<AtomicU32>,
         output_calls: Arc<AtomicU32>,
         batch_calls: Arc<AtomicU32>,
     }
 
     #[async_trait]
-    impl Transcriber for ForwardingProbe {
+    impl Transcriber for BatchForwardingProbe {
         async fn transcribe(
             &self,
             _audio: AudioInput<'_>,
@@ -573,10 +566,15 @@ mod tests {
                     Ok(sap_domain::Transcript {
                         status: sap_domain::TranscriptStatus::Final,
                         language: Some("en".into()),
+                        languages: Vec::new(),
                         utterances: Vec::new(),
                         model_provenance: Vec::new(),
                         skipped_speaker_ids: Vec::new(),
                         warnings: Vec::new(),
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
+                        invented_text_removed: Default::default(),
                     })
                 })
                 .collect()
@@ -593,10 +591,15 @@ mod tests {
             Ok(sap_domain::Transcript {
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
+                languages: Vec::new(),
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
+                invented_text_removed: Default::default(),
             })
         }
 
@@ -612,10 +615,15 @@ mod tests {
                 transcript: sap_domain::Transcript {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
+                    languages: Vec::new(),
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
+                    invented_text_removed: Default::default(),
                 },
                 speaker_embeddings: Vec::new(),
                 embedding_model_id: Some("embedding-model".into()),
@@ -657,7 +665,7 @@ mod tests {
         let output_calls = Arc::new(AtomicU32::new(0));
         let batch_calls = Arc::new(AtomicU32::new(0));
         let active = Arc::new(AtomicU32::new(0));
-        let inner: Arc<dyn Transcriber> = Arc::new(ForwardingProbe {
+        let inner: Arc<dyn Transcriber> = Arc::new(BatchForwardingProbe {
             tracked_calls: tracked_calls.clone(),
             output_calls: output_calls.clone(),
             batch_calls: batch_calls.clone(),

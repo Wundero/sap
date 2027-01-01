@@ -156,6 +156,25 @@ impl Transcriber for BoundAsr {
         self.inner.supports_source()
     }
 
+    fn supports_reader(&self) -> bool {
+        self.inner.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let mut transcript = self
+            .inner
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await?;
+        self.stamp_provenance(&mut transcript);
+        Ok(transcript)
+    }
+
     fn models(&self) -> Vec<ModelInfo> {
         vec![self.model_info()]
     }

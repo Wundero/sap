@@ -1104,6 +1104,7 @@ mod tests {
         ));
         assert!(transcriber.supports_reader());
         let handler = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber,
@@ -1367,6 +1368,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     filter_invented_text: true,
                     gpu_worker: crate::config::GpuWorkerConfig::default(),
                     worker_role: false,
+                    asr_batch: sap_processing::BatchConfig::default(),
                 },
                 None,
                 sap_processing::DeploymentCompliance::default(),
@@ -2789,7 +2791,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }
 
     #[tokio::test]
-        async fn wrapped_non_streaming_transcriber_resumes_saved_asr_windows() {
+    async fn wrapped_non_streaming_transcriber_resumes_saved_asr_windows() {
         let (_guard, store, _db_lock) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-stage-wrap-{}", uuid::Uuid::new_v4()));
         let local = Arc::new(LocalAudioStore::new(&root));

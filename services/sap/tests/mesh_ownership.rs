@@ -106,6 +106,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 filter_invented_text: true,
                 gpu_worker: sap_server::config::GpuWorkerConfig::default(),
                 worker_role: false,
+                asr_batch: sap_processing::BatchConfig::default(),
             },
             None,
             sap_processing::DeploymentCompliance::default(),

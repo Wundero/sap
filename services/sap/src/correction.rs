@@ -117,7 +117,7 @@ impl CorrectionHandler {
         }
         let wav = pcm16k_to_wav(&pcm[start..end]).map_err(|error| error.to_string())?;
         let policy = correction_policy(&session.policy, window.owner);
-        let accurate = tokio::time::timeout(
+        let mut accurate = tokio::time::timeout(
             CORRECTION_TIMEOUT,
             self.transcriber.transcribe(
                 AudioInput {
@@ -326,7 +326,8 @@ mod tests {
         assert_eq!(
             policy.batch_isolation_key,
             Some(format!("{}:{}", owner.tenant_id.0, owner.app_id.0))
-        );    }
+        );
+    }
 
     #[tokio::test]
     async fn decode_session_chunks_streams_more_than_30s_audio() {

@@ -591,6 +591,22 @@ impl Transcriber for SharedTranscriber {
         self.0.supports_source()
     }
 
+    fn supports_reader(&self) -> bool {
+        self.0.supports_reader()
+    }
+
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        self.0
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await
+    }
+
     async fn transcribe_source(
         &self,
         url: &str,

@@ -68,6 +68,53 @@ pub async fn promote(
     })
 }
 
+/// Promotes an inline manifest TOML to active and rewrites the active manifest file.
+///
+/// The manifest is parsed and validated before the transaction starts; callers that
+/// enforce deployment licence/compliance policy do so before calling this helper.
+pub async fn promote_manifest(
+    store: &Store,
+    manifest_toml: &str,
+    manifest_dir: &Path,
+) -> Result<LifecycleOutcome, String> {
+    let manifest = ModelManifest::parse(manifest_toml).map_err(|error| error.to_string())?;
+    let checksum = manifest.binding().checksum;
+    let target = Mutex::new(None);
+    let promotion = store
+        .activate_model_version_then(
+            &manifest.id,
+            &manifest.version,
+            &checksum,
+            manifest_toml,
+            |_| {
+                std::fs::create_dir_all(manifest_dir).map_err(|error| {
+                    StoreError::Lifecycle(format!(
+                        "create manifest directory {}: {error}",
+                        manifest_dir.display()
+                    ))
+                })?;
+                let path = active_manifest_path(manifest_dir, &manifest.id)
+                    .map_err(StoreError::Lifecycle)?;
+                write_atomic(&path, manifest_toml.as_bytes()).map_err(StoreError::Lifecycle)?;
+                *target
+                    .lock()
+                    .map_err(|_| StoreError::Lifecycle("manifest target lock poisoned".into()))? =
+                    Some(path);
+                Ok(())
+            },
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let manifest_path = target
+        .into_inner()
+        .map_err(|_| "manifest target lock poisoned".to_owned())?
+        .ok_or_else(|| "manifest path was not recorded".to_owned())?;
+    Ok(LifecycleOutcome {
+        promotion,
+        manifest_path,
+    })
+}
+
 /// Rolls a model back to its most recently retired version and rewrites its manifest.
 pub async fn rollback(
     store: &Store,

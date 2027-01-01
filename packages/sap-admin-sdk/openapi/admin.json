@@ -86,6 +86,194 @@
         ],
         "type": "object"
       },
+      "AdminClusterFreeSlots": {
+        "properties": {
+          "free": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "free"
+        ],
+        "type": "object"
+      },
+      "AdminClusterGpu": {
+        "properties": {
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "memory_mb"
+        ],
+        "type": "object"
+      },
+      "AdminClusterModelKey": {
+        "properties": {
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "model_version"
+        ],
+        "type": "object"
+      },
+      "AdminClusterModelMetrics": {
+        "properties": {
+          "copies": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "free_slots": {
+            "items": {
+              "$ref": "#/components/schemas/AdminClusterFreeSlots"
+            },
+            "type": "array"
+          },
+          "loaded_copies": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "moves": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "refused_work": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_id",
+          "model_version",
+          "copies",
+          "loaded_copies",
+          "refused_work",
+          "moves",
+          "free_slots"
+        ],
+        "type": "object"
+      },
+      "AdminClusterNode": {
+        "properties": {
+          "active_requests": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "cpu_cores": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "draining": {
+            "type": "boolean"
+          },
+          "gpus": {
+            "items": {
+              "$ref": "#/components/schemas/AdminClusterGpu"
+            },
+            "type": "array"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "loaded_models": {
+            "items": {
+              "$ref": "#/components/schemas/AdminClusterModelKey"
+            },
+            "type": "array"
+          },
+          "memory_mb": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "queued_requests": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "node_id",
+          "healthy",
+          "draining",
+          "zone",
+          "cpu_cores",
+          "memory_mb",
+          "gpus",
+          "active_requests",
+          "queued_requests",
+          "loaded_models"
+        ],
+        "type": "object"
+      },
+      "AdminClusterState": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "local_node": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AdminClusterModelMetrics"
+            },
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/AdminClusterNode"
+            },
+            "type": "array"
+          },
+          "unplaced_models": {
+            "items": {
+              "$ref": "#/components/schemas/AdminClusterModelKey"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "local_node",
+          "nodes",
+          "unplaced_models",
+          "models"
+        ],
+        "type": "object"
+      },
       "AdminCredentialList": {
         "properties": {
           "credentials": {
@@ -104,6 +292,190 @@
         },
         "required": [
           "credentials"
+        ],
+        "type": "object"
+      },
+      "AdminJobDetail": {
+        "properties": {
+          "app_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "audio_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AdminJobModel"
+            },
+            "type": "array"
+          },
+          "priority": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "app_id",
+          "session_id",
+          "audio_id",
+          "status",
+          "queue",
+          "priority",
+          "error_code",
+          "created_at",
+          "updated_at",
+          "models"
+        ],
+        "type": "object"
+      },
+      "AdminJobInfo": {
+        "properties": {
+          "app_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "audio_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "priority": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "app_id",
+          "session_id",
+          "audio_id",
+          "status",
+          "queue",
+          "priority",
+          "error_code",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "AdminJobList": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/AdminJobInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "jobs",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "AdminJobModel": {
+        "properties": {
+          "checksum": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "model_version",
+          "checksum",
+          "purpose"
         ],
         "type": "object"
       },
@@ -238,6 +610,494 @@
         "required": [
           "items",
           "next_cursor"
+        ],
+        "type": "object"
+      },
+      "AdminModelEvaluationInfo": {
+        "properties": {
+          "candidate_system": {
+            "type": "string"
+          },
+          "checksum": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "current_system": {
+            "type": "string"
+          },
+          "failed_metrics": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "golden_commit": {
+            "type": "string"
+          },
+          "golden_version": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/AdminModelEvaluationMetric"
+            },
+            "type": "array"
+          },
+          "missing_items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "split": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "model_id",
+          "model_version",
+          "checksum",
+          "golden_version",
+          "golden_commit",
+          "split",
+          "candidate_system",
+          "current_system",
+          "passed",
+          "missing_items",
+          "failed_metrics",
+          "metrics",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AdminModelEvaluationList": {
+        "properties": {
+          "evaluations": {
+            "items": {
+              "$ref": "#/components/schemas/AdminModelEvaluationInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "evaluations",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "AdminModelEvaluationMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "current": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "slot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot",
+          "candidate",
+          "current",
+          "passed"
+        ],
+        "type": "object"
+      },
+      "AdminModelInfo": {
+        "properties": {
+          "active_checksum": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "active_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commercial_use": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "compliance_level": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "spdx": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "versions": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model_id",
+          "active_version",
+          "active_checksum",
+          "spdx",
+          "commercial_use",
+          "backend",
+          "compliance_level",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "AdminModelLifecycleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "manifest"
+        ],
+        "type": "object"
+      },
+      "AdminModelLifecycleResult": {
+        "properties": {
+          "active_checksum": {
+            "type": "string"
+          },
+          "active_version": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "retired_checksum": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retired_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model_id",
+          "active_version",
+          "active_checksum",
+          "retired_version",
+          "retired_checksum"
+        ],
+        "type": "object"
+      },
+      "AdminModelList": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AdminModelInfo"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "models",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "AdminModelShadowResult": {
+        "properties": {
+          "checksum": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latency_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "utterances": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "model_id",
+          "model_version",
+          "checksum",
+          "session_id",
+          "job_id",
+          "outcome",
+          "error_code",
+          "latency_ms",
+          "utterances",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AdminModelShadowResultList": {
+        "properties": {
+          "next_cursor": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/AdminModelShadowResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "AdminModelVersionInfo": {
+        "properties": {
+          "activated_at": {
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "checksum": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "retired_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model_id",
+          "model_version",
+          "checksum",
+          "active",
+          "activated_at",
+          "retired_at"
+        ],
+        "type": "object"
+      },
+      "AdminModelVersionList": {
+        "properties": {
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/AdminModelVersionInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "versions"
+        ],
+        "type": "object"
+      },
+      "AdminWorkQueue": {
+        "properties": {
+          "failed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "leased": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "oldest_pending_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "succeeded": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queue",
+          "pending",
+          "leased",
+          "succeeded",
+          "failed",
+          "oldest_pending_at"
+        ],
+        "type": "object"
+      },
+      "AdminWorkQueueList": {
+        "properties": {
+          "queues": {
+            "items": {
+              "$ref": "#/components/schemas/AdminWorkQueue"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "queues"
+        ],
+        "type": "object"
+      },
+      "AdminWorkerInfo": {
+        "properties": {
+          "active_leases": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "oldest_lease_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "queues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id",
+          "active_leases",
+          "queues",
+          "kinds",
+          "oldest_lease_expires_at"
+        ],
+        "type": "object"
+      },
+      "AdminWorkerList": {
+        "properties": {
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/AdminWorkerInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "workers"
         ],
         "type": "object"
       },
@@ -545,6 +1405,61 @@
         ],
         "type": "object"
       },
+      "CreateModelEvaluation": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_system": {
+            "type": "string"
+          },
+          "checksum": {
+            "type": "string"
+          },
+          "current_system": {
+            "type": "string"
+          },
+          "golden_commit": {
+            "type": "string"
+          },
+          "golden_version": {
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/AdminModelEvaluationMetric"
+            },
+            "type": "array"
+          },
+          "missing_items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "split": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "model_version",
+          "checksum",
+          "golden_version",
+          "golden_commit",
+          "split",
+          "candidate_system",
+          "current_system",
+          "passed",
+          "metrics"
+        ],
+        "type": "object"
+      },
       "CreateTenant": {
         "additionalProperties": false,
         "properties": {
@@ -618,6 +1533,18 @@
         "required": [
           "id",
           "key"
+        ],
+        "type": "object"
+      },
+      "CreatedModelEvaluation": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -2184,6 +3111,36 @@
         ]
       }
     },
+    "/v1/admin/cluster": {
+      "get": {
+        "operationId": "getAdminClusterState",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminClusterState"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read cluster nodes, hardware, placement and model metrics",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/credentials": {
       "get": {
         "operationId": "listAdminCredentials",
@@ -2447,6 +3404,148 @@
           }
         },
         "summary": "Rotate a scoped admin credential with an overlap",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/jobs": {
+      "get": {
+        "operationId": "listAdminJobs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "queue",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJobList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List jobs without transcript content or raw errors",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/jobs/{job_id}": {
+      "get": {
+        "operationId": "getAdminJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminJobDetail"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read one job with models used but no tenant content",
         "tags": [
           "admin"
         ]
@@ -2842,6 +3941,453 @@
         ]
       }
     },
+    "/v1/admin/model-evaluations": {
+      "get": {
+        "operationId": "listAdminModelEvaluations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "model_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminModelEvaluationList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List model evaluation gate results",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "recordAdminModelEvaluation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateModelEvaluation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedModelEvaluation"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Record a model evaluation gate result",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/model-shadows": {
+      "get": {
+        "operationId": "listAdminModelShadows",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "model_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "job_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminModelShadowResultList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List model shadow evaluation results",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/models": {
+      "get": {
+        "operationId": "listAdminModels",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminModelList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List configured and stored models",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/models/{model_id}": {
+      "get": {
+        "operationId": "getAdminModel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminModelInfo"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read one configured or stored model",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/models/{model_id}/promote": {
+      "post": {
+        "operationId": "promoteAdminModel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminModelLifecycleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminModelLifecycleResult"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Promote a validated model manifest after its evaluation gate passes",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/models/{model_id}/rollback": {
+      "post": {
+        "operationId": "rollbackAdminModel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminModelLifecycleResult"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Roll a model back to its most recently retired version",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/models/{model_id}/versions": {
+      "get": {
+        "operationId": "listAdminModelVersions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminModelVersionList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List stored versions for one model",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/admin/oidc-identities": {
       "get": {
         "operationId": "listOidcIdentities",
@@ -3088,6 +4634,56 @@
           }
         },
         "summary": "Update an OIDC identity mapping",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/queues": {
+      "get": {
+        "operationId": "listAdminWorkQueues",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminWorkQueueList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Summarize work queues by status",
         "tags": [
           "admin"
         ]
@@ -4012,6 +5608,56 @@
           }
         },
         "summary": "Rotate a worker credential with an overlap",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/v1/admin/workers": {
+      "get": {
+        "operationId": "listAdminWorkers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "app_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminWorkerList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List worker identities holding active leases",
         "tags": [
           "admin"
         ]

@@ -90,10 +90,10 @@ credentials are created with `POST /v1/admin/credentials` and carry at least one
 
 | Scope | Allows |
 |---|---|
-| `read_only` | All admin GET/list/read endpoints for tenants, apps, keys, quotas, settings, and audit |
+| `read_only` | All admin GET/list/read endpoints for tenants, apps, keys, quotas, settings, audit, jobs, queues, workers, models, cluster state, evaluations and shadow results |
 | `billing` | Admin and model audit reads; future billing/reporting endpoints |
 | `tenants` | Tenant lifecycle/state/limits, apps, API keys, and quota policies (read and write) |
-| `settings` | Destinations, speaker sources, identity mappings, and worker keys (read and write) |
+| `settings` | Destinations, speaker sources, identity mappings, worker keys, and model evaluation/promotion/rollback (read and write) |
 | `full` | Every admin operation, including admin credential management |
 
 Only `full` access can create, update, rotate, or revoke admin credentials, or widen an
@@ -119,6 +119,26 @@ records across tenants with action/target/actor/tenant/model/session filters, ti
 cursor pagination, and sanitized before/after values. `GET /v1/admin/audit` and model audit
 parameters only expose allowlisted fields; the admin OpenAPI document and the separate
 `packages/sap-admin-sdk` typed client stay in sync with the routes.
+
+Admin operations reads under `settings` (and `read_only`) expose metadata without tenant
+content: `GET /v1/admin/jobs` and `GET /v1/admin/jobs/{job_id}` return IDs, queue/status
+counts, timestamps, safe error codes and models used, never policy prompts, hints,
+keyterms, user references, transcripts, results, or raw job errors. `GET /v1/admin/queues`
+summarizes per-queue counts, `GET /v1/admin/workers` lists lease owners with active work,
+`GET /v1/admin/models` and `GET /v1/admin/models/{model_id}/versions` list configured and
+stored versions, and `GET /v1/admin/cluster` reports cluster nodes, hardware, load, loaded
+models, placement and per-model metrics. `GET /v1/admin/model-evaluations` and
+`GET /v1/admin/model-shadows` read stored gate reports and shadow summaries.
+
+Model lifecycle writes require `settings` (or `full`):
+`POST /v1/admin/model-evaluations` records a sanitized gate report,
+`POST /v1/admin/models/{model_id}/promote` accepts an inline manifest TOML only after the
+latest evaluation for that exact model id, version and checksum passed and after manifest,
+licence and pipeline compliance validation succeed, and
+`POST /v1/admin/models/{model_id}/rollback` restores the most recently retired version.
+Promotion/rollback rewrite the active manifest file atomically, record before/after audit
+entries with the reported actor, and reject immutable version conflicts or missing retired
+versions with `409`.
 
 Set `SAP_ADMIN_BIND` (or `[server] admin_bind`) to serve admin routes and `/admin/docs` on
 a separate private listener; the main API listener then omits them. Without it, the

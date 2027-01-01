@@ -411,8 +411,11 @@ impl WorkHandler for TranscriptionHandler {
                 .map(|session| session.to_string())
                 .unwrap_or_else(|| claim.job_id.to_string());
             let selected = crate::model_pipeline::spawn_shadow_evaluation(
+                self.store.clone(),
                 built,
                 session_key,
+                session_id,
+                Some(claim.job_id),
                 bytes,
                 media_type,
                 policy.clone(),

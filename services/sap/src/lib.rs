@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 
 pub mod admin;
+pub mod admin_ops;
 pub mod admin_privacy;
 pub mod agent;
 pub mod api;

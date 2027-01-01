@@ -107,6 +107,16 @@ directory. The runtime reload notices the change and builds a new immutable snap
 for new sessions; existing live sessions and their transcriber stay on the snapshot
 they captured at start. Rollback restores the most recently retired manifest version.
 
+Admin API promotion uses the same validation path with the deployment licence policy and
+configured pipeline, and additionally requires the latest recorded gate result for the
+exact model id, version and checksum to have passed (`POST /v1/admin/model-evaluations`
+records a sanitized gate report; `POST /v1/admin/models/{model_id}/promote` promotes an
+inline manifest TOML; `POST /v1/admin/models/{model_id}/rollback` rolls back).
+`GET /v1/admin/model-evaluations` and `GET /v1/admin/model-shadows` expose gate and shadow
+summaries without transcript content, and shadow runs record safe per-model outcome and
+latency summaries. All lifecycle writes require the `settings` admin scope (or `full`) and
+write before/after audit entries with the reported panel actor.
+
 Retired weights stay in the verified model cache (whose path includes version and
 checksum). On reload, weights no longer in the active snapshot are marked with a
 retirement timestamp and are deleted only after the model audit retention period

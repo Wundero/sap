@@ -290,6 +290,27 @@ fn register_admin_protected_routes(
         ],
         "/v1/admin/audit" => [get: crate::admin::list_admin_audit],
         "/v1/admin/model-audit" => [get: crate::admin::list_admin_model_audit],
+        "/v1/admin/jobs" => [get: crate::admin_ops::list_admin_jobs],
+        "/v1/admin/jobs/{job_id}" => [get: crate::admin_ops::get_admin_job],
+        "/v1/admin/queues" => [get: crate::admin_ops::list_admin_work_queues],
+        "/v1/admin/workers" => [get: crate::admin_ops::list_admin_workers],
+        "/v1/admin/models" => [get: crate::admin_ops::list_admin_models],
+        "/v1/admin/models/{model_id}" => [get: crate::admin_ops::get_admin_model],
+        "/v1/admin/models/{model_id}/versions" => [
+            get: crate::admin_ops::list_admin_model_versions
+        ],
+        "/v1/admin/model-evaluations" => [
+            get: crate::admin_ops::list_admin_model_evaluations,
+            post: crate::admin_ops::record_admin_model_evaluation
+        ],
+        "/v1/admin/model-shadows" => [get: crate::admin_ops::list_admin_model_shadows],
+        "/v1/admin/models/{model_id}/promote" => [
+            post: crate::admin_ops::promote_admin_model
+        ],
+        "/v1/admin/models/{model_id}/rollback" => [
+            post: crate::admin_ops::rollback_admin_model
+        ],
+        "/v1/admin/cluster" => [get: crate::admin_ops::get_admin_cluster_state],
     )
 }
 

@@ -1515,8 +1515,11 @@ impl LiveSession {
             let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
             let shadow_policy = policy_with_detected_language(&self.policy, language.as_deref());
             crate::model_pipeline::spawn_shadow_evaluation(
+                state.store.clone(),
                 pipeline,
                 self.record.id.to_string(),
+                Some(self.record.id),
+                None,
                 wav,
                 "audio/wav".into(),
                 shadow_policy,

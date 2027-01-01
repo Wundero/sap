@@ -1,13 +1,13 @@
 //! Reloadable runtime snapshots for the configured model pipeline.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use sap_cluster::ModelKey;
-use sap_domain::ModelPurpose;
+use sap_domain::{JobId, ModelPurpose, SessionId};
 use sap_gpu_worker::{GpuBackendFactory, GpuHealthSnapshot};
 use sap_processing::{
     AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
@@ -15,6 +15,7 @@ use sap_processing::{
     TranscribePolicy, Transcriber, TranscriptionOutput, ValidatedPipeline, ensure_model_provenance,
     prepare_pipeline_weights,
 };
+use sap_store::{NewAdminShadowResult, Store};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config::{GpuWorkerConfig, ModelPipelineConfig};
@@ -289,6 +290,51 @@ impl ModelPipelineRuntime {
     pub async fn required_models(&self) -> BTreeSet<ModelKey> {
         let pipeline = self.pipeline.read().await;
         pipeline_model_keys(&pipeline)
+    }
+
+    /// Returns all registered manifests for safe admin reads.
+    pub async fn manifests(&self) -> Vec<sap_processing::ModelManifest> {
+        self.registry.read().await.iter().cloned().collect()
+    }
+
+    /// Returns the directory holding the active manifest for a model.
+    pub fn manifest_dir_for(&self, model_id: &str) -> Option<PathBuf> {
+        for path in &self.config.manifests {
+            if let Ok(manifest) = sap_processing::ModelManifest::load(path)
+                && manifest.id == model_id
+            {
+                return Some(
+                    path.parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                        .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+                );
+            }
+        }
+        self.config.manifests.first().map(|path| {
+            path.parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        })
+    }
+
+    /// Validates a candidate manifest against licence policy and the configured pipeline.
+    pub async fn validate_manifest(
+        &self,
+        candidate: &sap_processing::ModelManifest,
+    ) -> Result<(), ModelError> {
+        let mut manifests: Vec<_> = self.registry.read().await.iter().cloned().collect();
+        if let Some(existing) = manifests
+            .iter_mut()
+            .find(|manifest| manifest.id == candidate.id)
+        {
+            *existing = candidate.clone();
+        } else {
+            manifests.push(candidate.clone());
+        }
+        let registry = ModelRegistry::from_manifests(manifests, self.config.compliance)?;
+        registry.ensure_commercial_use(candidate)?;
+        ValidatedPipeline::from_spec(&self.config.spec, &registry, &self.backends)?;
+        Ok(())
     }
 
     /// Returns the models currently loaded and ready on this node.
@@ -1416,9 +1462,13 @@ impl Transcriber for DynamicTranscriber {
 /// The task is detached, errors are only logged, and the primary transcript is
 /// already committed before this is called. Returns the number of selected
 /// shadow models.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_shadow_evaluation(
+    store: Store,
     pipeline: Arc<BuiltPipeline>,
     session_key: String,
+    session_id: Option<SessionId>,
+    job_id: Option<JobId>,
     audio: Vec<u8>,
     media_type: String,
     policy: TranscribePolicy,
@@ -1447,9 +1497,10 @@ pub fn spawn_shadow_evaluation(
                 let media_type = &media_type;
                 let policy = &policy;
                 let session_key = &session_key;
+                let store = &store;
                 async move {
                     let started = std::time::Instant::now();
-                    match transcriber
+                    let outcome = transcriber
                         .transcribe(
                             AudioInput {
                                 bytes: audio,
@@ -1457,24 +1508,60 @@ pub fn spawn_shadow_evaluation(
                             },
                             policy,
                         )
-                        .await
-                    {
-                        Ok(transcript) => tracing::info!(
+                        .await;
+                    let latency_ms =
+                        i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                    let result = match &outcome {
+                        Ok(transcript) => {
+                            tracing::info!(
+                                model_id = %id,
+                                model_version = %version,
+                                model_checksum = %checksum,
+                                session = %session_key,
+                                utterances = transcript.utterances.len(),
+                                latency_ms,
+                                "shadow evaluation completed"
+                            );
+                            NewAdminShadowResult {
+                                model_id: id.clone(),
+                                model_version: version.clone(),
+                                checksum: checksum.clone(),
+                                session_id,
+                                job_id,
+                                outcome: "succeeded".to_owned(),
+                                error_code: None,
+                                latency_ms,
+                                utterances: i32::try_from(transcript.utterances.len()).ok(),
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                model_id = %id,
+                                model_version = %version,
+                                session = %session_key,
+                                %error,
+                                "shadow evaluation failed"
+                            );
+                            NewAdminShadowResult {
+                                model_id: id.clone(),
+                                model_version: version.clone(),
+                                checksum: checksum.clone(),
+                                session_id,
+                                job_id,
+                                outcome: "failed".to_owned(),
+                                error_code: Some("shadow_failed".to_owned()),
+                                latency_ms,
+                                utterances: None,
+                            }
+                        }
+                    };
+                    if let Err(error) = store.record_admin_model_shadow(&result).await {
+                        tracing::warn!(
                             model_id = %id,
                             model_version = %version,
-                            model_checksum = %checksum,
-                            session = %session_key,
-                            utterances = transcript.utterances.len(),
-                            latency_ms = started.elapsed().as_millis(),
-                            "shadow evaluation completed"
-                        ),
-                        Err(error) => tracing::warn!(
-                            model_id = %id,
-                            model_version = %version,
-                            session = %session_key,
                             %error,
-                            "shadow evaluation failed"
-                        ),
+                            "failed to record shadow evaluation result"
+                        );
                     }
                 }
             });

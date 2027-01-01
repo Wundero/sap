@@ -340,6 +340,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getAdminClusterState: {
+    operationId: "getAdminClusterState",
+    method: "GET",
+    path: "/v1/admin/cluster",
+    summary: "Read cluster nodes, hardware, placement and model metrics",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getAdminCredential: {
     operationId: "getAdminCredential",
     method: "GET",
@@ -347,6 +362,36 @@ export const operations = {
     summary: "Get a scoped admin credential",
     tag: "admin",
     pathParams: ["key_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getAdminJob: {
+    operationId: "getAdminJob",
+    method: "GET",
+    path: "/v1/admin/jobs/{job_id}",
+    summary: "Read one job with models used but no tenant content",
+    tag: "admin",
+    pathParams: ["job_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getAdminModel: {
+    operationId: "getAdminModel",
+    method: "GET",
+    path: "/v1/admin/models/{model_id}",
+    summary: "Read one configured or stored model",
+    tag: "admin",
+    pathParams: ["model_id"],
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
@@ -505,6 +550,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listAdminJobs: {
+    operationId: "listAdminJobs",
+    method: "GET",
+    path: "/v1/admin/jobs",
+    summary: "List jobs without transcript content or raw errors",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["tenant_id", "app_id", "session_id", "status", "queue", "model_id", "cursor", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listAdminModelAudit: {
     operationId: "listAdminModelAudit",
     method: "GET",
@@ -513,6 +573,96 @@ export const operations = {
     tag: "admin",
     pathParams: [],
     queryParams: ["tenant_id", "app_id", "session_id", "job_id", "model", "checksum", "override", "purpose", "after", "before", "cursor", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminModelEvaluations: {
+    operationId: "listAdminModelEvaluations",
+    method: "GET",
+    path: "/v1/admin/model-evaluations",
+    summary: "List model evaluation gate results",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["model_id", "model_version", "after", "before", "cursor", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminModels: {
+    operationId: "listAdminModels",
+    method: "GET",
+    path: "/v1/admin/models",
+    summary: "List configured and stored models",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["cursor", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminModelShadows: {
+    operationId: "listAdminModelShadows",
+    method: "GET",
+    path: "/v1/admin/model-shadows",
+    summary: "List model shadow evaluation results",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["model_id", "model_version", "session_id", "job_id", "outcome", "after", "before", "cursor", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminModelVersions: {
+    operationId: "listAdminModelVersions",
+    method: "GET",
+    path: "/v1/admin/models/{model_id}/versions",
+    summary: "List stored versions for one model",
+    tag: "admin",
+    pathParams: ["model_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminWorkers: {
+    operationId: "listAdminWorkers",
+    method: "GET",
+    path: "/v1/admin/workers",
+    summary: "List worker identities holding active leases",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["tenant_id", "app_id"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminWorkQueues: {
+    operationId: "listAdminWorkQueues",
+    method: "GET",
+    path: "/v1/admin/queues",
+    summary: "Summarize work queues by status",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["tenant_id", "app_id"],
     headerParams: [],
     hasRequestBody: false,
     requestContentType: null,
@@ -685,6 +835,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  promoteAdminModel: {
+    operationId: "promoteAdminModel",
+    method: "POST",
+    path: "/v1/admin/models/{model_id}/promote",
+    summary: "Promote a validated model manifest after its evaluation gate passes",
+    tag: "admin",
+    pathParams: ["model_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   putDestination: {
     operationId: "putDestination",
     method: "PUT",
@@ -711,6 +876,21 @@ export const operations = {
     headerParams: [],
     hasRequestBody: false,
     requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  recordAdminModelEvaluation: {
+    operationId: "recordAdminModelEvaluation",
+    method: "POST",
+    path: "/v1/admin/model-evaluations",
+    summary: "Record a model evaluation gate result",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
     successStatus: 200,
     websocket: false,
@@ -752,6 +932,21 @@ export const operations = {
     summary: "Revoke a worker credential",
     tag: "admin",
     pathParams: ["key_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  rollbackAdminModel: {
+    operationId: "rollbackAdminModel",
+    method: "POST",
+    path: "/v1/admin/models/{model_id}/rollback",
+    summary: "Roll a model back to its most recently retired version",
+    tag: "admin",
+    pathParams: ["model_id"],
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
@@ -969,7 +1164,10 @@ export interface GeneratedClient {
   deleteQuota(...args: OperationArgs<"deleteQuota">): Promise<OperationResponse<"deleteQuota">>;
   deleteSpeakerSource(...args: OperationArgs<"deleteSpeakerSource">): Promise<OperationResponse<"deleteSpeakerSource">>;
   deleteTenant(...args: OperationArgs<"deleteTenant">): Promise<OperationResponse<"deleteTenant">>;
+  getAdminClusterState(...args: OperationArgs<"getAdminClusterState">): Promise<OperationResponse<"getAdminClusterState">>;
   getAdminCredential(...args: OperationArgs<"getAdminCredential">): Promise<OperationResponse<"getAdminCredential">>;
+  getAdminJob(...args: OperationArgs<"getAdminJob">): Promise<OperationResponse<"getAdminJob">>;
+  getAdminModel(...args: OperationArgs<"getAdminModel">): Promise<OperationResponse<"getAdminModel">>;
   getApp(...args: OperationArgs<"getApp">): Promise<OperationResponse<"getApp">>;
   getDestination(...args: OperationArgs<"getDestination">): Promise<OperationResponse<"getDestination">>;
   getKey(...args: OperationArgs<"getKey">): Promise<OperationResponse<"getKey">>;
@@ -980,7 +1178,14 @@ export interface GeneratedClient {
   getWorkerKey(...args: OperationArgs<"getWorkerKey">): Promise<OperationResponse<"getWorkerKey">>;
   listAdminAudit(...args: OperationArgs<"listAdminAudit">): Promise<OperationResponse<"listAdminAudit">>;
   listAdminCredentials(...args: OperationArgs<"listAdminCredentials">): Promise<OperationResponse<"listAdminCredentials">>;
+  listAdminJobs(...args: OperationArgs<"listAdminJobs">): Promise<OperationResponse<"listAdminJobs">>;
   listAdminModelAudit(...args: OperationArgs<"listAdminModelAudit">): Promise<OperationResponse<"listAdminModelAudit">>;
+  listAdminModelEvaluations(...args: OperationArgs<"listAdminModelEvaluations">): Promise<OperationResponse<"listAdminModelEvaluations">>;
+  listAdminModels(...args: OperationArgs<"listAdminModels">): Promise<OperationResponse<"listAdminModels">>;
+  listAdminModelShadows(...args: OperationArgs<"listAdminModelShadows">): Promise<OperationResponse<"listAdminModelShadows">>;
+  listAdminModelVersions(...args: OperationArgs<"listAdminModelVersions">): Promise<OperationResponse<"listAdminModelVersions">>;
+  listAdminWorkers(...args: OperationArgs<"listAdminWorkers">): Promise<OperationResponse<"listAdminWorkers">>;
+  listAdminWorkQueues(...args: OperationArgs<"listAdminWorkQueues">): Promise<OperationResponse<"listAdminWorkQueues">>;
   listAppKeys(...args: OperationArgs<"listAppKeys">): Promise<OperationResponse<"listAppKeys">>;
   listApps(...args: OperationArgs<"listApps">): Promise<OperationResponse<"listApps">>;
   listDestinations(...args: OperationArgs<"listDestinations">): Promise<OperationResponse<"listDestinations">>;
@@ -992,11 +1197,14 @@ export interface GeneratedClient {
   listTenants(...args: OperationArgs<"listTenants">): Promise<OperationResponse<"listTenants">>;
   listWorkerKeys(...args: OperationArgs<"listWorkerKeys">): Promise<OperationResponse<"listWorkerKeys">>;
   openapiAdmin(...args: OperationArgs<"openapiAdmin">): Promise<OperationResponse<"openapiAdmin">>;
+  promoteAdminModel(...args: OperationArgs<"promoteAdminModel">): Promise<OperationResponse<"promoteAdminModel">>;
   putDestination(...args: OperationArgs<"putDestination">): Promise<OperationResponse<"putDestination">>;
   putSpeakerSource(...args: OperationArgs<"putSpeakerSource">): Promise<OperationResponse<"putSpeakerSource">>;
+  recordAdminModelEvaluation(...args: OperationArgs<"recordAdminModelEvaluation">): Promise<OperationResponse<"recordAdminModelEvaluation">>;
   revokeAdminCredential(...args: OperationArgs<"revokeAdminCredential">): Promise<OperationResponse<"revokeAdminCredential">>;
   revokeKey(...args: OperationArgs<"revokeKey">): Promise<OperationResponse<"revokeKey">>;
   revokeWorkerKey(...args: OperationArgs<"revokeWorkerKey">): Promise<OperationResponse<"revokeWorkerKey">>;
+  rollbackAdminModel(...args: OperationArgs<"rollbackAdminModel">): Promise<OperationResponse<"rollbackAdminModel">>;
   rotateAdminCredential(...args: OperationArgs<"rotateAdminCredential">): Promise<OperationResponse<"rotateAdminCredential">>;
   rotateKey(...args: OperationArgs<"rotateKey">): Promise<OperationResponse<"rotateKey">>;
   rotateWorkerKey(...args: OperationArgs<"rotateWorkerKey">): Promise<OperationResponse<"rotateWorkerKey">>;
@@ -1109,7 +1317,10 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     deleteQuota: (...args) => executeOperation(options, "deleteQuota", ...args),
     deleteSpeakerSource: (...args) => executeOperation(options, "deleteSpeakerSource", ...args),
     deleteTenant: (...args) => executeOperation(options, "deleteTenant", ...args),
+    getAdminClusterState: (...args) => executeOperation(options, "getAdminClusterState", ...args),
     getAdminCredential: (...args) => executeOperation(options, "getAdminCredential", ...args),
+    getAdminJob: (...args) => executeOperation(options, "getAdminJob", ...args),
+    getAdminModel: (...args) => executeOperation(options, "getAdminModel", ...args),
     getApp: (...args) => executeOperation(options, "getApp", ...args),
     getDestination: (...args) => executeOperation(options, "getDestination", ...args),
     getKey: (...args) => executeOperation(options, "getKey", ...args),
@@ -1120,7 +1331,14 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getWorkerKey: (...args) => executeOperation(options, "getWorkerKey", ...args),
     listAdminAudit: (...args) => executeOperation(options, "listAdminAudit", ...args),
     listAdminCredentials: (...args) => executeOperation(options, "listAdminCredentials", ...args),
+    listAdminJobs: (...args) => executeOperation(options, "listAdminJobs", ...args),
     listAdminModelAudit: (...args) => executeOperation(options, "listAdminModelAudit", ...args),
+    listAdminModelEvaluations: (...args) => executeOperation(options, "listAdminModelEvaluations", ...args),
+    listAdminModels: (...args) => executeOperation(options, "listAdminModels", ...args),
+    listAdminModelShadows: (...args) => executeOperation(options, "listAdminModelShadows", ...args),
+    listAdminModelVersions: (...args) => executeOperation(options, "listAdminModelVersions", ...args),
+    listAdminWorkers: (...args) => executeOperation(options, "listAdminWorkers", ...args),
+    listAdminWorkQueues: (...args) => executeOperation(options, "listAdminWorkQueues", ...args),
     listAppKeys: (...args) => executeOperation(options, "listAppKeys", ...args),
     listApps: (...args) => executeOperation(options, "listApps", ...args),
     listDestinations: (...args) => executeOperation(options, "listDestinations", ...args),
@@ -1132,11 +1350,14 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listTenants: (...args) => executeOperation(options, "listTenants", ...args),
     listWorkerKeys: (...args) => executeOperation(options, "listWorkerKeys", ...args),
     openapiAdmin: (...args) => executeOperation(options, "openapiAdmin", ...args),
+    promoteAdminModel: (...args) => executeOperation(options, "promoteAdminModel", ...args),
     putDestination: (...args) => executeOperation(options, "putDestination", ...args),
     putSpeakerSource: (...args) => executeOperation(options, "putSpeakerSource", ...args),
+    recordAdminModelEvaluation: (...args) => executeOperation(options, "recordAdminModelEvaluation", ...args),
     revokeAdminCredential: (...args) => executeOperation(options, "revokeAdminCredential", ...args),
     revokeKey: (...args) => executeOperation(options, "revokeKey", ...args),
     revokeWorkerKey: (...args) => executeOperation(options, "revokeWorkerKey", ...args),
+    rollbackAdminModel: (...args) => executeOperation(options, "rollbackAdminModel", ...args),
     rotateAdminCredential: (...args) => executeOperation(options, "rotateAdminCredential", ...args),
     rotateKey: (...args) => executeOperation(options, "rotateKey", ...args),
     rotateWorkerKey: (...args) => executeOperation(options, "rotateWorkerKey", ...args),

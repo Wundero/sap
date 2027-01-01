@@ -37,6 +37,80 @@ grep -q 'requires gpuWorker.config' "$TMP/gpu-misconfigured.err" \
 grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/eks.yaml" \
   || fail "EKS example gpuWorker deployment missing"
 
+grep -q 'value: "api,live"' "$TMP/default.yaml" || fail "default API role should include live"
+grep -q 'value: "recordings,correction"' "$TMP/default.yaml" || fail "default worker should run recordings and correction"
+grep -q 'SAP_HEALTH_BIND' "$TMP/default.yaml" || fail "worker metrics health bind missing"
+
+cat >"$TMP/role-scaling.yaml" <<'YAML'
+live:
+  enabled: true
+  autoscaling:
+    enabled: true
+    metrics:
+      - type: External
+        external:
+          metric:
+            name: sap_live_active_sessions
+          target:
+            type: AverageValue
+            averageValue: "1"
+correction:
+  enabled: true
+  autoscaling:
+    enabled: true
+worker:
+  queues:
+    - premium
+  autoscaling:
+    enabled: true
+keda:
+  enabled: true
+  prometheusAddress: http://prometheus:9090
+YAML
+"$HELM" template sap "$CHART" -f "$TMP/role-scaling.yaml" > "$TMP/roles.yaml"
+for component in live correction; do
+  grep -q "app.kubernetes.io/component: $component" "$TMP/roles.yaml" \
+    || fail "enabled $component deployment missing"
+done
+grep -q 'value: "api-only"' "$TMP/roles.yaml" || fail "API role should drop live when live.enabled=true"
+grep -q 'value: "live"' "$TMP/roles.yaml" || fail "live role env missing"
+grep -q 'value: "correction"' "$TMP/roles.yaml" || fail "correction role env missing"
+grep -q 'value: "recordings"' "$TMP/roles.yaml" || fail "recordings role env missing"
+grep -q 'name: sap-live' "$TMP/roles.yaml" || fail "live Service missing"
+grep -q 'kind: ScaledObject' "$TMP/roles.yaml" || fail "KEDA ScaledObjects missing"
+grep -q 'minReplicaCount: 0' "$TMP/roles.yaml" || fail "recordings scale-to-zero missing"
+grep -q 'sap_work_outstanding' "$TMP/roles.yaml" || fail "recordings queue scaling signal missing"
+grep -q 'sap_correction_pending' "$TMP/roles.yaml" || fail "correction scaling signal missing"
+grep -q 'sap_live_active_sessions' "$TMP/roles.yaml" || fail "live scaling signal missing"
+grep -q 'name: sap_live_active_sessions' "$TMP/roles.yaml" || fail "live HPA custom metric missing"
+grep -q '(max(sap_work_outstanding{queue="premium"}) or vector(0))' "$TMP/roles.yaml" \
+  || fail "KEDA query must derive configured queue names with absent-series fallback"
+grep -q '(max(sap_work_outstanding{queue="recordings"}) or vector(0))' "$TMP/roles.yaml" \
+  || fail "KEDA query must include recordings queue with absent-series fallback"
+grep -q '(max(sap_work_outstanding{queue="live-final"}) or vector(0))' "$TMP/roles.yaml" \
+  || fail "KEDA query must include live-final queue with absent-series fallback"
+if grep -q 'sum(sap_work_outstanding' "$TMP/roles.yaml"; then
+  fail "KEDA queue query must not sum global DB gauges across pods"
+fi
+"$HELM" template sap "$CHART" -f "$TMP/role-scaling.yaml" --set correction.enabled=false --set keda.enabled=true --set keda.prometheusAddress=http://prometheus:9090 > "$TMP/roles-default-correction.yaml"
+grep -q 'metricName: sap_correction_windows' "$TMP/roles-default-correction.yaml" \
+  || fail "worker ScaledObject must include correction trigger when worker runs correction"
+"$HELM" template sap "$CHART" --set live.maxSessions=0 --set correction.maxPending=0 --set correction.maxAgeMs=0 > "$TMP/zero-limits.yaml"
+grep -q 'value: "0"' "$TMP/zero-limits.yaml" \
+  || fail "zero scheduling limits must render literally instead of falling back to defaults"
+[ "$(grep -c 'value: "0"' "$TMP/zero-limits.yaml")" -ge 3 ] \
+  || fail "live maxSessions, correction maxPending, and maxAgeMs zero values must be preserved"
+"$HELM" template sap "$CHART" -f "$CHART/examples/eks-values.yaml" --set keda.enabled=true --set keda.prometheusAddress=http://prometheus:9090 --set gpuWorker.roles=recordings\\,correction > "$TMP/gpu-keda.yaml"
+grep -q 'metricName: sap_gpu_correction_windows' "$TMP/gpu-keda.yaml" \
+  || fail "gpuWorker ScaledObject must include correction trigger for recording+correction roles"
+grep -q '(max(sap_work_outstanding{queue="gpu"}) or vector(0))' "$TMP/gpu-keda.yaml" \
+  || fail "gpuWorker KEDA query must derive configured queues"
+"$HELM" template sap "$CHART" --set worker.queues[0]=premium > "$TMP/worker-queues.yaml"
+grep -q 'value: "premium,recordings,live-final"' "$TMP/worker-queues.yaml" \
+  || fail "legacy worker.queues must be expanded with recordings/live-final"
+grep -q 'value: "gpu,recordings,live-final"' "$TMP/eks.yaml" \
+  || fail "gpuWorker queues missing standard recordings queues"
+
 cat >"$TMP/shared-sap-config.yaml" <<'YAML'
 gpuWorker:
   enabled: true

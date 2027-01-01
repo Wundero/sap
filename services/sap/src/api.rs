@@ -40,6 +40,7 @@ pub struct AppState {
     pub speech_second_check: sap_processing::LoudnessConfig,
     pub filter_invented_text: bool,
     pub audit: crate::config::AuditConfig,
+    pub scheduling: Arc<crate::scheduling::SchedulingState>,
     pub shutdown: crate::shutdown::Shutdown,
 }
 
@@ -411,7 +412,12 @@ async fn cluster_metrics(
     responses((status = 200, description = "Prometheus text exposition format", body = String))
 )]
 async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
-    let body = crate::health::metrics_text(state.pipeline.as_ref());
+    let body = crate::health::metrics_body(
+        state.pipeline.as_ref(),
+        Some(&state.scheduling),
+        Some(&state.store),
+    )
+    .await;
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 

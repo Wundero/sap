@@ -146,6 +146,7 @@ fn state_with(
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     };
     customize(&mut state);

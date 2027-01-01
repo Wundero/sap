@@ -2,9 +2,9 @@
 
 use super::{Claim, SessionChunk, Store, StoreError};
 use sap_domain::{
-    AudioObject, AudioObjectId, DraftAnnotation, JobId, RecordingId, RecordingSource,
-    ResourceOwner, SessionId, TrackRef, TrackRelationship, Transcript, TranscriptId, WorkId,
-    WorkKind,
+    AudioObject, AudioObjectId, DraftAnnotation, JobId, QUEUE_LIVE_FINAL, QUEUE_RECORDINGS,
+    RecordingId, RecordingSource, ResourceOwner, SessionId, TrackRef, TrackRelationship,
+    Transcript, TranscriptId, WorkId, WorkKind,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
@@ -1258,14 +1258,40 @@ pub async fn create_session_transcription_jobs_tx(
         86_400,
     )
     .await?;
+    let source: Option<String> = sqlx::query_scalar(
+        "SELECT source FROM recordings \
+         WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (default_queue, default_priority) = match source.as_deref() {
+        Some("live") => (QUEUE_LIVE_FINAL, 2),
+        Some("upload") => (QUEUE_RECORDINGS, 0),
+        _ => ("default", 0),
+    };
     let queue = policy
         .get("queue")
         .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_owned();
-    let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
-        .unwrap_or(0)
-        .clamp(0, 2);
+        .map_or_else(|| default_queue.to_owned(), str::to_owned);
+    if queue.is_empty()
+        || queue.len() > 64
+        || !queue
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(StoreError::Validation(
+            "queue must be 1-64 characters from letters, digits, '.', '_', or '-'".into(),
+        ));
+    }
+    let priority = policy
+        .get("priority")
+        .and_then(Value::as_i64)
+        .map_or(default_priority, |value| {
+            i16::try_from(value).unwrap_or(0).clamp(0, 2)
+        });
     let mut jobs = Vec::with_capacity(rows.len());
     for row in rows {
         let audio_id: Option<Uuid> = row.try_get("audio_id")?;

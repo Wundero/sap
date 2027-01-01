@@ -121,6 +121,7 @@ async fn setup() -> (
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -312,6 +313,71 @@ async fn reconnect_neither_repeats_nor_loses_text() {
         .unwrap();
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].processed_samples, Some(16_000));
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn compressed_reconnect_keeps_streaming_without_loss() {
+    let (store, base, server, root, _lock) = setup().await;
+    let compressed =
+        include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
+    let expected = sap_processing::decode_pcm16k(compressed, "audio/webm")
+        .await
+        .unwrap();
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/webm",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let split = compressed.len() / 2;
+    let mut socket = connect(&base, session).await;
+    let frame0 = sap_server::upload::encode_chunk(0, 0, 0, &compressed[..split]);
+    socket.send(Message::binary(frame0)).await.unwrap();
+    let first = next_transcript(&mut socket).await;
+    assert!(
+        first["transcript"]["utterances"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("session 1 samples ")),
+        "{first}"
+    );
+    drop(socket);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut reconnected = connect(&base, session).await;
+    let frame1 = sap_server::upload::encode_chunk(0, 0, 1, &compressed[split..]);
+    reconnected.send(Message::binary(frame1)).await.unwrap();
+    let second = next_transcript(&mut reconnected).await;
+    let utterances = second["transcript"]["utterances"].as_array().unwrap();
+    assert!(
+        utterances.iter().any(|utterance| utterance["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("session 2 samples "))),
+        "{second}"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let tracks = store
+            .get_session_provisional_transcripts(sap_server::auth::LOCAL_OWNER, session)
+            .await
+            .unwrap();
+        if tracks.first().and_then(|track| track.processed_samples)
+            == Some(u64::try_from(expected.len()).unwrap())
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for processed samples {:?}",
+            tracks.first().map(|track| track.processed_samples)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

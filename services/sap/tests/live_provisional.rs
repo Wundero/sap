@@ -195,6 +195,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -310,6 +311,7 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -387,6 +389,7 @@ async fn live_app(
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        scheduling: Default::default(),
     })
 }
 

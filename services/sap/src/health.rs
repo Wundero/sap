@@ -11,7 +11,9 @@ use axum::routing::get;
 use sap_gpu_worker::GpuHealthSnapshot;
 
 use crate::model_pipeline::ModelPipelineRuntime;
+use crate::scheduling::SchedulingState;
 use crate::shutdown::Shutdown;
+use sap_store::Store;
 
 /// Source of GPU worker health for readiness and metrics.
 pub trait GpuHealthSource: Send + Sync {
@@ -28,6 +30,8 @@ impl GpuHealthSource for ModelPipelineRuntime {
 #[derive(Clone)]
 struct HealthState {
     source: Option<Arc<dyn GpuHealthSource>>,
+    scheduling: Option<Arc<SchedulingState>>,
+    store: Option<Store>,
     shutdown: Shutdown,
 }
 
@@ -59,6 +63,7 @@ pub(crate) fn readiness_from_source(
 }
 
 /// Renders current GPU worker Prometheus metrics (empty when no pipeline is configured).
+#[cfg(test)]
 pub(crate) fn metrics_text(pipeline: Option<&Arc<ModelPipelineRuntime>>) -> String {
     metrics_text_from_source(pipeline.map(|pipeline| pipeline.as_ref() as &dyn GpuHealthSource))
 }
@@ -69,6 +74,13 @@ pub(crate) fn metrics_text_from_source(source: Option<&dyn GpuHealthSource>) -> 
     })
 }
 
+fn escape_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
 /// Builds a lightweight health server for worker/GPU roles.
 pub fn router(pipeline: Option<Arc<ModelPipelineRuntime>>, shutdown: Shutdown) -> Router {
     router_with_source(
@@ -77,15 +89,44 @@ pub fn router(pipeline: Option<Arc<ModelPipelineRuntime>>, shutdown: Shutdown) -
     )
 }
 
+/// Builds a health server that also exposes scheduling and queue-depth metrics.
+pub fn router_with_scheduling(
+    pipeline: Option<Arc<ModelPipelineRuntime>>,
+    scheduling: Option<Arc<SchedulingState>>,
+    store: Option<Store>,
+    shutdown: Shutdown,
+) -> Router {
+    router_with_all(
+        pipeline.map(|pipeline| pipeline as Arc<dyn GpuHealthSource>),
+        scheduling,
+        store,
+        shutdown,
+    )
+}
+
 pub(crate) fn router_with_source(
     source: Option<Arc<dyn GpuHealthSource>>,
+    shutdown: Shutdown,
+) -> Router {
+    router_with_all(source, None, None, shutdown)
+}
+
+fn router_with_all(
+    source: Option<Arc<dyn GpuHealthSource>>,
+    scheduling: Option<Arc<SchedulingState>>,
+    store: Option<Store>,
     shutdown: Shutdown,
 ) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics))
-        .with_state(HealthState { source, shutdown })
+        .with_state(HealthState {
+            source,
+            scheduling,
+            store,
+            shutdown,
+        })
 }
 
 async fn health() -> &'static str {
@@ -100,8 +141,69 @@ async fn ready(State(state): State<HealthState>) -> (StatusCode, &'static str) {
 }
 
 async fn metrics(State(state): State<HealthState>) -> impl IntoResponse {
-    let body = metrics_text_from_source(state.source.as_deref());
+    let body = metrics_body_from(
+        state.source.as_deref(),
+        state.scheduling.as_ref(),
+        state.store.as_ref(),
+    )
+    .await;
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
+}
+
+/// Renders metrics from an optional GPU source, scheduling state, and store.
+pub(crate) async fn metrics_body(
+    pipeline: Option<&Arc<ModelPipelineRuntime>>,
+    scheduling: Option<&Arc<SchedulingState>>,
+    store: Option<&Store>,
+) -> String {
+    metrics_body_from(
+        pipeline.map(|pipeline| pipeline.as_ref() as &dyn GpuHealthSource),
+        scheduling,
+        store,
+    )
+    .await
+}
+
+async fn metrics_body_from(
+    source: Option<&dyn GpuHealthSource>,
+    scheduling: Option<&Arc<SchedulingState>>,
+    store: Option<&Store>,
+) -> String {
+    let mut body = metrics_text_from_source(source);
+    if let Some(scheduling) = scheduling {
+        body.push_str(&scheduling.prometheus_text());
+    }
+    if let Some(store) = store {
+        match store.work_queue_depths().await {
+            Ok(depths) => {
+                for (queue, depth) in depths {
+                    use std::fmt::Write as _;
+                    let queue = escape_label(&queue);
+                    let _ = writeln!(body, "sap_work_pending{{queue=\"{queue}\"}} {depth}");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "work queue depth metrics failed"),
+        }
+        match store.work_queue_outstanding_depths().await {
+            Ok(depths) => {
+                for (queue, depth) in depths {
+                    use std::fmt::Write as _;
+                    let queue = escape_label(&queue);
+                    let _ = writeln!(body, "sap_work_outstanding{{queue=\"{queue}\"}} {depth}");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "outstanding work metrics failed"),
+        }
+        match store.correction_window_counts().await {
+            Ok(counts) => {
+                use std::fmt::Write as _;
+                let _ = writeln!(body, "sap_correction_pending {}", counts.pending);
+                let _ = writeln!(body, "sap_correction_running {}", counts.running);
+            }
+            Err(error) => tracing::warn!(%error, "correction metrics failed"),
+        }
+    }
+    body
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ pub use audit::{
     NewModelAuditRecord, append_model_audit_tx,
 };
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
-pub use corrections::CorrectionWindowRecord;
+pub use corrections::{CorrectionEnqueueOutcome, CorrectionWindowCounts, CorrectionWindowRecord};
 pub use grants::{
     ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,
@@ -39,9 +39,10 @@ use std::time::Duration;
 
 use sap_domain::{
     AudioObject, AudioObjectId, ConversationId, ConversationState, DraftAnnotation, DraftMode,
-    JobId, JobStatus, RecordingId, RecordingSource, ResourceOwner, SessionId, SessionStatus,
-    SpeakerId, SpeakerSampleId, TrackRelationship, Transcript, TranscriptId, TurnId, WorkId,
-    WorkKind, derive_recording_status, validate_track_relationships,
+    JobId, JobStatus, QUEUE_LIVE_FINAL, QUEUE_RECORDINGS, RecordingId, RecordingSource,
+    ResourceOwner, SessionId, SessionStatus, SpeakerId, SpeakerSampleId, TrackRelationship,
+    Transcript, TranscriptId, TurnId, WorkId, WorkKind, derive_recording_status,
+    validate_track_relationships,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -246,6 +247,10 @@ pub struct Claim {
     pub fencing_token: i64,
     /// Number of attempts made, including this one.
     pub attempts: i32,
+    /// Queue partition the claim came from.
+    pub queue: String,
+    /// Time the work item waited in the queue before this claim.
+    pub wait: Duration,
 }
 
 /// Result of reporting a failed attempt.
@@ -710,6 +715,40 @@ impl Store {
         Ok(())
     }
 
+    /// Counts pending work items per queue for scaling signals and metrics.
+    pub async fn work_queue_depths(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        self.work_queue_counts("status = 'pending'").await
+    }
+
+    /// Counts pending and leased work items per queue so scaling never drops active work.
+    pub async fn work_queue_outstanding_depths(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        self.work_queue_counts("status IN ('pending', 'leased')")
+            .await
+    }
+
+    async fn work_queue_counts(
+        &self,
+        filter: &str,
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        let sql = if filter.contains("leased") {
+            "SELECT queue, count(*) AS depth FROM work_items \
+             WHERE status IN ('pending', 'leased') GROUP BY queue ORDER BY queue"
+        } else {
+            "SELECT queue, count(*) AS depth FROM work_items \
+             WHERE status = 'pending' GROUP BY queue ORDER BY queue"
+        };
+        let rows = sqlx::query(sql).fetch_all(&self.pool).await?;
+        let mut depths = std::collections::BTreeMap::new();
+        for row in rows {
+            depths.insert(row.try_get("queue")?, row.try_get("depth")?);
+        }
+        Ok(depths)
+    }
+
     /// Claims one available or expired work item from the default queue.
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn claim(
@@ -718,8 +757,17 @@ impl Store {
         kinds: &[WorkKind],
         lease: Duration,
     ) -> Result<Option<Claim>, StoreError> {
-        self.claim_from(worker, kinds, &["default".to_owned()], lease)
-            .await
+        self.claim_from(
+            worker,
+            kinds,
+            &[
+                QUEUE_RECORDINGS.to_owned(),
+                QUEUE_LIVE_FINAL.to_owned(),
+                "default".to_owned(),
+            ],
+            lease,
+        )
+        .await
     }
 
     /// Claims the highest-priority available work item from configured queues.
@@ -755,7 +803,10 @@ impl Store {
                  WHERE ((status = 'pending' AND available_at <= now()) \
                      OR (status = 'leased' AND lease_expires_at <= now())) \
                    AND attempts < max_attempts AND kind = ANY($1) AND queue = ANY($4) \
-                 ORDER BY priority DESC, available_at, created_at \
+                 ORDER BY (priority::bigint * 2000 + GREATEST(0, \
+                     (EXTRACT(EPOCH FROM (now() - available_at)) * 1000)::bigint) \
+                     * (3 - priority::bigint)) DESC, \
+                     available_at, created_at, id, priority DESC \
                  FOR UPDATE SKIP LOCKED LIMIT 1 \
              ) \
              UPDATE work_items w \
@@ -765,7 +816,9 @@ impl Store {
                  updated_at = now() \
              FROM next WHERE w.id = next.id \
              RETURNING w.id, w.job_id, w.kind, w.input, w.fencing_token, w.attempts, \
-                       w.tenant_id, w.app_id",
+                       w.tenant_id, w.app_id, w.queue, \
+                       GREATEST(0, EXTRACT(EPOCH FROM (now() - w.available_at)) * 1000)::bigint \
+                           AS wait_ms",
         )
         .bind(&kind_names)
         .bind(worker)
@@ -793,6 +846,10 @@ impl Store {
             owner: worker.to_owned(),
             fencing_token: row.try_get("fencing_token")?,
             attempts: row.try_get("attempts")?,
+            queue: row.try_get("queue")?,
+            wait: Duration::from_millis(
+                u64::try_from(row.try_get::<i64, _>("wait_ms")?).unwrap_or(0),
+            ),
         };
         let started = sqlx::query(
             "UPDATE jobs SET status = 'running', updated_at = now() \
@@ -3121,14 +3178,31 @@ async fn enqueue_session_assembly(
     if combos.is_empty() {
         return Ok(Vec::new());
     }
+    let source: Option<String> = sqlx::query_scalar(
+        "SELECT source FROM recordings \
+         WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (default_queue, default_priority) = match source.as_deref() {
+        Some("live") => (QUEUE_LIVE_FINAL, 2),
+        Some("upload") => (QUEUE_RECORDINGS, 0),
+        _ => ("default", 0),
+    };
     let queue = policy
         .get("queue")
         .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_owned();
-    let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
-        .unwrap_or(0)
-        .clamp(0, 2);
+        .map_or_else(|| default_queue.to_owned(), str::to_owned);
+    validate_queue(&queue)?;
+    let priority = policy
+        .get("priority")
+        .and_then(Value::as_i64)
+        .map_or(default_priority, |value| {
+            i16::try_from(value).unwrap_or(0).clamp(0, 2)
+        });
     let mut job_ids = Vec::with_capacity(combos.len());
     for &(stream_id, channel_index) in combos {
         let job_id = JobId::new();
@@ -3757,9 +3831,14 @@ pub async fn create_tts_request_tx(
 }
 
 fn validate_queue(queue: &str) -> Result<(), StoreError> {
-    if queue.trim().is_empty() || queue.len() > 64 || queue.chars().any(char::is_whitespace) {
+    if queue.is_empty()
+        || queue.len() > 64
+        || !queue
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
         return Err(StoreError::Validation(
-            "queue must be 1-64 non-whitespace characters".into(),
+            "queue must be 1-64 characters from letters, digits, '.', '_', or '-'".into(),
         ));
     }
     Ok(())
@@ -4392,6 +4471,626 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(third.job_id, premium);
+    }
+
+    #[tokio::test]
+    async fn aging_prevents_priority_zero_recordings_from_starving() {
+        let (_guard, store, _db_lock) = store().await;
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store.create_audio(owner(), &audio).await.unwrap();
+        let old_recording = store
+            .create_job_in(owner(), audio.id, serde_json::json!({}), "recordings", 0)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE work_items SET available_at = now() - interval '3 seconds' WHERE job_id = $1",
+        )
+        .bind(old_recording.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        for _ in 0..3 {
+            store
+                .create_job_in(owner(), audio.id, serde_json::json!({}), "live-final", 2)
+                .await
+                .unwrap();
+        }
+        let queues = vec!["recordings".to_owned(), "live-final".to_owned()];
+        let first = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &queues,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.job_id, old_recording);
+        assert_eq!(first.queue, "recordings");
+        assert!(first.wait >= Duration::from_secs(2));
+
+        let second = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &queues,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.queue, "live-final");
+    }
+
+    #[tokio::test]
+    async fn aged_priority_zero_beats_sustained_aged_priority_two_backlog() {
+        let (_guard, store, _db_lock) = store().await;
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store.create_audio(owner(), &audio).await.unwrap();
+        let aged_recording = store
+            .create_job_in(owner(), audio.id, serde_json::json!({}), "recordings", 0)
+            .await
+            .unwrap();
+        let mut aged_live = Vec::new();
+        for _ in 0..5 {
+            aged_live.push(
+                store
+                    .create_job_in(owner(), audio.id, serde_json::json!({}), "live-final", 2)
+                    .await
+                    .unwrap(),
+            );
+        }
+        sqlx::query(
+            "UPDATE work_items SET available_at = now() - interval '120 seconds', \
+             created_at = now() - interval '120 seconds' WHERE job_id = ANY($1)",
+        )
+        .bind(
+            std::iter::once(aged_recording.0)
+                .chain(aged_live.iter().map(|job| job.0))
+                .collect::<Vec<_>>(),
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let queues = vec!["recordings".to_owned(), "live-final".to_owned()];
+        let claimed = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &queues,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.job_id, aged_recording);
+    }
+
+    fn test_utterance(index: u64) -> sap_domain::Utterance {
+        let id = Uuid::new_v4();
+        sap_domain::Utterance {
+            id,
+            start_ms: index * 1_000,
+            end_ms: index * 1_000 + 900,
+            text: "hello".into(),
+            speaker: None,
+            words: Vec::new(),
+            agreement_score: None,
+            confidence_score: None,
+            flagged_for_review: false,
+            flag_reasons: Vec::new(),
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
+            echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
+        }
+    }
+
+    async fn closed_recording_job(store: &Store, source: RecordingSource) -> JobId {
+        let session = store
+            .create_session(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(owner(), session, source, None, Some(5), None)
+            .await
+            .unwrap();
+        store
+            .add_session_chunk(owner(), session, 0, 0, 0, "chunk-0", 5)
+            .await
+            .unwrap();
+        store.close_session(owner(), session).await.unwrap()[0]
+    }
+
+    #[tokio::test]
+    async fn recording_sources_route_to_priority_queues_and_shared_final_pass() {
+        let (_guard, store, _db_lock) = store().await;
+        let upload_job = closed_recording_job(&store, RecordingSource::Upload).await;
+        let live_job = closed_recording_job(&store, RecordingSource::Live).await;
+        let (upload_queue, upload_priority): (String, i16) = sqlx::query_as(
+            "SELECT queue, priority FROM work_items WHERE job_id = $1 AND kind = 'assemble_session'",
+        )
+        .bind(upload_job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        let (live_queue, live_priority): (String, i16) = sqlx::query_as(
+            "SELECT queue, priority FROM work_items WHERE job_id = $1 AND kind = 'assemble_session'",
+        )
+        .bind(live_job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!((upload_queue.as_str(), upload_priority), ("recordings", 0));
+        assert_eq!((live_queue.as_str(), live_priority), ("live-final", 2));
+
+        let queues = vec!["recordings".to_owned(), "live-final".to_owned()];
+        let first = store
+            .claim_from(
+                "worker",
+                &[WorkKind::AssembleSession],
+                &queues,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.job_id, live_job);
+        assert_eq!(first.queue, "live-final");
+        store
+            .complete_assembly(
+                &first,
+                &AudioObject {
+                    id: AudioObjectId::new(),
+                    destination: "local".into(),
+                    object_key: format!("{}.wav", Uuid::new_v4()),
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        let second = store
+            .claim_from(
+                "worker",
+                &[WorkKind::AssembleSession],
+                &queues,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.job_id, upload_job);
+        assert_eq!(second.queue, "recordings");
+        store
+            .complete_assembly(
+                &second,
+                &AudioObject {
+                    id: AudioObjectId::new(),
+                    destination: "local".into(),
+                    object_key: format!("{}.wav", Uuid::new_v4()),
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+
+        let transcribe = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &queues,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(transcribe.job_id, live_job);
+        assert_eq!(transcribe.queue, "live-final");
+        let (kind, queue, priority): (String, String, i16) = sqlx::query_as(
+            "SELECT kind, queue, priority FROM work_items WHERE job_id = $1 AND kind = 'transcribe'",
+        )
+        .bind(live_job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            (kind.as_str(), queue.as_str(), priority),
+            ("transcribe", "live-final", 2)
+        );
+        let upload_successor: (String, i16) = sqlx::query_as(
+            "SELECT queue, priority FROM work_items WHERE job_id = $1 AND kind = 'transcribe'",
+        )
+        .bind(upload_job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            (upload_successor.0.as_str(), upload_successor.1),
+            ("recordings", 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn queue_depths_and_correction_counts_report_pending_work() {
+        let (_guard, store, _db_lock) = store().await;
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store.create_audio(owner(), &audio).await.unwrap();
+        let _recording = store
+            .create_job_in(owner(), audio.id, serde_json::json!({}), "recordings", 0)
+            .await
+            .unwrap();
+        let _final = store
+            .create_job_in(owner(), audio.id, serde_json::json!({}), "live-final", 2)
+            .await
+            .unwrap();
+        let depths = store.work_queue_depths().await.unwrap();
+        assert_eq!(depths.get("recordings"), Some(&1));
+        assert_eq!(depths.get("live-final"), Some(&1));
+
+        let session = store
+            .create_session(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({
+                    "rolling_correction": {
+                        "enabled": true,
+                        "mode": "turn_count",
+                        "turn_count": 5
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(owner(), session, RecordingSource::Live, None, None, None)
+            .await
+            .unwrap();
+        let turns: Vec<_> = (0..5).map(test_utterance).collect();
+        let outcome = store
+            .record_live_turns_limited(owner(), session, &turns, None)
+            .await
+            .unwrap();
+        assert_eq!(outcome.windows.len(), 1);
+        assert_eq!(outcome.skipped, 0);
+        let counts = store.correction_window_counts().await.unwrap();
+        assert_eq!(counts.pending, 1);
+        assert_eq!(counts.running, 0);
+        let claimed = store
+            .claim_correction_window("worker", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let counts = store.correction_window_counts().await.unwrap();
+        assert_eq!(counts.pending, 0);
+        assert_eq!(counts.running, 1);
+        store
+            .skip_correction_window(claimed.id, "worker", "too late")
+            .await
+            .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM correction_windows WHERE id = $1")
+                .bind(claimed.id)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(status, "skipped");
+    }
+
+    #[tokio::test]
+    async fn correction_capacity_limit_skips_new_windows_with_reason() {
+        let (_guard, store, _db_lock) = store().await;
+        let session = store
+            .create_session(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({
+                    "rolling_correction": {
+                        "enabled": true,
+                        "mode": "turn_count",
+                        "turn_count": 5
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(owner(), session, RecordingSource::Live, None, None, None)
+            .await
+            .unwrap();
+        let first_turns: Vec<_> = (0..5).map(test_utterance).collect();
+        let second_turns: Vec<_> = (5..10).map(test_utterance).collect();
+        let first = store
+            .record_live_turns_limited(owner(), session, &first_turns, Some(1))
+            .await
+            .unwrap();
+        assert_eq!(first.windows.len(), 1);
+        assert_eq!(first.skipped, 0);
+        let second = store
+            .record_live_turns_limited(owner(), session, &second_turns, Some(1))
+            .await
+            .unwrap();
+        assert!(second.windows.is_empty());
+        assert_eq!(second.skipped, 1);
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT status, last_error FROM correction_windows ORDER BY created_at, id",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0, "pending");
+        assert_eq!(rows[1].0, "skipped");
+        assert!(
+            rows[1]
+                .1
+                .as_deref()
+                .is_some_and(|reason| reason.contains("capacity"))
+        );
+    }
+
+    #[tokio::test]
+    async fn claimed_correction_window_reports_age() {
+        let (_guard, store, _db_lock) = store().await;
+        let session = store
+            .create_session(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({
+                    "rolling_correction": {
+                        "enabled": true,
+                        "mode": "turn_count",
+                        "turn_count": 5
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(owner(), session, RecordingSource::Live, None, None, None)
+            .await
+            .unwrap();
+        let turns: Vec<_> = (0..5).map(test_utterance).collect();
+        let outcome = store
+            .record_live_turns_limited(owner(), session, &turns, None)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE correction_windows SET created_at = now() - interval '10 seconds' WHERE id = $1",
+        )
+        .bind(outcome.windows[0])
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let claimed = store
+            .claim_correction_window("worker", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(claimed.age_ms >= 9_000, "age_ms was {}", claimed.age_ms);
+    }
+
+    async fn session_with_succeeded_audio(
+        store: &Store,
+        source: RecordingSource,
+    ) -> (SessionId, sap_domain::JobId) {
+        let session = store
+            .create_session(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(owner(), session, source, None, None, None)
+            .await
+            .unwrap();
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store.create_audio(owner(), &audio).await.unwrap();
+        sqlx::query("UPDATE sessions SET status = 'closed', closed_at = now() WHERE id = $1")
+            .bind(session.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let job_id = sap_domain::JobId::new();
+        sqlx::query(
+            "INSERT INTO jobs (id, audio_id, status, tenant_id, app_id) \
+             VALUES ($1, $2, 'succeeded', $3, $4)",
+        )
+        .bind(job_id.0)
+        .bind(audio.id.0)
+        .bind(owner().tenant_id.0)
+        .bind(owner().app_id.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO session_jobs \
+             (session_id, stream_id, channel_index, job_id, tenant_id, app_id) \
+             VALUES ($1, 0, 0, $2, $3, $4)",
+        )
+        .bind(session.0)
+        .bind(job_id.0)
+        .bind(owner().tenant_id.0)
+        .bind(owner().app_id.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        (session, job_id)
+    }
+
+    #[tokio::test]
+    async fn transcription_retry_uses_source_priority_queue_defaults() {
+        let (_guard, store, _db_lock) = store().await;
+        let (upload_session, _) =
+            session_with_succeeded_audio(&store, RecordingSource::Upload).await;
+        let (live_session, _) = session_with_succeeded_audio(&store, RecordingSource::Live).await;
+        let upload_jobs = store
+            .create_session_transcription_jobs(owner(), upload_session, &serde_json::json!({}))
+            .await
+            .unwrap();
+        let live_jobs = store
+            .create_session_transcription_jobs(owner(), live_session, &serde_json::json!({}))
+            .await
+            .unwrap();
+        let (upload_queue, upload_priority): (String, i16) =
+            sqlx::query_as("SELECT queue, priority FROM jobs WHERE id = $1")
+                .bind(upload_jobs[0].0)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        let (live_queue, live_priority): (String, i16) =
+            sqlx::query_as("SELECT queue, priority FROM jobs WHERE id = $1")
+                .bind(live_jobs[0].0)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!((upload_queue.as_str(), upload_priority), ("recordings", 0));
+        assert_eq!((live_queue.as_str(), live_priority), ("live-final", 2));
+    }
+
+    async fn correction_session(store: &Store, owner: ResourceOwner) -> SessionId {
+        let session = store
+            .create_session(
+                owner,
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({
+                    "rolling_correction": {
+                        "enabled": true,
+                        "mode": "turn_count",
+                        "turn_count": 5
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(owner, session, RecordingSource::Live, None, None, None)
+            .await
+            .unwrap();
+        session
+    }
+
+    #[tokio::test]
+    async fn expired_exhausted_correction_window_is_failed_and_removed_from_counts() {
+        let (_guard, store, _db_lock) = store().await;
+        let session = correction_session(&store, owner()).await;
+        let turns: Vec<_> = (0..5).map(test_utterance).collect();
+        let outcome = store
+            .record_live_turns_limited(owner(), session, &turns, None)
+            .await
+            .unwrap();
+        let window_id = outcome.windows[0];
+        sqlx::query(
+            "UPDATE correction_windows SET status = 'leased', lease_owner = 'dead', \
+             lease_expires_at = now() - interval '1 second', attempts = max_attempts \
+             WHERE id = $1",
+        )
+        .bind(window_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let counts = store.correction_window_counts().await.unwrap();
+        assert_eq!(counts.pending, 0);
+        assert_eq!(counts.running, 0);
+        assert!(
+            store
+                .claim_correction_window("live", Duration::from_secs(10))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (status, error): (String, Option<String>) =
+            sqlx::query_as("SELECT status, last_error FROM correction_windows WHERE id = $1")
+                .bind(window_id)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(status, "failed");
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|reason| reason.contains("exhausted"))
+        );
+    }
+
+    #[tokio::test]
+    async fn correction_capacity_is_scoped_per_tenant_app() {
+        let (_guard, store, _db_lock) = store().await;
+        let tenant = sap_domain::TenantId::new();
+        store
+            .create_tenant(tenant, &format!("t-{}", Uuid::new_v4()))
+            .await
+            .unwrap();
+        let app = sap_domain::AppId::new();
+        store
+            .create_app(app, tenant, &format!("a-{}", Uuid::new_v4()))
+            .await
+            .unwrap();
+        let other_owner = ResourceOwner {
+            tenant_id: tenant,
+            app_id: app,
+        };
+        let first_session = correction_session(&store, owner()).await;
+        let turns: Vec<_> = (0..5).map(test_utterance).collect();
+        let first = store
+            .record_live_turns_limited(owner(), first_session, &turns, Some(1))
+            .await
+            .unwrap();
+        assert_eq!(first.windows.len(), 1);
+        let second_session = correction_session(&store, other_owner).await;
+        let other_turns: Vec<_> = (5..10).map(test_utterance).collect();
+        let second = store
+            .record_live_turns_limited(other_owner, second_session, &other_turns, Some(1))
+            .await
+            .unwrap();
+        assert_eq!(second.windows.len(), 1);
+        assert_eq!(second.skipped, 0);
     }
 
     #[tokio::test]

@@ -442,6 +442,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
     sap_cpu::log_startup();
     let shutdown = Shutdown::new();
+    let scheduling = Arc::new(sap_server::scheduling::SchedulingState::new(
+        config.roles,
+        config.live_max_sessions,
+        config.correction_max_pending,
+        config.correction_max_age_ms,
+    ));
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());
@@ -675,21 +681,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             model_load.clone(),
         )) as Arc<dyn Transcriber>
     });
-    let correction_transcriber: Option<Arc<dyn Transcriber>> = config
-        .asr_primary_url
-        .clone()
-        .map(|url| {
-            let client = PrimaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            Arc::new(sap_server::cluster::LoadTrackingTranscriber::new(
-                Arc::new(client) as Arc<dyn Transcriber>,
+    let correction_transcriber: Option<Arc<dyn Transcriber>> =
+        if let Some(runtime) = model_runtime.clone() {
+            let base: Arc<dyn Transcriber> =
+                Arc::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime));
+            Some(Arc::new(sap_server::cluster::LoadTrackingTranscriber::new(
+                base,
                 model_load.clone(),
-            )) as Arc<dyn Transcriber>
-        })
-        .or_else(|| live_transcriber.clone());
+            )) as Arc<dyn Transcriber>)
+        } else {
+            config
+                .asr_primary_url
+                .clone()
+                .map(|url| {
+                    let client = PrimaryHttpTranscriber::new(url);
+                    let client = match &internal_token {
+                        Some(token) => client.with_token(token),
+                        None => client,
+                    };
+                    Arc::new(sap_server::cluster::LoadTrackingTranscriber::new(
+                        Arc::new(client) as Arc<dyn Transcriber>,
+                        model_load.clone(),
+                    )) as Arc<dyn Transcriber>
+                })
+                .or_else(|| live_transcriber.clone())
+        };
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(
             TtsService::new(
@@ -765,14 +781,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             speech_second_check: config.speech_second_check.clone(),
             filter_invented_text: config.filter_invented_text,
             audit: config.audit.clone(),
+            scheduling: scheduling.clone(),
             shutdown: shutdown.clone(),
         });
     }
     if let Some(health_bind) = config.health_bind {
         let health_shutdown = shutdown.clone();
         let health_pipeline = model_runtime.clone();
+        let health_scheduling = scheduling.clone();
+        let health_store = store.clone();
         drain_tasks.spawn(async move {
-            let app = health::router(health_pipeline, health_shutdown.clone());
+            let app = health::router_with_scheduling(
+                health_pipeline,
+                Some(health_scheduling),
+                Some(health_store),
+                health_shutdown.clone(),
+            );
             let listener = tokio::net::TcpListener::bind(health_bind)
                 .await
                 .expect("bind health listener");
@@ -805,6 +829,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             compliance: runtime_compliance,
             speech_second_check: config.speech_second_check,
             audit: config.audit.clone(),
+            scheduling: scheduling.clone(),
             shutdown: shutdown.clone(),
         };
         forward_state.install(state.clone());
@@ -837,86 +862,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("SAP_WORKER_KEY is not an active worker credential".into());
         }
-        let transcriber: Arc<dyn Transcriber> = if let Some(runtime) = model_runtime.clone() {
-            let inner: Box<dyn Transcriber> =
-                Box::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime));
-            Arc::new(ReviewFlagTranscriber::new(inner, config.confidence.clone()))
-        } else {
-            let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
-            if let Some(url) = config.asr_primary_url.clone() {
-                let client = PrimaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                models.push((
-                    Box::new(FilteredTranscriber::new(
-                        Box::new(client),
-                        config.filter_invented_text,
-                    )),
-                    config.asr_primary_weight,
-                ));
-            }
-            if let Some(url) = config.asr_tertiary_url.clone() {
-                let client = TertiaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                models.push((
-                    Box::new(FilteredTranscriber::new(
-                        Box::new(client),
-                        config.filter_invented_text,
-                    )),
-                    config.asr_tertiary_weight,
-                ));
-            }
-            if let Some(url) = config.asr_url.clone() {
-                let client = SecondaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                models.push((
-                    Box::new(FilteredTranscriber::new(
-                        Box::new(client),
-                        config.filter_invented_text,
-                    )),
-                    config.asr_secondary_weight,
-                ));
-            }
-            let base: Box<dyn Transcriber> = if models.len() == 1 {
-                models.remove(0).0
-            } else {
-                Box::new(
-                    MultiModelTranscriber::new(models)
-                        .with_confidence_config(config.confidence.clone()),
-                )
-            };
-            let chunked: Box<dyn Transcriber> = Box::new(
-                ChunkedTranscriber::with_batching(
-                    base,
-                    config.asr_window_ms,
-                    config.asr_batch.clone(),
-                )
-                .with_second_check(config.speech_second_check)
-                .with_invented_text_filter(config.filter_invented_text),
-            );
-            let pipeline: Box<dyn Transcriber> = match &diarization_backend {
-                Some(backend) => Box::new(ProcessingPipeline::new(
-                    chunked,
-                    Some(Box::new(BackendDiarizer::new(backend.clone()))),
-                )),
-                None => chunked,
-            };
-            Arc::new(ReviewFlagTranscriber::new(
-                pipeline,
-                config.confidence.clone(),
-            ))
-        };
-        let transcriber: Arc<dyn Transcriber> = Arc::new(
-            sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),
-        );
         let webhook_store = store.clone();
         let webhook_shutdown = shutdown.clone();
         drain_tasks.spawn(async move {
@@ -934,84 +879,180 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let audit_sinks = config.audit.sink_names();
         let model_runtime_for_worker = model_runtime.clone();
         let filter_invented_text = config.filter_invented_text;
-        for index in 0..config.worker_concurrency {
-            let store = store.clone();
-            let audio_stores = config.audio_stores.clone();
-            let transcriber = transcriber.clone();
-            let embedder = embedder.clone();
-            let speaker_sources = config.speaker_sources.clone();
-            let worker_id = format!("{}-{index}", config.worker_id);
-            let queues = config.worker_queues.clone();
-            let worker_shutdown = shutdown.clone();
-            let echo_store = store.clone();
-            let echo_destinations = audio_stores.clone();
-            let assembly_store = store.clone();
-            let assembly_destinations = audio_stores.clone();
-            let worker_runtime = model_runtime_for_worker.clone();
-            let worker_sinks = audit_sinks.clone();
-            drain_tasks.spawn(async move {
-                worker::run_with_filter(
-                    store,
-                    audio_stores,
-                    transcriber,
-                    embedder,
-                    speaker_sources,
-                    queues,
-                    worker_id,
-                    worker_compliance_profile,
-                    embedder_compliance,
-                    default_requirements,
-                    worker_runtime,
-                    worker_sinks,
-                    worker_shutdown,
-                    filter_invented_text,
-                )
-                .await;
-            });
-            let assembly_queues = config.worker_queues.clone();
-            let assembly_shutdown = shutdown.clone();
-            drain_tasks.spawn(async move {
-                worker::run_session_assembly(
-                    assembly_store,
-                    assembly_destinations,
-                    assembly_queues,
-                    format!("assembly-{index}"),
-                    assembly_shutdown,
-                )
-                .await;
-            });
-            let echo_queues = config.worker_queues.clone();
-            let echo_config = config.echo;
-            let echo_shutdown = shutdown.clone();
-            drain_tasks.spawn(async move {
-                worker::run_track_echo(
-                    echo_store,
-                    echo_destinations,
-                    echo_queues,
-                    format!("echo-{index}"),
-                    echo_config,
-                    echo_shutdown,
-                )
-                .await;
-            });
-        }
-        if let Some(correction_transcriber) = correction_transcriber {
-            let slots = config.rolling_correction_concurrency;
-            for index in 0..slots {
+        if config.recordings {
+            let transcriber: Arc<dyn Transcriber> = if let Some(runtime) = model_runtime.clone() {
+                let inner: Box<dyn Transcriber> =
+                    Box::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime));
+                Arc::new(ReviewFlagTranscriber::new(inner, config.confidence.clone()))
+            } else {
+                let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
+                if let Some(url) = config.asr_primary_url.clone() {
+                    let client = PrimaryHttpTranscriber::new(url);
+                    let client = match &internal_token {
+                        Some(token) => client.with_token(token),
+                        None => client,
+                    };
+                    models.push((
+                        Box::new(FilteredTranscriber::new(
+                            Box::new(client),
+                            config.filter_invented_text,
+                        )),
+                        config.asr_primary_weight,
+                    ));
+                }
+                if let Some(url) = config.asr_tertiary_url.clone() {
+                    let client = TertiaryHttpTranscriber::new(url);
+                    let client = match &internal_token {
+                        Some(token) => client.with_token(token),
+                        None => client,
+                    };
+                    models.push((
+                        Box::new(FilteredTranscriber::new(
+                            Box::new(client),
+                            config.filter_invented_text,
+                        )),
+                        config.asr_tertiary_weight,
+                    ));
+                }
+                if let Some(url) = config.asr_url.clone() {
+                    let client = SecondaryHttpTranscriber::new(url);
+                    let client = match &internal_token {
+                        Some(token) => client.with_token(token),
+                        None => client,
+                    };
+                    models.push((
+                        Box::new(FilteredTranscriber::new(
+                            Box::new(client),
+                            config.filter_invented_text,
+                        )),
+                        config.asr_secondary_weight,
+                    ));
+                }
+                let base: Box<dyn Transcriber> = if models.len() == 1 {
+                    models.remove(0).0
+                } else {
+                    Box::new(
+                        MultiModelTranscriber::new(models)
+                            .with_confidence_config(config.confidence.clone()),
+                    )
+                };
+                let chunked: Box<dyn Transcriber> = Box::new(
+                    ChunkedTranscriber::with_batching(
+                        base,
+                        config.asr_window_ms,
+                        config.asr_batch.clone(),
+                    )
+                    .with_second_check(config.speech_second_check)
+                    .with_invented_text_filter(config.filter_invented_text),
+                );
+                let pipeline: Box<dyn Transcriber> = match &diarization_backend {
+                    Some(backend) => Box::new(ProcessingPipeline::new(
+                        chunked,
+                        Some(Box::new(BackendDiarizer::new(backend.clone()))),
+                    )),
+                    None => chunked,
+                };
+                Arc::new(ReviewFlagTranscriber::new(
+                    pipeline,
+                    config.confidence.clone(),
+                ))
+            };
+            let transcriber: Arc<dyn Transcriber> = Arc::new(
+                sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),
+            );
+            for index in 0..config.recordings_concurrency {
                 let store = store.clone();
                 let audio_stores = config.audio_stores.clone();
-                let transcriber = correction_transcriber.clone();
-                let worker_id = format!("{}-rolling-{index}", config.worker_id);
-                tokio::spawn(async move {
-                    sap_server::correction::run(
+                let transcriber = transcriber.clone();
+                let embedder = embedder.clone();
+                let speaker_sources = config.speaker_sources.clone();
+                let worker_id = format!("{}-recordings-{index}", config.worker_id);
+                let queues = config.recordings_queues.clone();
+                let worker_shutdown = shutdown.clone();
+                let worker_scheduling = scheduling.clone();
+                let echo_store = store.clone();
+                let echo_destinations = audio_stores.clone();
+                let assembly_store = store.clone();
+                let assembly_destinations = audio_stores.clone();
+                let worker_runtime = model_runtime_for_worker.clone();
+                let worker_sinks = audit_sinks.clone();
+                drain_tasks.spawn(async move {
+                    worker::run_with_scheduling(
                         store,
                         audio_stores,
                         transcriber,
+                        embedder,
+                        speaker_sources,
+                        queues,
                         worker_id,
+                        worker_compliance_profile,
+                        embedder_compliance,
+                        default_requirements,
+                        worker_runtime,
+                        worker_sinks,
+                        worker_scheduling,
+                        worker_shutdown,
                         filter_invented_text,
                     )
                     .await;
                 });
+                let assembly_queues = config.recordings_queues.clone();
+                let assembly_shutdown = shutdown.clone();
+                let assembly_scheduling = scheduling.clone();
+                drain_tasks.spawn(async move {
+                    worker::run_session_assembly_with_scheduling(
+                        assembly_store,
+                        assembly_destinations,
+                        assembly_queues,
+                        format!("assembly-{index}"),
+                        assembly_scheduling,
+                        assembly_shutdown,
+                    )
+                    .await;
+                });
+                let echo_queues = config.recordings_queues.clone();
+                let echo_config = config.echo;
+                let echo_shutdown = shutdown.clone();
+                drain_tasks.spawn(async move {
+                    worker::run_track_echo(
+                        echo_store,
+                        echo_destinations,
+                        echo_queues,
+                        format!("echo-{index}"),
+                        echo_config,
+                        echo_shutdown,
+                    )
+                    .await;
+                });
+            }
+        }
+        if config.correction {
+            if let Some(correction_transcriber) = correction_transcriber {
+                let slots = config.correction_concurrency;
+                for index in 0..slots {
+                    let store = store.clone();
+                    let audio_stores = config.audio_stores.clone();
+                    let transcriber = correction_transcriber.clone();
+                    let worker_id = format!("{}-correction-{index}", config.worker_id);
+                    let correction_scheduling = scheduling.clone();
+                    let correction_shutdown = shutdown.clone();
+                    drain_tasks.spawn(async move {
+                        sap_server::correction::run_scheduled(
+                            store,
+                            audio_stores,
+                            transcriber,
+                            worker_id,
+                            correction_scheduling,
+                            correction_shutdown,
+                            filter_invented_text,
+                        )
+                        .await;
+                    });
+                }
+            } else {
+                tracing::warn!(
+                    "correction role enabled but no correction transcriber is configured"
+                );
             }
         }
     }

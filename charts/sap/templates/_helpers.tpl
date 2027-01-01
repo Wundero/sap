@@ -75,13 +75,14 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{- define "sap.apiEnvDefaults" -}}
-SAP_ROLES: "api"
+SAP_ROLES: {{ if .Values.live.enabled }}"api-only"{{ else }}"api,live"{{ end }}
 SAP_BIND: {{ printf "0.0.0.0:%v" .Values.api.port | quote }}
 {{- if include "sap.configMapName" . }}
 SAP_CONFIG: {{ printf "%s/sap.toml" .Values.sapConfig.mountPath | quote }}
 {{- end }}
 SAP_AUDIO_DIR: {{ .Values.audio.dir | quote }}
 SAP_AUTH_MODE: "api_key"
+SAP_LIVE_MAX_SESSIONS: {{ if kindIs "invalid" .Values.live.maxSessions }}"64"{{ else }}{{ .Values.live.maxSessions | toString | quote }}{{ end }}
 SAP_LOG_FILTER: {{ .Values.logging.filter | quote }}
 SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}
 SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | quote }}
@@ -95,7 +96,8 @@ SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "to
 {{- end -}}
 
 {{- define "sap.workerEnvDefaults" -}}
-SAP_ROLES: "worker"
+SAP_ROLES: {{ if .Values.correction.enabled }}"recordings"{{ else }}"recordings,correction"{{ end }}
+SAP_HEALTH_BIND: {{ printf "0.0.0.0:%v" (.Values.worker.healthPort | default 8081) | quote }}
 {{- if include "sap.configMapName" . }}
 SAP_CONFIG: {{ printf "%s/sap.toml" .Values.sapConfig.mountPath | quote }}
 {{- end }}
@@ -105,6 +107,9 @@ SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}
 SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | quote }}
 SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
 SAP_WORKER_CONCURRENCY: {{ .Values.worker.concurrency | toString | quote }}
+SAP_WORKER_QUEUES: {{ include "sap.workerQueuesCsv" . | quote }}
+SAP_CORRECTION_MAX_PENDING: {{ if kindIs "invalid" .Values.correction.maxPending }}"64"{{ else }}{{ .Values.correction.maxPending | toString | quote }}{{ end }}
+SAP_CORRECTION_MAX_AGE_MS: {{ if kindIs "invalid" .Values.correction.maxAgeMs }}"30000"{{ else }}{{ .Values.correction.maxAgeMs | toString | quote }}{{ end }}
 SAP_ASR_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-whisper") | quote }}
 SAP_ASR_TERTIARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-parakeet") | quote }}
 SAP_DIARIZATION_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
@@ -121,8 +126,52 @@ SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "to
 {{- end -}}
 {{- end -}}
 
+{{- define "sap.liveEnvDefaults" -}}
+SAP_ROLES: "live"
+SAP_BIND: {{ printf "0.0.0.0:%v" .Values.live.port | quote }}
+{{- if include "sap.configMapName" . }}
+SAP_CONFIG: {{ printf "%s/sap.toml" .Values.sapConfig.mountPath | quote }}
+{{- end }}
+SAP_AUDIO_DIR: {{ .Values.audio.dir | quote }}
+SAP_AUTH_MODE: "api_key"
+SAP_LIVE_MAX_SESSIONS: {{ if kindIs "invalid" .Values.live.maxSessions }}"64"{{ else }}{{ .Values.live.maxSessions | toString | quote }}{{ end }}
+SAP_LOG_FILTER: {{ .Values.logging.filter | quote }}
+SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}
+SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | quote }}
+SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
+SAP_ASR_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-whisper") | quote }}
+SAP_ASR_TERTIARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-parakeet") | quote }}
+SAP_DIARIZATION_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
+SAP_EMBEDDING_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
+SAP_TTS_PRIMARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "vllm-qwen3-tts") | quote }}
+SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "torch-chatterbox") | quote }}
+{{- end -}}
+
+{{- define "sap.correctionEnvDefaults" -}}
+SAP_ROLES: "correction"
+SAP_HEALTH_BIND: {{ printf "0.0.0.0:%v" (.Values.correction.healthPort | default 8081) | quote }}
+{{- if include "sap.configMapName" . }}
+SAP_CONFIG: {{ printf "%s/sap.toml" .Values.sapConfig.mountPath | quote }}
+{{- end }}
+SAP_AUDIO_DIR: {{ .Values.audio.dir | quote }}
+SAP_LOG_FILTER: {{ .Values.logging.filter | quote }}
+SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}
+SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | quote }}
+SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
+SAP_WORKER_CONCURRENCY: {{ .Values.correction.concurrency | toString | quote }}
+SAP_CORRECTION_CONCURRENCY: {{ .Values.correction.concurrency | toString | quote }}
+SAP_CORRECTION_MAX_PENDING: {{ if kindIs "invalid" .Values.correction.maxPending }}"64"{{ else }}{{ .Values.correction.maxPending | toString | quote }}{{ end }}
+SAP_CORRECTION_MAX_AGE_MS: {{ if kindIs "invalid" .Values.correction.maxAgeMs }}"30000"{{ else }}{{ .Values.correction.maxAgeMs | toString | quote }}{{ end }}
+SAP_ASR_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-whisper") | quote }}
+SAP_ASR_TERTIARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-parakeet") | quote }}
+SAP_DIARIZATION_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
+SAP_EMBEDDING_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
+SAP_TTS_PRIMARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "vllm-qwen3-tts") | quote }}
+SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "torch-chatterbox") | quote }}
+{{- end -}}
+
 {{- define "sap.gpuWorkerEnvDefaults" -}}
-SAP_ROLES: "worker"
+SAP_ROLES: {{ .Values.gpuWorker.roles | default "recordings" | quote }}
 SAP_BIND: {{ printf "0.0.0.0:%v" (.Values.gpuWorker.healthPort | default 8081) | quote }}
 SAP_HEALTH_BIND: {{ printf "0.0.0.0:%v" (.Values.gpuWorker.healthPort | default 8081) | quote }}
 {{- if include "sap.gpuWorkerConfigMapName" . }}
@@ -136,7 +185,7 @@ SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}
 SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | quote }}
 SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
 SAP_WORKER_CONCURRENCY: {{ .Values.gpuWorker.concurrency | toString | quote }}
-SAP_WORKER_QUEUES: {{ join "," (.Values.gpuWorker.queues | default (list "gpu")) | quote }}
+SAP_WORKER_QUEUES: {{ include "sap.gpuWorkerQueuesCsv" . | quote }}
 SAP_ASR_BATCH_SIZE: {{ if kindIs "invalid" .Values.gpuWorker.asrBatchSize }}"4"{{ else }}{{ .Values.gpuWorker.asrBatchSize | toString | quote }}{{ end }}
 SAP_ASR_BATCH_WAIT_MS: {{ if kindIs "invalid" .Values.gpuWorker.asrBatchWaitMs }}"20"{{ else }}{{ .Values.gpuWorker.asrBatchWaitMs | toString | quote }}{{ end }}
 SAP_ASR_MAX_PARALLEL_SEGMENTS: {{ if kindIs "invalid" .Values.gpuWorker.asrMaxParallelSegments }}"8"{{ else }}{{ .Values.gpuWorker.asrMaxParallelSegments | toString | quote }}{{ end }}
@@ -145,4 +194,39 @@ SAP_ASR_MAX_PARALLEL_SEGMENTS: {{ if kindIs "invalid" .Values.gpuWorker.asrMaxPa
 {{- define "sap.modelEnvDefaults" -}}
 SAP_LOG_FILTER: {{ .root.Values.logging.filter | quote }}
 SAP_LOG_FORMAT: {{ .root.Values.logging.format | quote }}
+{{- end -}}
+
+{{- define "sap.workerQueuesCsv" -}}
+{{- $queues := list "default" -}}
+{{- with .Values.worker.queues -}}
+{{- $queues = . -}}
+{{- end -}}
+{{- range $standard := list "recordings" "live-final" -}}
+{{- if not (has $standard $queues) -}}
+{{- $queues = append $queues $standard -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $queues -}}
+{{- end -}}
+
+{{- define "sap.gpuWorkerQueuesCsv" -}}
+{{- $queues := list "gpu" -}}
+{{- with .Values.gpuWorker.queues -}}
+{{- $queues = . -}}
+{{- end -}}
+{{- range $standard := list "recordings" "live-final" -}}
+{{- if not (has $standard $queues) -}}
+{{- $queues = append $queues $standard -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $queues -}}
+{{- end -}}
+
+{{- define "sap.gpuWorkerRoles" -}}
+{{- .Values.gpuWorker.roles | default "recordings" -}}
+{{- end -}}
+
+{{- define "sap.gpuWorkerHasCorrection" -}}
+{{- $roles := include "sap.gpuWorkerRoles" . | lower -}}
+{{- if or (contains "correction" $roles) (eq $roles "worker") -}}true{{- end -}}
 {{- end -}}

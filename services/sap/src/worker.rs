@@ -19,6 +19,7 @@ use sap_processing::{
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
 
+use crate::scheduling::{SchedulingState, WorkClass};
 use crate::speaker_sources::SpeakerSource;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
@@ -36,6 +37,21 @@ fn ensure_transcriber_provenance(
         return;
     }
     ensure_model_provenance(transcript, &transcriber.models(), ModelPurpose::Asr);
+}
+
+struct MeteredHandler<H> {
+    inner: H,
+    scheduling: Arc<SchedulingState>,
+}
+
+#[async_trait]
+impl<H: WorkHandler> WorkHandler for MeteredHandler<H> {
+    async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let class = WorkClass::from_queue(&claim.queue);
+        self.scheduling.metrics.record_wait(class, claim.wait);
+        let _run = self.scheduling.metrics.start_run(class);
+        self.inner.handle(claim).await
+    }
 }
 
 struct TranscriptionHandler {
@@ -530,7 +546,8 @@ pub async fn run(
     audit_sinks: Vec<String>,
     shutdown: crate::shutdown::Shutdown,
 ) {
-    run_with_filter(
+    let scheduling = Arc::new(SchedulingState::default());
+    run_with_scheduling(
         store,
         audio_stores,
         transcriber,
@@ -543,15 +560,16 @@ pub async fn run(
         default_requirements,
         pipeline,
         audit_sinks,
+        scheduling,
         shutdown,
         true,
     )
     .await;
 }
 
-/// Runs worker slots with an explicit invented-text filter switch.
+/// Runs worker slots with configured scheduling state and invented-text filter switch.
 #[allow(clippy::too_many_arguments)]
-pub async fn run_with_filter(
+pub async fn run_with_scheduling(
     store: Store,
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
@@ -564,6 +582,7 @@ pub async fn run_with_filter(
     default_requirements: ComplianceRequirements,
     pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
     audit_sinks: Vec<String>,
+    scheduling: Arc<SchedulingState>,
     shutdown: crate::shutdown::Shutdown,
     filter_invented_text: bool,
 ) {
@@ -580,6 +599,10 @@ pub async fn run_with_filter(
         pipeline,
         audit_sinks,
     };
+    let handler = MeteredHandler {
+        inner: handler,
+        scheduling,
+    };
     let options = WorkerOptions {
         worker_id,
         kinds: vec![WorkKind::Transcribe],
@@ -587,7 +610,13 @@ pub async fn run_with_filter(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
+    run_loop(
+        &handler.inner.store,
+        &handler,
+        &options,
+        shutdown.subscribe(),
+    )
+    .await;
 }
 
 struct TrackEchoHandler {
@@ -818,9 +847,33 @@ pub async fn run_session_assembly(
     worker_id: String,
     shutdown: crate::shutdown::Shutdown,
 ) {
+    let scheduling = Arc::new(SchedulingState::default());
+    run_session_assembly_with_scheduling(
+        store,
+        audio_stores,
+        queues,
+        worker_id,
+        scheduling,
+        shutdown,
+    )
+    .await;
+}
+
+pub async fn run_session_assembly_with_scheduling(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    queues: Vec<String>,
+    worker_id: String,
+    scheduling: Arc<SchedulingState>,
+    shutdown: crate::shutdown::Shutdown,
+) {
     let handler = AssembleSessionHandler {
         store,
         audio_stores,
+    };
+    let handler = MeteredHandler {
+        inner: handler,
+        scheduling,
     };
     let options = WorkerOptions {
         worker_id,
@@ -829,7 +882,13 @@ pub async fn run_session_assembly(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
+    run_loop(
+        &handler.inner.store,
+        &handler,
+        &options,
+        shutdown.subscribe(),
+    )
+    .await;
 }
 
 #[cfg(test)]

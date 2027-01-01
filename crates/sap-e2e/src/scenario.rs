@@ -344,7 +344,9 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         models: None,
         compliance: sap_server::compliance::RuntimeCompliance::default(),
         speech_second_check: Default::default(),
+        filter_invented_text: true,
         audit: Default::default(),
+        scheduling: Default::default(),
         shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -459,7 +461,11 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             transcriber,
             embedder,
             Default::default(),
-            vec!["default".into()],
+            vec![
+                sap_domain::QUEUE_RECORDINGS.to_owned(),
+                sap_domain::QUEUE_LIVE_FINAL.to_owned(),
+                "default".into(),
+            ],
             "long-session-transcribe".into(),
             Some(ModelCompliance::unknown_remote()),
             embedder_compliance,
@@ -473,7 +479,11 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             .push(tokio::spawn(sap_server::worker::run_session_assembly(
                 store.clone(),
                 audio_stores,
-                vec!["default".into()],
+                vec![
+                    sap_domain::QUEUE_RECORDINGS.to_owned(),
+                    sap_domain::QUEUE_LIVE_FINAL.to_owned(),
+                    "default".into(),
+                ],
                 "long-session-assembly".into(),
                 shutdown,
             )));

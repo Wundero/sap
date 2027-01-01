@@ -55,6 +55,7 @@ async fn state(
         models: None,
         compliance: Default::default(),
         speech_second_check: Default::default(),
+        filter_invented_text: true,
         audit: Default::default(),
     }
 }

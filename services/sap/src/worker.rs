@@ -1234,6 +1234,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     window_ms: 30_000,
                     confidence: Default::default(),
                     speech_second_check: Default::default(),
+                    filter_invented_text: true,
                 },
                 None,
                 sap_processing::DeploymentCompliance::default(),
@@ -1249,6 +1250,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             retry_delay: Duration::ZERO,
         };
         let non_owner = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores: audio_stores.clone(),
             transcriber: Arc::new(StaticTranscriber),
@@ -1281,6 +1283,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(attempts, 0, "a skipped claim must not consume an attempt");
 
         let owner = TranscriptionHandler {
+            filter_invented_text: true,
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(StaticTranscriber),
@@ -3136,6 +3139,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         };
         let remote_transcript = sap_domain::Transcript {
             status: sap_domain::TranscriptStatus::Final,
@@ -3157,6 +3161,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         };
         for (job_id, track, audio_id, transcript) in [
             (local_job, local_track, local_audio_id, &local_transcript),

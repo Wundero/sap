@@ -589,6 +589,7 @@ mod tests {
             language: None,
             language_confidence: None,
             language_source: None,
+            echo: None,
         }
     }
 

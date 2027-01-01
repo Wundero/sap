@@ -103,6 +103,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 window_ms: 30_000,
                 confidence: Default::default(),
                 speech_second_check: Default::default(),
+                filter_invented_text: true,
             },
             None,
             sap_processing::DeploymentCompliance::default(),
@@ -284,6 +285,7 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
         models: None,
         compliance: Default::default(),
         speech_second_check: Default::default(),
+        filter_invented_text: true,
         audit: Default::default(),
     };
     owner_forward.install(owner_state);
@@ -303,6 +305,7 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
         models: None,
         compliance: Default::default(),
         speech_second_check: Default::default(),
+        filter_invented_text: true,
         audit: Default::default(),
     };
     gateway_forward.install(gateway_state.clone());

@@ -739,6 +739,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             models: None,
             compliance: runtime_compliance.clone(),
             speech_second_check: config.speech_second_check.clone(),
+            filter_invented_text: config.filter_invented_text,
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),
         });

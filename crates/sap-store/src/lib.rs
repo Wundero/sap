@@ -4759,6 +4759,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         }
     }
 
@@ -4967,6 +4968,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         }
     }
 

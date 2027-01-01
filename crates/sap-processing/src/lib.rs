@@ -1398,7 +1398,8 @@ impl ChunkedTranscriber {
             ensure_model_provenance(&mut transcript, &self.inner.models(), ModelPurpose::Asr);
         }
         Ok(transcript)
-    }}
+    }
+}
 
 #[async_trait]
 impl Transcriber for ChunkedTranscriber {
@@ -8621,6 +8622,7 @@ mod tests {
                 language: None,
                 language_confidence: None,
                 language_source: None,
+                echo: None,
             };
             if echo {
                 utterance.flagged_for_review = true;

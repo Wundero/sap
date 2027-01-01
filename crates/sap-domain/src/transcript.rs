@@ -414,6 +414,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            invented_text_removed: Default::default(),
         };
         assert_eq!(transcript.view(false).utterances, vec![kept.clone()]);
         let review = transcript.view(true);

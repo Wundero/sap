@@ -338,6 +338,14 @@ impl ModelPipelineRuntime {
         })
     }
 
+    #[cfg(test)]
+    fn set_test_spec(&mut self, spec: PipelineSpec) {
+        self.config.spec = spec.clone();
+        if let Ok(mut runtime) = self.runtime.write() {
+            runtime.spec = spec;
+        }
+    }
+
     /// Returns the registered model manifests currently known to this node.
     pub async fn known_models(&self) -> Vec<ModelBinding> {
         let registry = self.registry.read().await;
@@ -3329,7 +3337,7 @@ done
         assert_eq!(old_snapshot.asr.supported_languages(), Some(&["en"][..]));
         assert!(factory.supervisor().health_snapshot().models["gpu2"].loaded);
 
-        runtime.config.spec = new_spec;
+        runtime.set_test_spec(new_spec);
         runtime.config.manifests = vec![gpu1_path.clone()];
         let updated = format!("{}\n", std::fs::read_to_string(&gpu1_path).unwrap());
         std::fs::write(&gpu1_path, updated).unwrap();
@@ -3830,7 +3838,7 @@ sha256 = "{checksum}"
         .await
         .unwrap();
         let old_snapshot = runtime.current().await;
-        runtime.config.spec = reduced_spec;
+        runtime.set_test_spec(reduced_spec);
         runtime.config.manifests = vec![gpu1_path.clone()];
         let updated = format!("{}\n", std::fs::read_to_string(&gpu1_path).unwrap());
         std::fs::write(&gpu1_path, updated).unwrap();
@@ -3843,7 +3851,7 @@ sha256 = "{checksum}"
         );
 
         // Re-add the departed id/version while the old snapshot still keeps it alive.
-        runtime.config.spec = old_spec;
+        runtime.set_test_spec(old_spec);
         runtime.config.manifests = vec![gpu1_path.clone(), gpu2_path];
         let updated = format!("{}\n", std::fs::read_to_string(&gpu1_path).unwrap());
         std::fs::write(&gpu1_path, updated).unwrap();
@@ -3941,7 +3949,7 @@ sha256 = "{checksum}"
         let private = ComplianceRequirements::for_level(ComplianceLevel::Private);
         let filtered = runtime.pipeline_for(&private).await.unwrap();
         assert_eq!(filtered.asr.models()[0].model, "gpu2");
-        runtime.config.spec = new_spec;
+        runtime.set_test_spec(new_spec);
         runtime.config.manifests = vec![gpu1_path.clone()];
         let updated = format!("{}\n", std::fs::read_to_string(&gpu1_path).unwrap());
         std::fs::write(&gpu1_path, updated).unwrap();
@@ -4104,15 +4112,17 @@ sha256 = "{}"
         )
         .unwrap();
         runtime.config.manifests = vec![gpu_path.clone(), whisper_path];
-        runtime.config.spec = toml::from_str(
-            r#"
+        runtime.set_test_spec(
+            toml::from_str(
+                r#"
 asr = [
   { model = "gpu1", weight = 1.0 },
   { model = "whisper", weight = 1.0 },
 ]
 "#,
-        )
-        .unwrap();
+            )
+            .unwrap(),
+        );
         let error = runtime.refresh_if_changed().await.unwrap_err();
         assert!(
             error.to_string().contains("model asset") || error.to_string().contains("archive"),
@@ -4203,15 +4213,17 @@ asr = [
         )
         .unwrap();
         runtime.config.manifests = vec![gpu1_path.clone(), gpu2_path, whisper_path];
-        runtime.config.spec = toml::from_str(
-            r#"
+        runtime.set_test_spec(
+            toml::from_str(
+                r#"
 asr = [
   { model = "gpu2", weight = 1.0 },
   { model = "whisper", weight = 1.0 },
 ]
 "#,
-        )
-        .unwrap();
+            )
+            .unwrap(),
+        );
         let error = runtime.refresh_if_changed().await.unwrap_err();
         assert!(
             error.to_string().contains("model asset") || error.to_string().contains("archive"),
@@ -4366,8 +4378,9 @@ asr = [
             .unwrap();
         let old_snapshot = runtime.current().await;
         assert_eq!(factory.supervisor().active_ref_count("gpu1"), 1);
-        Arc::get_mut(&mut runtime).unwrap().config.spec =
-            toml::from_str("asr = [{ model = \"gpu2\", weight = 1.0 }]").unwrap();
+        Arc::get_mut(&mut runtime)
+            .unwrap()
+            .set_test_spec(toml::from_str("asr = [{ model = \"gpu2\", weight = 1.0 }]").unwrap());
         let updated = format!("{}\n", std::fs::read_to_string(&gpu2_path).unwrap());
         std::fs::write(&gpu2_path, updated).unwrap();
         let refresh_runtime = runtime.clone();
@@ -4443,7 +4456,8 @@ asr = [
         .await
         .unwrap();
         let old_snapshot = runtime.current().await;
-        runtime.config.spec = toml::from_str("asr = [{ model = \"gpu1\", weight = 1.0 }]").unwrap();
+        runtime
+            .set_test_spec(toml::from_str("asr = [{ model = \"gpu1\", weight = 1.0 }]").unwrap());
         let updated = format!("{}\n", std::fs::read_to_string(&gpu1_path).unwrap());
         std::fs::write(&gpu1_path, updated).unwrap();
         assert!(runtime.refresh_if_changed().await.unwrap());

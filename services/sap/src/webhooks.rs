@@ -743,7 +743,7 @@ async fn deliver_verification(
         store,
         classifier,
         item.tenant_id,
-        item.app_id,
+        Some(item.app_id),
         &item.url,
         "verification",
         None,
@@ -804,7 +804,7 @@ async fn record_webhook_network(
     store: &Store,
     classifier: &NetworkClassifier,
     tenant_id: Uuid,
-    app_id: Uuid,
+    app_id: Option<Uuid>,
     url: &str,
     delivery: &str,
     delivery_id: Option<Uuid>,
@@ -813,6 +813,9 @@ async fn record_webhook_network(
     out_key: String,
     in_key: String,
 ) {
+    let Some(app_id) = app_id else {
+        return;
+    };
     let class = classifier.classify_url(url);
     let owner = crate::metering::owner_from_ids(tenant_id, app_id);
     let base = delivery_id.unwrap_or_else(Uuid::now_v7);

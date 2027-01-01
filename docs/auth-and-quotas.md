@@ -215,8 +215,10 @@ Supported dimensions:
 - `quota_reservations` and `quota_reservation_items` hold active reservations for a bounded
   TTL. `quota_usage` tracks `used` and `reserved` per scope/dimension/window; the window is
   the current UTC calendar month for `*_month` dimensions and fixed/current windows
-  otherwise. `usage_events` is the audit ledger. Reservations settle actual usage or release
-  on failure/cancel; a periodic reconciler releases expired reservations.
+  otherwise. The durable `usage_records` ledger is authoritative for usage attribution and
+  rollups; quota reservations settle `quota_usage` without writing duplicate ledger rows.
+  Reservations settle actual usage or release on failure/cancel; a periodic reconciler
+  releases expired reservations.
 - `uploaded_bytes_month` is reserved before `/v1/audio` storage, recording chunk storage, and
   speaker sample storage; `/v1/audio` settles against the actual stored size rather than the
   declared `Content-Length`. Failed uploads clean up blobs, sessions, and recordings.

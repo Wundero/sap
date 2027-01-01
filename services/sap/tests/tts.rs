@@ -64,7 +64,7 @@ async fn streams_from_primary_and_records_request_id() {
         .respond_with(ResponseTemplate::new(200).set_body_bytes(b"primary-audio".to_vec()))
         .mount(&upstream)
         .await;
-    let (_store, app) = app(Some(upstream.uri()), None).await;
+    let (store, app) = app(Some(upstream.uri()), None).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -82,6 +82,25 @@ async fn streams_from_primary_and_records_request_id() {
         .to_owned();
     assert!(!id.is_empty());
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"primary-audio");
+    let request_id: uuid::Uuid = id.parse().unwrap();
+    let synthesize: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM usage_records \
+         WHERE resource_id = $1 AND operation = 'synthesize' AND dimension = 'characters'",
+    )
+    .bind(request_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    let characters: f64 = sqlx::query_scalar(
+        "SELECT amount FROM usage_records \
+         WHERE resource_id = $1 AND operation = 'synthesize' AND dimension = 'characters'",
+    )
+    .bind(request_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(synthesize, 1);
+    assert_eq!(characters, 11.0);
 
     let cancelled = reqwest::Client::new()
         .post(format!("http://{address}/v1/tts/stream/{id}/cancel"))

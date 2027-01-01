@@ -167,6 +167,15 @@ pub async fn store_chunk(
         if existing.size_bytes == i64::try_from(chunk.payload.len()).unwrap_or(-1)
             && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
         {
+            append_chunk_usage(
+                state,
+                owner,
+                user_ref,
+                session_id,
+                chunk,
+                existing.size_bytes,
+            )
+            .await?;
             return ack_for_progress(state, owner, session_id, chunk).await;
         }
         return Err(UploadError::protocol(
@@ -201,6 +210,15 @@ pub async fn store_chunk(
             if existing.size_bytes == i64::try_from(chunk.payload.len()).unwrap_or(-1)
                 && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
             {
+                append_chunk_usage(
+                    state,
+                    owner,
+                    user_ref,
+                    session_id,
+                    chunk,
+                    existing.size_bytes,
+                )
+                .await?;
                 return ack_for_progress(state, owner, session_id, chunk).await;
             }
             return Err(UploadError::protocol(
@@ -286,6 +304,7 @@ pub async fn store_chunk(
                 && existing.size_bytes == size
                 && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
             {
+                append_chunk_usage(state, owner, user_ref, session_id, chunk, size).await?;
                 return ack_for_progress(state, owner, session_id, chunk).await;
             }
             return Err(UploadError::protocol(
@@ -310,7 +329,38 @@ pub async fn store_chunk(
         }
     }
     reservation.commit().await.map_err(upload_error)?;
+    append_chunk_usage(state, owner, user_ref, session_id, chunk, size).await?;
     ack_for_progress(state, owner, session_id, chunk).await
+}
+
+async fn append_chunk_usage(
+    state: &AppState,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
+    session_id: SessionId,
+    chunk: &UploadChunk<'_>,
+    size: i64,
+) -> Result<(), UploadError> {
+    state
+        .store
+        .append_usage_record(
+            &sap_store::NewUsageRecord::new(
+                owner,
+                "upload_chunk",
+                sap_domain::usage_dimensions::BYTES,
+                size as f64,
+                sap_domain::UsageQuality::Measured,
+            )
+            .key(format!(
+                "upload_chunk:{}:{}:{}:{}:bytes",
+                session_id.0, chunk.stream_id, chunk.channel_index, chunk.sequence_index
+            ))
+            .user_ref(user_ref)
+            .session(session_id.0),
+        )
+        .await
+        .map_err(|error| UploadError::fatal("store_error", error.to_string()))?;
+    Ok(())
 }
 
 fn upload_error(error: crate::api::ApiError) -> UploadError {

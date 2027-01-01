@@ -6,6 +6,7 @@ mod auth;
 mod corrections;
 mod grants;
 mod idempotency;
+mod ledger;
 mod lifecycle;
 mod ops;
 mod performance;
@@ -30,6 +31,8 @@ pub use grants::{
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
+pub(crate) use ledger::append_usage_tx;
+pub use ledger::{NewUsageRecord, UsageRollupRebuild, resolve_app_user_in_tx};
 pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use ops::{
     AdminJobFilter, AdminJobModelRecord, AdminJobRecord, AdminModelEvaluationFilter,
@@ -154,6 +157,10 @@ pub struct SpeakerSampleRecord {
 pub struct StaleSpeakerSample {
     /// Sample identifier to update.
     pub sample_id: SpeakerSampleId,
+    /// Owning tenant and app.
+    pub owner: ResourceOwner,
+    /// Owning speaker.
+    pub speaker_id: SpeakerId,
     /// Retained audio object used to recompute the embedding.
     pub audio: AudioObject,
     /// Embedding model currently recorded on the sample.
@@ -987,6 +994,19 @@ impl Store {
         transcript: &Transcript,
         processed_audio_quota: Option<(Uuid, i64)>,
     ) -> Result<TranscriptId, StoreError> {
+        self.complete_transcription_with_usage(claim, transcript, processed_audio_quota, None)
+            .await
+    }
+
+    /// Stores a transcript, settles processed-audio quota, and appends usage in one transaction.
+    #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
+    pub async fn complete_transcription_with_usage(
+        &self,
+        claim: &Claim,
+        transcript: &Transcript,
+        processed_audio_quota: Option<(Uuid, i64)>,
+        usage: Option<&NewUsageRecord>,
+    ) -> Result<TranscriptId, StoreError> {
         let content = serde_json::to_value(transcript)
             .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
         let transcript_id = TranscriptId::new();
@@ -1143,6 +1163,9 @@ impl Store {
                 }],
             )
             .await?;
+        }
+        if let Some(usage) = usage {
+            ledger::append_usage_tx(&mut tx, usage).await?;
         }
         tx.commit().await?;
         self.release_job_quota(claim.job_id.0).await?;
@@ -1310,6 +1333,22 @@ impl Store {
             } else {
                 FailureOutcome::RetryScheduled
             };
+            let overhead = NewUsageRecord::new(
+                claim.resource_owner,
+                claim.kind.as_str(),
+                sap_domain::usage_dimensions::ATTEMPTS,
+                1.0,
+                sap_domain::UsageQuality::Estimated,
+            )
+            .key(format!(
+                "failed_attempt:{}:{}:attempts",
+                claim.work_id.0, claim.attempts
+            ))
+            .job(claim.job_id.0)
+            .stage(claim.kind.as_str(), claim.attempts)
+            .machine(&claim.owner)
+            .overhead(sap_domain::OverheadCause::FailedAttempt);
+            ledger::append_usage_tx(&mut tx, &overhead).await?;
             if outcome == FailureOutcome::Failed
                 && fail_job_if_inactive(&mut tx, claim.job_id.0).await?
             {
@@ -1670,7 +1709,7 @@ impl Store {
         session_id: SessionId,
         transcript: &Transcript,
     ) -> Result<TranscriptId, StoreError> {
-        self.publish_provisional_transcript_scoped(owner, session_id, None, None, transcript)
+        self.publish_provisional_transcript_scoped(owner, session_id, None, None, transcript, None)
             .await
     }
 
@@ -1687,6 +1726,30 @@ impl Store {
         processed_samples: u64,
         transcript: &Transcript,
     ) -> Result<TranscriptId, StoreError> {
+        self.publish_provisional_transcript_track_with_usage(
+            owner,
+            session_id,
+            stream_id,
+            channel_index,
+            processed_samples,
+            transcript,
+            None,
+        )
+        .await
+    }
+
+    /// Stores a provisional track transcript and its live-preview usage atomically.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_provisional_transcript_track_with_usage(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        processed_samples: u64,
+        transcript: &Transcript,
+        usage: Option<&NewUsageRecord>,
+    ) -> Result<TranscriptId, StoreError> {
         let processed = i64::try_from(processed_samples)
             .map_err(|_| StoreError::Validation("processed samples too large".into()))?;
         self.publish_provisional_transcript_scoped(
@@ -1695,6 +1758,7 @@ impl Store {
             Some((stream_id, channel_index)),
             Some(processed),
             transcript,
+            usage,
         )
         .await
     }
@@ -1706,6 +1770,7 @@ impl Store {
         track: Option<(u16, u16)>,
         processed_samples: Option<i64>,
         transcript: &Transcript,
+        usage: Option<&NewUsageRecord>,
     ) -> Result<TranscriptId, StoreError> {
         let content = serde_json::to_value(transcript)
             .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
@@ -1772,6 +1837,9 @@ impl Store {
         .bind(channel_index)
         .execute(&mut *tx)
         .await?;
+        if let Some(usage) = usage {
+            ledger::append_usage_tx(&mut tx, usage).await?;
+        }
         tx.commit().await?;
         Ok(id)
     }
@@ -2223,6 +2291,17 @@ impl Store {
         claim: &Claim,
         audio: &AudioObject,
     ) -> Result<AudioObjectId, StoreError> {
+        self.complete_assembly_with_usage(claim, audio, None).await
+    }
+
+    /// Records assembled audio, schedules transcription, and appends usage atomically.
+    #[tracing::instrument(level = "debug", skip_all, fields(job_id = %claim.job_id))]
+    pub async fn complete_assembly_with_usage(
+        &self,
+        claim: &Claim,
+        audio: &AudioObject,
+        usage: Option<&NewUsageRecord>,
+    ) -> Result<AudioObjectId, StoreError> {
         let mut tx = self.pool.begin().await?;
         let completed = sqlx::query(
             "UPDATE work_items \
@@ -2317,6 +2396,9 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         emit_recording_status_event(&mut tx, claim.job_id.0).await?;
+        if let Some(usage) = usage {
+            ledger::append_usage_tx(&mut tx, usage).await?;
+        }
         tx.commit().await?;
         Ok(AudioObjectId(audio_id))
     }
@@ -2646,8 +2728,29 @@ impl Store {
         user_text: &str,
         assistant_text: &str,
     ) -> Result<TurnId, StoreError> {
+        self.add_turn_with_usage(owner, conversation_id, user_text, assistant_text, None)
+            .await
+    }
+
+    /// Stores a completed conversation turn and its usage record atomically.
+    pub async fn add_turn_with_usage(
+        &self,
+        owner: ResourceOwner,
+        conversation_id: ConversationId,
+        user_text: &str,
+        assistant_text: &str,
+        usage: Option<NewUsageRecord>,
+    ) -> Result<TurnId, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let id = add_turn_tx(&mut tx, owner, conversation_id, user_text, assistant_text).await?;
+        let id = add_turn_with_usage_tx(
+            &mut tx,
+            owner,
+            conversation_id,
+            user_text,
+            assistant_text,
+            usage,
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2916,8 +3019,8 @@ impl Store {
         current_model: &str,
     ) -> Result<Vec<StaleSpeakerSample>, StoreError> {
         let rows = sqlx::query(
-            "SELECT s.id, s.embedding_model, a.id AS audio_id, \
-                    a.destination, a.object_key, a.media_type, a.size_bytes \
+            "SELECT s.id, s.speaker_id, s.tenant_id, s.app_id, s.embedding_model, \
+                    a.id AS audio_id, a.destination, a.object_key, a.media_type, a.size_bytes \
              FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
              WHERE s.embedding_model <> $1 \
              ORDER BY s.created_at",
@@ -2929,6 +3032,11 @@ impl Store {
             .map(|row| {
                 Ok(StaleSpeakerSample {
                     sample_id: SpeakerSampleId(row.try_get("id")?),
+                    owner: ResourceOwner {
+                        tenant_id: sap_domain::TenantId(row.try_get("tenant_id")?),
+                        app_id: sap_domain::AppId(row.try_get("app_id")?),
+                    },
+                    speaker_id: SpeakerId(row.try_get("speaker_id")?),
                     audio: AudioObject {
                         id: AudioObjectId(row.try_get("audio_id")?),
                         destination: row.try_get("destination")?,
@@ -3560,8 +3668,20 @@ pub async fn add_turn_tx(
     user_text: &str,
     assistant_text: &str,
 ) -> Result<TurnId, StoreError> {
-    let state: String = sqlx::query_scalar(
-        "SELECT state FROM conversations \
+    add_turn_with_usage_tx(tx, owner, conversation_id, user_text, assistant_text, None).await
+}
+
+/// Stores a completed conversation turn and optional usage inside a transaction.
+pub async fn add_turn_with_usage_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    conversation_id: ConversationId,
+    user_text: &str,
+    assistant_text: &str,
+    usage: Option<NewUsageRecord>,
+) -> Result<TurnId, StoreError> {
+    let row = sqlx::query(
+        "SELECT state, session_id FROM conversations \
          WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR SHARE",
     )
     .bind(conversation_id.0)
@@ -3570,9 +3690,11 @@ pub async fn add_turn_tx(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| StoreError::NotFound("conversation not found".into()))?;
+    let state: String = row.try_get("state")?;
     if state != "active" {
         return Err(StoreError::Validation("conversation is stopped".into()));
     }
+    let session_id: Uuid = row.try_get("session_id")?;
     let id = TurnId::new();
     sqlx::query(
         "INSERT INTO conversation_turns \
@@ -3587,6 +3709,18 @@ pub async fn add_turn_tx(
     .bind(owner.app_id.0)
     .execute(&mut **tx)
     .await?;
+    if let Some(mut usage) = usage {
+        if usage.idempotency_key.is_empty() {
+            usage.idempotency_key = format!("{}:{}:{}", usage.operation, id.0, usage.dimension);
+        }
+        if usage.conversation_id.is_none() {
+            usage.conversation_id = Some(conversation_id.0);
+        }
+        if usage.session_id.is_none() {
+            usage.session_id = Some(session_id);
+        }
+        ledger::append_usage_tx(tx, &usage).await?;
+    }
     Ok(id)
 }
 
@@ -3699,6 +3833,20 @@ pub async fn create_job_in_tx(
     queue: &str,
     priority: i16,
 ) -> Result<JobId, StoreError> {
+    create_job_in_tx_with_user_ref(tx, owner, audio_id, policy, queue, priority, None).await
+}
+
+/// Creates a job and its first work item, attributing it to an explicit user reference.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_job_in_tx_with_user_ref(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    audio_id: AudioObjectId,
+    policy: Value,
+    queue: &str,
+    priority: i16,
+    user_ref: Option<&str>,
+) -> Result<JobId, StoreError> {
     validate_queue(queue)?;
     validate_priority(priority)?;
     let exists = sqlx::query_scalar::<_, bool>(
@@ -3725,8 +3873,8 @@ pub async fn create_job_in_tx(
     let job_id = JobId::new();
     let trace_parent = sap_telemetry::current_traceparent();
     if let Some(session_id) = linked_session {
-        let session_status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM sessions \
+        let session_row = sqlx::query(
+            "SELECT status, user_ref FROM sessions \
              WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
         )
         .bind(session_id)
@@ -3734,17 +3882,20 @@ pub async fn create_job_in_tx(
         .bind(owner.app_id.0)
         .fetch_optional(&mut **tx)
         .await?;
-        let Some(session_status) = session_status else {
+        let Some(session_row) = session_row else {
             return Err(StoreError::InvalidData("linked session not found".into()));
         };
+        let session_status: String = session_row.try_get("status")?;
+        let session_user_ref: Option<String> = session_row.try_get("user_ref")?;
+        let job_user_ref = user_ref.map(str::to_owned).or(session_user_ref);
         if session_status == "open" {
             close_session_input(tx, owner, SessionId(session_id)).await?;
         }
         sqlx::query(
             "INSERT INTO jobs \
              (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id, \
-              trace_parent) \
-             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9)",
+              user_ref, trace_parent) \
+             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10)",
         )
         .bind(job_id.0)
         .bind(session_id)
@@ -3754,6 +3905,7 @@ pub async fn create_job_in_tx(
         .bind(priority)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(&job_user_ref)
         .bind(trace_parent.as_deref())
         .execute(&mut **tx)
         .await?;
@@ -3800,8 +3952,9 @@ pub async fn create_job_in_tx(
     } else {
         sqlx::query(
             "INSERT INTO jobs \
-             (id, audio_id, policy, status, queue, priority, tenant_id, app_id, trace_parent) \
-             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8)",
+             (id, audio_id, policy, status, queue, priority, tenant_id, app_id, user_ref, \
+              trace_parent) \
+             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9)",
         )
         .bind(job_id.0)
         .bind(audio_id.0)
@@ -3810,6 +3963,7 @@ pub async fn create_job_in_tx(
         .bind(priority)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(user_ref)
         .bind(trace_parent.as_deref())
         .execute(&mut **tx)
         .await?;

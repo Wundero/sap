@@ -616,6 +616,18 @@ impl Store {
         track: TrackRef,
         transcript: &Transcript,
     ) -> Result<(), StoreError> {
+        self.apply_track_echo_with_usage(claim, track, transcript, None)
+            .await
+    }
+
+    /// Applies echo marks and appends usage in the completion transaction.
+    pub async fn apply_track_echo_with_usage(
+        &self,
+        claim: &Claim,
+        track: TrackRef,
+        transcript: &Transcript,
+        usage: Option<&crate::NewUsageRecord>,
+    ) -> Result<(), StoreError> {
         let content = serde_json::to_value(transcript)
             .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
         let mut tx = self.pool.begin().await?;
@@ -709,6 +721,9 @@ impl Store {
         )
         .await?;
         super::emit_recording_status_event(&mut tx, claim.job_id.0).await?;
+        if let Some(usage) = usage {
+            crate::append_usage_tx(&mut tx, usage).await?;
+        }
         tx.commit().await?;
         Ok(())
     }

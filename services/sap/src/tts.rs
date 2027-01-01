@@ -260,13 +260,14 @@ pub(crate) async fn tts_stream(
         .tts
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
+    let characters = request.text.chars().count();
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
         user_ref.as_deref(),
         "tts_characters_month",
-        i64::try_from(request.text.chars().count()).unwrap_or(i64::MAX),
+        i64::try_from(characters).unwrap_or(i64::MAX),
         300,
     )
     .await?;
@@ -285,6 +286,21 @@ pub(crate) async fn tts_stream(
             }
             TtsError::Store(error) => ApiError::from(error),
         })?;
+    state
+        .store
+        .append_usage_record(
+            &sap_store::NewUsageRecord::new(
+                owner,
+                "synthesize",
+                sap_domain::usage_dimensions::CHARACTERS,
+                characters as f64,
+                sap_domain::UsageQuality::Measured,
+            )
+            .key(format!("tts:{}:characters", result.request_id))
+            .user_ref(user_ref.as_deref())
+            .resource("speech_request", result.request_id),
+        )
+        .await?;
     reservation.commit().await?;
     Ok(tts_response(result))
 }
@@ -499,12 +515,14 @@ pub(crate) async fn tts_stream_existing(
         .tts
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
+    let user_ref = caller.user_ref().map(str::to_owned);
+    let characters = request.text.chars().count();
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
-        caller.grant().map(|grant| grant.user_ref.as_str()),
+        user_ref.as_deref(),
         "tts_characters_month",
-        i64::try_from(request.text.chars().count()).unwrap_or(i64::MAX),
+        i64::try_from(characters).unwrap_or(i64::MAX),
         300,
     )
     .await?;
@@ -524,6 +542,21 @@ pub(crate) async fn tts_stream_existing(
             }
             TtsError::Store(error) => ApiError::from(error),
         })?;
+    state
+        .store
+        .append_usage_record(
+            &sap_store::NewUsageRecord::new(
+                owner,
+                "synthesize",
+                sap_domain::usage_dimensions::CHARACTERS,
+                characters as f64,
+                sap_domain::UsageQuality::Measured,
+            )
+            .key(format!("tts:{}:characters", result.request_id))
+            .user_ref(user_ref.as_deref())
+            .resource("speech_request", result.request_id),
+        )
+        .await?;
     reservation.commit().await?;
     Ok(tts_response(result))
 }

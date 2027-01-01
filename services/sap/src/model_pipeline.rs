@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use sap_cluster::ModelKey;
-use sap_domain::{JobId, ModelPurpose, SessionId};
+use sap_domain::{JobId, ModelPurpose, ResourceOwner, SessionId};
 use sap_processing::{
     AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, ConfidenceConfig,
     DeploymentCompliance, LoudnessConfig, ModelBinding, ModelCache, ModelError, ModelInfo,
@@ -1060,6 +1060,21 @@ impl Transcriber for DynamicTranscriber {
     }
 }
 
+/// Attribution context for detached shadow-evaluation usage writes.
+#[derive(Clone)]
+pub struct ShadowEvaluationUsage {
+    /// Durable store receiving overhead records.
+    pub store: sap_store::Store,
+    /// Owning tenant and app.
+    pub owner: ResourceOwner,
+    /// Session that triggered the shadow evaluation.
+    pub session_id: Option<SessionId>,
+    /// App-local user reference, when known.
+    pub user_ref: Option<String>,
+    /// Stable key prefix unique to this evaluation trigger.
+    pub key_prefix: String,
+}
+
 /// Spawns selected shadow model transcriptions without touching primary output.
 ///
 /// The task is detached, errors are only logged, and the primary transcript is
@@ -1075,6 +1090,7 @@ pub fn spawn_shadow_evaluation(
     audio: Vec<u8>,
     media_type: String,
     policy: TranscribePolicy,
+    usage: Option<ShadowEvaluationUsage>,
 ) -> usize {
     let selected: Vec<(String, String, String, Arc<dyn Transcriber>)> = pipeline
         .shadow_for_session(&session_key)
@@ -1101,6 +1117,7 @@ pub fn spawn_shadow_evaluation(
                 let policy = &policy;
                 let session_key = &session_key;
                 let store = &store;
+                let usage = usage.clone();
                 async move {
                     let started = std::time::Instant::now();
                     let outcome = transcriber
@@ -1112,6 +1129,30 @@ pub fn spawn_shadow_evaluation(
                             policy,
                         )
                         .await;
+                    if let Some(usage) = &usage {
+                        let seconds =
+                            crate::usage::estimate_audio_seconds(audio.len() as u64, media_type);
+                        let mut record = sap_store::NewUsageRecord::new(
+                            usage.owner,
+                            "shadow_evaluate",
+                            sap_domain::usage_dimensions::AUDIO_SECONDS,
+                            seconds,
+                            sap_domain::UsageQuality::Estimated,
+                        )
+                        .key(format!(
+                            "shadow_evaluate:{}:{id}:audio_seconds",
+                            usage.key_prefix
+                        ))
+                        .user_ref(usage.user_ref.as_deref())
+                        .model(Some(id.clone()), Some(version.clone()))
+                        .overhead(sap_domain::OverheadCause::ShadowModel);
+                        if let Some(session_id) = usage.session_id {
+                            record = record.session(session_id.0);
+                        }
+                        if let Err(error) = usage.store.append_usage_record(&record).await {
+                            tracing::warn!(%error, "failed to append shadow evaluation usage");
+                        }
+                    }
                     let latency_ms =
                         i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
                     let result = match &outcome {

@@ -72,6 +72,7 @@ pub(crate) async fn create_session(
 ) -> Result<Response, ApiError> {
     caller.require(Action::LiveUse)?;
     let owner = caller.owner()?;
+    let user_ref = caller.user_ref().map(str::to_owned);
     let key = crate::idempotency::key(&headers)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     let fingerprint = crate::idempotency::fingerprint(&body);
@@ -114,7 +115,7 @@ pub(crate) async fn create_session(
         let reservation = crate::quotas::Reservation::create(
             &state,
             owner,
-            None,
+            user_ref.as_deref(),
             "concurrent_live_sessions",
             1,
             86_400,
@@ -131,6 +132,12 @@ pub(crate) async fn create_session(
                 &request.track_relationships,
             )
             .await?;
+        if let Some(user_ref) = user_ref.as_deref()
+            && let Err(error) = state.store.set_session_user_ref(owner, id, user_ref).await
+        {
+            let _ = state.store.delete_recording(owner, recording_id).await;
+            return Err(error.into());
+        }
         for record in &mut audit_records {
             record.session_id = Some(id);
         }
@@ -174,12 +181,13 @@ pub(crate) async fn create_session(
             let track_relationships = track_relationships.clone();
             let audit_records = audit_records.clone();
             let sinks = sinks.clone();
+            let user_ref = user_ref.clone();
             Box::pin(async move {
                 sap_store::reserve_quota_in_tx(
                     tx,
                     reservation_id,
                     owner,
-                    None,
+                    user_ref.as_deref(),
                     &[sap_store::QuotaRequest {
                         dimension: "concurrent_live_sessions".into(),
                         amount: 1,
@@ -198,6 +206,9 @@ pub(crate) async fn create_session(
                     &track_relationships,
                 )
                 .await?;
+                if let Some(user_ref) = user_ref.as_deref() {
+                    sap_store::set_session_user_ref_tx(tx, owner, id, user_ref).await?;
+                }
                 sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
                 sap_store::set_session_quota_reservation_tx(tx, owner, id, reservation_id).await?;
                 sap_store::create_recording_tx(
@@ -361,7 +372,7 @@ pub(crate) async fn attach_stream(
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
     crate::recording_stream::attach_session_stream(
         state, owner, path, query, upgrade, expires_at, user_ref,
     )
@@ -598,6 +609,7 @@ impl LiveTrack {
 pub(crate) struct LiveSession {
     owner: ResourceOwner,
     record: sap_store::SessionRecord,
+    user_ref: Option<String>,
     policy: TranscribePolicy,
     pipeline: Option<Arc<BuiltPipeline>>,
     transcriber: Option<Arc<dyn Transcriber>>,
@@ -800,6 +812,7 @@ impl LiveSession {
         Ok(Self {
             owner,
             record,
+            user_ref: subject_ref,
             policy,
             pipeline,
             transcriber,
@@ -907,12 +920,15 @@ impl LiveSession {
             return Ok(None);
         }
         let new_pcm = std::mem::take(&mut track.pending_pcm);
+        let start_samples = track.processed_samples;
         let base_ms = samples_to_ms(track.processed_samples);
         let end_samples = track
             .processed_samples
             .checked_add(u64::try_from(new_pcm.len()).unwrap_or(u64::MAX))
             .ok_or_else(|| "processed sample count overflow".to_owned())?;
         let end_ms = samples_to_ms(end_samples);
+        let new_audio_seconds = new_pcm.len() as f64 / 16_000.0;
+        let mut usage_audio_seconds = None;
         let language = self
             .policy
             .language
@@ -949,6 +965,7 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
+            usage_audio_seconds = Some(new_audio_seconds);
             let should_filter = events.iter().any(|event| {
                 matches!(
                     event,
@@ -1002,6 +1019,7 @@ impl LiveSession {
                         return Err(error.to_string());
                     }
                 };
+                usage_audio_seconds = Some(new_audio_seconds);
                 let elapsed_ms = started.map(|started| {
                     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
                 });
@@ -1097,6 +1115,26 @@ impl LiveSession {
         }
         let transcript = track.transcript.clone();
         let processed_samples = track.processed_samples;
+        let usage = usage_audio_seconds.map(|seconds| {
+            let provenance = transcriber.models().into_iter().next();
+            let model = provenance.as_ref().map(|model| model.model.clone());
+            let version = provenance.map(|model| model.version);
+            sap_store::NewUsageRecord::new(
+                self.owner,
+                "transcribe_live",
+                sap_domain::usage_dimensions::AUDIO_SECONDS,
+                seconds,
+                sap_domain::UsageQuality::Measured,
+            )
+            .key(format!(
+                "transcribe_live:{}:{}:{}:{}-{}:audio_seconds",
+                self.record.id.0, stream_id, channel_index, start_samples, end_samples
+            ))
+            .user_ref(self.user_ref.as_deref())
+            .session(self.record.id.0)
+            .stage(if streaming { "streaming" } else { "windowed" }, 1)
+            .model(model, version)
+        });
         let current_removals = track.transcript.invented_text_removed;
         let pending_audit = current_removals != track.last_audited_removals;
         let session_removals = pending_audit.then(|| {
@@ -1108,13 +1146,14 @@ impl LiveSession {
         });
         state
             .store
-            .publish_provisional_transcript_track(
+            .publish_provisional_transcript_track_with_usage(
                 self.owner,
                 self.record.id,
                 stream_id,
                 channel_index,
                 processed_samples,
                 &transcript,
+                usage.as_ref(),
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -1188,6 +1227,16 @@ impl LiveSession {
                 wav,
                 "audio/wav".into(),
                 shadow_policy,
+                Some(crate::model_pipeline::ShadowEvaluationUsage {
+                    store: state.store.clone(),
+                    owner: self.owner,
+                    session_id: Some(self.record.id),
+                    user_ref: self.user_ref.clone(),
+                    key_prefix: format!(
+                        "live:{}:{}:{}:{end_samples}",
+                        self.record.id.0, stream_id, channel_index
+                    ),
+                }),
             );
         }
         Ok(Some(LiveUpdate {

@@ -566,7 +566,7 @@ async fn tenant_lifecycle_credentials_isolation_and_cleanup() {
         );
     }
     let usage_before: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM usage_events WHERE tenant_id = $1")
+        sqlx::query_scalar("SELECT count(*) FROM usage_records WHERE tenant_id = $1")
             .bind(tenant_uuid)
             .fetch_one(test.store.pool())
             .await
@@ -646,7 +646,7 @@ async fn tenant_lifecycle_credentials_isolation_and_cleanup() {
         assert_eq!(count, 0, "{table} should be empty after deletion");
     }
     let usage_after: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM usage_events WHERE tenant_id = $1")
+        sqlx::query_scalar("SELECT count(*) FROM usage_records WHERE tenant_id = $1")
             .bind(tenant_uuid)
             .fetch_one(test.store.pool())
             .await

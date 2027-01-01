@@ -350,6 +350,34 @@ impl WorkHandler for TranscriptionHandler {
                     if policy.replace_labels_in_transcript {
                         replace_names_in_transcript(&mut transcript, &matched);
                     }
+                    let usage = sap_store::NewUsageRecord::new(
+                        owner,
+                        "speaker_match",
+                        sap_domain::usage_dimensions::AUDIO_SECONDS,
+                        crate::usage::estimate_audio_seconds(
+                            input_bytes.len() as u64,
+                            input_media_type,
+                        ),
+                        sap_domain::UsageQuality::Estimated,
+                    )
+                    .key(format!(
+                        "speaker_match:{}:{}:audio_seconds",
+                        claim.job_id.0, claim.work_id.0
+                    ))
+                    .user_ref(user_ref.as_deref())
+                    .job(claim.job_id.0)
+                    .stage("speaker_match", claim.attempts)
+                    .machine(&claim.owner)
+                    .model(Some(embedder.model_id()), None);
+                    let usage = if let Some(session_id) = session_id {
+                        usage.session(session_id.0)
+                    } else {
+                        usage
+                    };
+                    self.store
+                        .append_usage_record(&usage)
+                        .await
+                        .map_err(|error| HandlerError::new(error.to_string()))?;
                 }
                 shadow_payload = Some((bytes, audio.media_type.clone()));
                 transcript
@@ -393,11 +421,37 @@ impl WorkHandler for TranscriptionHandler {
             let actual_seconds = i64::try_from(duration_ms.div_ceil(1000)).unwrap_or(i64::MAX);
             postprocess_stage.ok();
             let persist_stage = start_stage("persist");
+            let (model, model_version) = crate::usage::transcript_model(&transcript);
+            let (amount, quality) = if actual_seconds > 0 {
+                (actual_seconds as f64, sap_domain::UsageQuality::Measured)
+            } else {
+                (estimate as f64, sap_domain::UsageQuality::Estimated)
+            };
+            let mut usage = sap_store::NewUsageRecord::new(
+                owner,
+                "transcribe",
+                sap_domain::usage_dimensions::AUDIO_SECONDS,
+                amount,
+                quality,
+            )
+            .key(format!(
+                "transcribe:{}:{}:audio_seconds",
+                claim.job_id.0, claim.work_id.0
+            ))
+            .user_ref(user_ref.as_deref())
+            .job(claim.job_id.0)
+            .stage("transcribe", claim.attempts)
+            .machine(&claim.owner)
+            .model(model, model_version);
+            if let Some(session_id) = session_id {
+                usage = usage.session(session_id.0);
+            }
             self.store
-                .complete_transcription_with_quota(
+                .complete_transcription_with_usage(
                     claim,
                     &transcript,
                     Some((quota_id, actual_seconds)),
+                    Some(&usage),
                 )
                 .await
                 .map_err(|error| HandlerError::new(error.to_string()))?;
@@ -422,6 +476,13 @@ impl WorkHandler for TranscriptionHandler {
                 bytes,
                 media_type,
                 policy.clone(),
+                Some(crate::model_pipeline::ShadowEvaluationUsage {
+                    store: self.store.clone(),
+                    owner,
+                    session_id,
+                    user_ref: user_ref.clone(),
+                    key_prefix: format!("{}:{}", claim.job_id.0, claim.work_id.0),
+                }),
             );
             if selected > 0 {
                 tracing::debug!(selected, "spawned shadow model evaluations");
@@ -742,8 +803,23 @@ impl WorkHandler for TrackEchoHandler {
             marked_words = report.marked_words,
             "track echo post-processing complete"
         );
+        let consumed_seconds = (local_pcm.len() + remote_pcm.len()) as f64 / 16_000.0;
+        let usage = sap_store::NewUsageRecord::new(
+            owner,
+            "track_echo",
+            sap_domain::usage_dimensions::AUDIO_SECONDS,
+            consumed_seconds,
+            sap_domain::UsageQuality::Measured,
+        )
+        .key(format!(
+            "track_echo:{}:{}:audio_seconds",
+            claim.job_id.0, claim.work_id.0
+        ))
+        .job(claim.job_id.0)
+        .session(input.session_id.0)
+        .stage("track_echo", claim.attempts);
         self.store
-            .apply_track_echo(claim, relationship.local, &local_transcript)
+            .apply_track_echo_with_usage(claim, relationship.local, &local_transcript, Some(&usage))
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         stage.ok();
@@ -930,8 +1006,22 @@ impl WorkHandler for AssembleSessionHandler {
             media_type: session.media_type,
             size_bytes,
         };
+        let usage = sap_store::NewUsageRecord::new(
+            owner,
+            "assemble_session",
+            sap_domain::usage_dimensions::BYTES,
+            size_bytes as f64,
+            sap_domain::UsageQuality::Measured,
+        )
+        .key(format!(
+            "assemble_session:{}:{}:bytes",
+            claim.job_id.0, claim.work_id.0
+        ))
+        .job(claim.job_id.0)
+        .session(input.session_id.0)
+        .stage("assemble_session", claim.attempts);
         self.store
-            .complete_assembly(claim, &audio)
+            .complete_assembly_with_usage(claim, &audio, Some(&usage))
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         for key in keys {
@@ -1186,7 +1276,8 @@ mod tests {
             "DELETE FROM quota_usage WHERE tenant_id = $1",
             "DELETE FROM quota_reservation_items WHERE reservation_id IN \
                  (SELECT id FROM quota_reservations WHERE tenant_id = $1)",
-            "DELETE FROM usage_events WHERE tenant_id = $1",
+            "DELETE FROM usage_records WHERE tenant_id = $1",
+            "DELETE FROM usage_rollups WHERE tenant_id = $1",
             "DELETE FROM quota_reservations WHERE tenant_id = $1",
         ] {
             sqlx::query(statement)
@@ -1287,14 +1378,24 @@ mod tests {
         .unwrap();
         assert_eq!(used, 1);
         let audit_rows: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM usage_events \
-             WHERE tenant_id = $1 AND dimension = 'processed_audio_seconds_month'",
+            "SELECT count(*) FROM usage_records \
+             WHERE tenant_id = $1 AND dimension = 'audio_seconds' AND operation = 'transcribe' \
+               AND billable",
         )
         .bind(crate::auth::LOCAL_TENANT_ID.0)
         .fetch_one(store.pool())
         .await
         .unwrap();
         assert_eq!(audit_rows, 1);
+        let failed_overhead: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM usage_records \
+             WHERE tenant_id = $1 AND overhead_cause = 'failed_attempt' AND NOT billable",
+        )
+        .bind(crate::auth::LOCAL_TENANT_ID.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(failed_overhead, 1);
 
         store
             .set_quota_policy(
@@ -3486,10 +3587,11 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         .execute(store.pool())
         .await
         .unwrap();
-        let usage_before: i64 = sqlx::query_scalar("SELECT count(*) FROM usage_events")
-            .fetch_one(store.pool())
-            .await
-            .unwrap();
+        let usage_before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM usage_records WHERE operation = 'track_echo'")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
         let handler = TrackEchoHandler {
             settings: None,
             slot_index: 0,
@@ -3541,11 +3643,12 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .await
             .unwrap();
         assert_eq!(echo_status, "succeeded");
-        let usage_after: i64 = sqlx::query_scalar("SELECT count(*) FROM usage_events")
-            .fetch_one(store.pool())
-            .await
-            .unwrap();
-        assert_eq!(usage_before, usage_after);
+        let usage_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM usage_records WHERE operation = 'track_echo'")
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(usage_after, usage_before + 1);
         let events = store
             .list_recording_events(
                 owner,

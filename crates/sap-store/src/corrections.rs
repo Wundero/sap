@@ -212,6 +212,19 @@ impl Store {
         worker_id: &str,
         event: Option<&CorrectionEvent>,
     ) -> Result<bool, StoreError> {
+        self.complete_correction_window_with_usage(window_id, worker_id, event, None)
+            .await
+    }
+
+    /// Completes a claimed correction window and appends usage in the same transaction.
+    #[tracing::instrument(level = "debug", skip_all, fields(window_id = %window_id))]
+    pub async fn complete_correction_window_with_usage(
+        &self,
+        window_id: Uuid,
+        worker_id: &str,
+        event: Option<&CorrectionEvent>,
+        usage: Option<&crate::NewUsageRecord>,
+    ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
             "SELECT status, lease_owner, session_id, tenant_id, app_id \
@@ -285,6 +298,9 @@ impl Store {
         .bind(spans)
         .execute(&mut *tx)
         .await?;
+        if let Some(usage) = usage {
+            crate::append_usage_tx(&mut tx, usage).await?;
+        }
         tx.commit().await?;
         Ok(true)
     }
@@ -297,7 +313,20 @@ impl Store {
         worker_id: &str,
         error: &str,
     ) -> Result<(), StoreError> {
-        sqlx::query(
+        self.fail_correction_window_with_usage(window_id, worker_id, error, None)
+            .await
+    }
+
+    /// Marks a claimed window failed and appends overhead usage atomically.
+    pub async fn fail_correction_window_with_usage(
+        &self,
+        window_id: Uuid,
+        worker_id: &str,
+        error: &str,
+        usage: Option<&crate::NewUsageRecord>,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(
             "UPDATE correction_windows \
              SET status = 'failed', last_error = $3, lease_owner = NULL, \
                  lease_expires_at = NULL, updated_at = now() \
@@ -306,8 +335,14 @@ impl Store {
         .bind(window_id)
         .bind(worker_id)
         .bind(error.chars().take(1000).collect::<String>())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if updated.rows_affected() == 1
+            && let Some(usage) = usage
+        {
+            crate::append_usage_tx(&mut tx, usage).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 

@@ -62,6 +62,16 @@ pub struct Config {
     pub tenant_default_limits: BTreeMap<String, i64>,
     /// Setting keys or prefixes locked to this deployment file.
     pub settings_locked: Vec<String>,
+    pub usage: UsageConfig,
+}
+
+/// Usage-ledger detail and rollup retention settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UsageConfig {
+    /// Retain detail records for this many seconds; zero keeps them indefinitely.
+    pub detail_retention_seconds: u64,
+    /// Retain hourly/daily rollups for this many seconds; zero keeps them indefinitely.
+    pub rollup_retention_seconds: u64,
 }
 
 /// Cluster membership and placement settings for this node.
@@ -267,6 +277,7 @@ struct FileConfig {
     tenants: TenantsFileConfig,
     #[serde(default)]
     settings: SettingsFileConfig,
+    usage: UsageFileConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -279,6 +290,12 @@ struct SettingsFileConfig {
 struct TenantsFileConfig {
     #[serde(default)]
     default_limits: BTreeMap<String, i64>,
+}
+
+#[derive(Default, Deserialize)]
+struct UsageFileConfig {
+    detail_retention_seconds: Option<u64>,
+    rollup_retention_seconds: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -745,6 +762,7 @@ impl Config {
         {
             return Err(format!("settings.locked names unknown setting '{entry}'"));
         }
+        let usage = build_usage_config(file.usage)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -823,6 +841,7 @@ impl Config {
             cluster,
             tenant_default_limits,
             settings_locked,
+            usage,
         })
     }
 }
@@ -892,6 +911,17 @@ fn build_settings_locked(configured: Vec<String>) -> Vec<String> {
         }
     }
     locked
+}
+
+fn build_usage_config(config: UsageFileConfig) -> Result<UsageConfig, String> {
+    Ok(UsageConfig {
+        detail_retention_seconds: env_parse("SAP_USAGE_DETAIL_RETENTION_SECONDS")?
+            .or(config.detail_retention_seconds)
+            .unwrap_or(0),
+        rollup_retention_seconds: env_parse("SAP_USAGE_ROLLUP_RETENTION_SECONDS")?
+            .or(config.rollup_retention_seconds)
+            .unwrap_or(0),
+    })
 }
 
 fn build_audit(config: AuditFileConfig) -> Result<AuditConfig, String> {
@@ -1930,6 +1960,25 @@ sha256 = "{}"
         .unwrap();
         assert!(without_s3.contains("models.s3 is required"), "{without_s3}");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn usage_detail_and_rollup_retention_parse_separately() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [usage]
+            detail_retention_seconds = 2592000
+            rollup_retention_seconds = 31536000
+            "#,
+        )
+        .unwrap();
+        let usage = build_usage_config(config.usage).unwrap();
+        assert_eq!(usage.detail_retention_seconds, 2_592_000);
+        assert_eq!(usage.rollup_retention_seconds, 31_536_000);
+        assert_eq!(
+            build_usage_config(UsageFileConfig::default()).unwrap(),
+            UsageConfig::default()
+        );
     }
 
     #[test]

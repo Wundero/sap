@@ -30,6 +30,12 @@ impl AgentService {
         self
     }
 
+    /// Returns the configured LLM model identifier.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     pub async fn answer(&self, user_text: &str) -> Result<String, String> {
         let mut call =
             sap_telemetry::model_call::ModelCall::start("chat", self.model.clone(), &self.url);

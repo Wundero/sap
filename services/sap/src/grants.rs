@@ -429,7 +429,11 @@ pub(crate) async fn create_live_ticket(
                     origin.as_deref(),
                     caller.role.as_str(),
                     &scopes,
-                    None,
+                    if caller.grant().is_some() {
+                        None
+                    } else {
+                        caller.user_ref()
+                    },
                     TICKET_TTL_SECONDS,
                 )
                 .await?
@@ -444,6 +448,11 @@ pub(crate) async fn create_live_ticket(
     let role = caller.role.as_str().to_owned();
     let scopes: Vec<String> = caller.scopes.iter().cloned().collect();
     let operation = operation.to_owned();
+    let ticket_user_ref = if grant.is_some() {
+        None
+    } else {
+        caller.user_ref().map(str::to_owned)
+    };
     let result = state
         .store
         .idempotent(owner, "live_tickets.create", &key, &fingerprint, |tx| {
@@ -475,7 +484,7 @@ pub(crate) async fn create_live_ticket(
                         origin.as_deref(),
                         &role,
                         &scopes,
-                        None,
+                        ticket_user_ref.as_deref(),
                         TICKET_TTL_SECONDS,
                     )
                     .await?

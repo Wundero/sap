@@ -66,6 +66,27 @@ pub async fn reembed_stale_samples(
                 continue;
             }
         };
+        let usage = sap_store::NewUsageRecord::new(
+            sample.owner,
+            "reembed",
+            sap_domain::usage_dimensions::AUDIO_SECONDS,
+            crate::usage::estimate_audio_seconds(bytes.len() as u64, &sample.audio.media_type),
+            sap_domain::UsageQuality::Estimated,
+        )
+        .key(format!(
+            "reembed:{}:{}:audio_seconds",
+            sample.sample_id.0, model_id
+        ))
+        .resource("speaker", sample.speaker_id.0)
+        .model(Some(model_id.clone()), None)
+        .overhead(sap_domain::OverheadCause::Reembedding);
+        if let Err(error) = store.append_usage_record(&usage).await {
+            tracing::warn!(
+                sample_id = %sample.sample_id,
+                %error,
+                "cannot record re-embedding usage"
+            );
+        }
         match store
             .update_speaker_sample_embedding(sample.sample_id, &embedding, &model_id)
             .await

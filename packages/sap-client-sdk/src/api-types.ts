@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/.well-known/oauth-authorization-server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch OAuth authorization server metadata */
+        get: operations["oauthAuthorizationServerMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -32,6 +49,23 @@ export interface paths {
         get: operations["metrics"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange client credentials for an access token */
+        post: operations["oauthToken"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1469,6 +1503,56 @@ export interface components {
             /** @description App-local user reference. */
             user_ref: string;
         };
+        /** @description Authorization server metadata response (RFC 8414). */
+        OAuthAuthorizationServerMetadata: {
+            /** @description Supported grant types. */
+            grant_types_supported: string[];
+            /** @description Issuer identifier. */
+            issuer: string;
+            /** @description Response types (empty because only client credentials are supported). */
+            response_types_supported: string[];
+            /** @description Supported scopes. */
+            scopes_supported: string[];
+            /** @description Token endpoint URL. */
+            token_endpoint: string;
+            /** @description Supported token endpoint authentication methods. */
+            token_endpoint_auth_methods_supported: string[];
+        };
+        /**
+         * @description Token endpoint request fields documented in OpenAPI; the handler parses
+         *     `application/x-www-form-urlencoded` directly to support all client authentication methods.
+         */
+        OAuthTokenRequest: {
+            /** @description Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON. */
+            client_assertion?: string | null;
+            /**
+             * @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or
+             *     `urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.
+             */
+            client_assertion_type?: string | null;
+            /** @description Client identifier for body-authenticated clients. */
+            client_id?: string | null;
+            /** @description Client secret for `client_secret_post`. */
+            client_secret?: string | null;
+            /** @description Only `client_credentials` is supported. */
+            grant_type: string;
+            /** @description Requested space-delimited scopes, bounded by the client's allowed scopes. */
+            scope?: string | null;
+        };
+        /** @description Successful token endpoint response. */
+        OAuthTokenResponse: {
+            /** @description Opaque bearer access token. */
+            access_token: string;
+            /**
+             * Format: int64
+             * @description Token lifetime in seconds.
+             */
+            expires_in: number;
+            /** @description Space-delimited granted scopes. */
+            scope: string;
+            /** @description Always `Bearer`. */
+            token_type: string;
+        };
         OpenApiDocument: {
             [key: string]: unknown;
         };
@@ -1670,6 +1754,8 @@ export interface components {
             provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             recording_id: string;
+            /** Format: int64 */
+            settings_version: number | null;
             /**
              * @description Overall recording lifecycle.
              * @enum {string}
@@ -1749,6 +1835,8 @@ export interface components {
             provisional_transcripts?: components["schemas"]["SessionTranscriptEntry"][];
             /** Format: uuid */
             session_id: string;
+            /** Format: int64 */
+            settings_version: number | null;
             /**
              * @description Lifecycle of a live session.
              * @enum {string}
@@ -1943,6 +2031,8 @@ export interface components {
         };
         TranscriptRevisions: {
             revisions: components["schemas"]["TranscriptRevision"][];
+            /** Format: int64 */
+            settings_version: number | null;
         };
         /** @description How a speaker is identified in a transcript. */
         TranscriptSpeaker: {
@@ -2110,10 +2200,57 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    oauthAuthorizationServerMetadata: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthAuthorizationServerMetadata"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2152,7 +2289,10 @@ export interface operations {
     metrics: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2190,10 +2330,84 @@ export interface operations {
             };
         };
     };
+    oauthToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    /** @description Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON. */
+                    client_assertion?: string | null;
+                    /**
+                     * @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or
+                     *     `urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.
+                     */
+                    client_assertion_type?: string | null;
+                    /** @description Client identifier for body-authenticated clients. */
+                    client_id?: string | null;
+                    /** @description Client secret for `client_secret_post`. */
+                    client_secret?: string | null;
+                    /** @description Only `client_credentials` is supported. */
+                    grant_type: string;
+                    /** @description Requested space-delimited scopes, bounded by the client's allowed scopes. */
+                    scope?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful token response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthTokenResponse"];
+                };
+            };
+            /** @description Invalid request, scope, or grant type */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid client authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Failed attempts rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     openapiPublic: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2234,7 +2448,10 @@ export interface operations {
     ready: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2275,7 +2492,10 @@ export interface operations {
             query?: {
                 destination?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2328,7 +2548,10 @@ export interface operations {
                 purpose?: string;
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2369,7 +2592,10 @@ export interface operations {
     clusterMetrics: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2410,6 +2636,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2455,7 +2683,10 @@ export interface operations {
     getConversation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
             };
@@ -2500,6 +2731,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2549,6 +2782,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2592,7 +2827,10 @@ export interface operations {
             query?: {
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
             };
@@ -2635,6 +2873,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2682,7 +2922,10 @@ export interface operations {
     uploadTurnAudio: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
                 turn_id: string;
@@ -2728,6 +2971,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 grant_id: string;
@@ -2773,6 +3018,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2818,7 +3065,10 @@ export interface operations {
     getJob: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 job_id: string;
             };
@@ -2863,6 +3113,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2908,7 +3160,10 @@ export interface operations {
     listModels: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2949,7 +3204,10 @@ export interface operations {
     getModelFile: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 model_id: string;
                 file_name: string;
@@ -2996,7 +3254,10 @@ export interface operations {
                 limit?: number;
                 cursor?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3039,6 +3300,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3086,7 +3349,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3129,7 +3395,10 @@ export interface operations {
     deleteRecording: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3173,7 +3442,10 @@ export interface operations {
                 stream_id?: number;
                 channel_index?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3216,7 +3488,10 @@ export interface operations {
     uploadRecordingChunk: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3266,7 +3541,10 @@ export interface operations {
                 after?: number;
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3312,7 +3590,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3353,7 +3634,10 @@ export interface operations {
     finalizeRecording: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3402,6 +3686,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 recording_id: string;
@@ -3452,7 +3738,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3495,7 +3784,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3542,7 +3834,10 @@ export interface operations {
                 channel_index?: number;
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3587,6 +3882,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 recording_id: string;
@@ -3636,6 +3933,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3681,7 +3980,10 @@ export interface operations {
     getSession: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3727,7 +4029,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3770,7 +4075,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3815,6 +4123,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3860,7 +4170,10 @@ export interface operations {
     getSpeaker: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -3903,7 +4216,10 @@ export interface operations {
     deleteSpeaker: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -3946,6 +4262,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 speaker_id: string;
@@ -3995,7 +4313,10 @@ export interface operations {
             query?: {
                 destination?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -4042,7 +4363,10 @@ export interface operations {
     deleteSpeakerSample: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
                 sample_id: string;
@@ -4086,6 +4410,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -4133,6 +4459,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 request_id: string;
@@ -4180,7 +4508,10 @@ export interface operations {
     streamExistingTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 request_id: string;
             };
@@ -4227,7 +4558,10 @@ export interface operations {
     streamTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4272,7 +4606,10 @@ export interface operations {
     cancelTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 request_id: string;
             };
@@ -4315,7 +4652,10 @@ export interface operations {
             query?: {
                 endpoint_id?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4358,6 +4698,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 delivery_id: string;
@@ -4401,7 +4743,10 @@ export interface operations {
     listWebhookEndpoints: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4444,6 +4789,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -4489,7 +4836,10 @@ export interface operations {
     deleteWebhookEndpoint: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 endpoint_id: string;
             };
@@ -4532,6 +4882,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 endpoint_id: string;
@@ -4577,6 +4929,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 endpoint_id: string;

@@ -151,7 +151,9 @@ export default async function TenantDetailPage({
     loadReport(() =>
       client.listOAuthClients({ query: { tenant_id: tenantId } }),
     ),
-    loadReport(() => client.listOidcIdentities({ query: { limit: 200 } })),
+    loadReport(() =>
+      client.listOidcIdentities({ query: { limit: 200, include_disabled: true } }),
+    ),
   ]);
 
   const appDetails = appsResult.ok
@@ -277,7 +279,7 @@ export default async function TenantDetailPage({
                   hidden={{ tenant_id: tenant.id, return_to: returnHref }}
                 />
               ) : null}
-              {tenant.state === "suspended" || tenant.state === "rejected" ? (
+              {tenant.state === "suspended" ? (
                 <MutationForm
                   action={activateTenantAction}
                   submitLabel="Activate tenant"

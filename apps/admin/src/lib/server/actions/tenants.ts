@@ -67,8 +67,8 @@ export const createTenantAction: MutationAction = async (_prev, formData) => {
   try {
     const name = textField(formData, "name", { required: true, max: 200 });
     const stateRaw = textField(formData, "state", { max: 32 });
-    if (stateRaw && (!isTenantState(stateRaw) || stateRaw === "deleting")) {
-      throw new ActionInputError("Invalid tenant state");
+    if (stateRaw && stateRaw !== "pending" && stateRaw !== "active") {
+      throw new ActionInputError("New tenants must start pending or active");
     }
     const result = await createPanelAdminClient(ctx.session).createTenant({
       body: {
@@ -394,7 +394,6 @@ export const setTenantBudgetAlertsAction: MutationAction = async (_prev, formDat
   try {
     const tenantId = textField(formData, "tenant_id", { required: true, max: 100 });
     const amounts = listField(formData, "alert_amounts_usd");
-    if (amounts.length === 0) throw new ActionInputError("Enter at least one alert amount");
     const reason = optionalTextField(formData, "reason", 512);
     await createPanelAdminClient(ctx.session).setAdminBudgetAlerts({
       path: { tenant_id: tenantId },
@@ -698,10 +697,10 @@ export const updateQuotaAction: MutationAction = async (_prev, formData) => {
       body: { limit_value: limitValue },
     });
     revalidatePanel();
-    redirect(redirectPathWithNotice(back, "Updated quota policy."));
   } catch (error) {
     return actionError(error);
   }
+  redirect(redirectPathWithNotice(back, "Updated quota policy."));
 };
 
 export const deleteQuotaAction: MutationAction = async (_prev, formData) => {
@@ -715,10 +714,10 @@ export const deleteQuotaAction: MutationAction = async (_prev, formData) => {
       path: { policy_id: policyId },
     });
     revalidatePanel();
-    redirect(redirectPathWithNotice(back, "Deleted quota policy."));
   } catch (error) {
     return actionError(error);
   }
+  redirect(redirectPathWithNotice(back, "Deleted quota policy."));
 };
 
 export const allowDestinationAction: MutationAction = async (_prev, formData) => {
@@ -854,10 +853,10 @@ export const updateOidcIdentityAction: MutationAction = async (_prev, formData) 
       },
     });
     revalidatePanel();
-    redirect(redirectPathWithNotice(back, "Updated OIDC identity mapping."));
   } catch (error) {
     return actionError(error);
   }
+  redirect(redirectPathWithNotice(back, "Updated OIDC identity mapping."));
 };
 
 export const deleteOidcIdentityAction: MutationAction = async (_prev, formData) => {

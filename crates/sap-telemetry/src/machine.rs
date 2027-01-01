@@ -1,5 +1,6 @@
 //! Machine identity, hardware probe, shared-GPU share detection and machine metrics.
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -484,16 +485,34 @@ pub fn record_machine_metrics(telemetry: &Telemetry) -> MachineHeartbeat {
     telemetry.record_gauge(SAP_MACHINE_DISK_USED, &[("mount", "/")], disk_used as f64);
     telemetry.record_gauge(SAP_MACHINE_DISK_TOTAL, &[("mount", "/")], disk_total as f64);
     for (interface, received, transmitted) in network_totals() {
-        // Counter deltas between samples are recorded as cumulative values on first sample.
+        let (received_delta, transmitted_delta) = {
+            static NETWORK_PREVIOUS: OnceLock<Mutex<BTreeMap<String, (u64, u64)>>> =
+                OnceLock::new();
+            let previous = NETWORK_PREVIOUS.get_or_init(|| Mutex::new(BTreeMap::new()));
+            let mut previous = previous
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let delta = previous.get(&interface).map_or(
+                (received, transmitted),
+                |(last_received, last_transmitted)| {
+                    (
+                        received.saturating_sub(*last_received),
+                        transmitted.saturating_sub(*last_transmitted),
+                    )
+                },
+            );
+            previous.insert(interface.clone(), (received, transmitted));
+            delta
+        };
         telemetry.record_counter_value(
             SAP_MACHINE_NETWORK_RECEIVED,
             &[("interface", interface.as_str())],
-            received as f64,
+            received_delta as f64,
         );
         telemetry.record_counter_value(
             SAP_MACHINE_NETWORK_TRANSMITTED,
             &[("interface", interface.as_str())],
-            transmitted as f64,
+            transmitted_delta as f64,
         );
     }
     let hostname = machine.hardware.hostname.clone();

@@ -18,9 +18,11 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, warn};
 
+use crate::capacity::{FreeCapacity, WorkKind};
 use crate::error::ClusterError;
 use crate::id::{ModelKey, NodeId, PeerSeed, node_identity};
 use crate::placement::{PlacementPlan, RebalancePlan, compute_placement, rebalance_for_local};
+use crate::routing::{RouteChoice, route_work};
 use crate::session::{SessionRoute, SessionRouter};
 use crate::state::{
     AdmissionPolicy, ClusterEnvelope, ClusterMessage, ClusterState, Hardware, ModelRequirements,
@@ -105,6 +107,10 @@ pub struct ClusterOptions {
     pub desired_models: BTreeMap<ModelKey, ModelRequirements>,
     /// Initial load advertised to peers.
     pub load: NodeLoad,
+    /// Initial free work slots advertised per model and kind.
+    pub free_slots: FreeCapacity,
+    /// Optional availability zone advertised for replica spreading.
+    pub zone: Option<String>,
     /// Peer heartbeat interval.
     pub heartbeat_interval: Duration,
     /// Interval for re-running platform discovery.
@@ -139,6 +145,8 @@ impl ClusterOptions {
             loaded_models: BTreeSet::new(),
             desired_models: BTreeMap::new(),
             load: NodeLoad::default(),
+            free_slots: FreeCapacity::new(),
+            zone: None,
             heartbeat_interval: Duration::from_secs(2),
             discovery_interval: Duration::from_secs(30),
             peer_timeout: Duration::from_secs(10),
@@ -157,6 +165,8 @@ pub struct LocalUpdate {
     pub loaded_models: Option<BTreeSet<ModelKey>>,
     /// Replaces the advertised load.
     pub load: Option<NodeLoad>,
+    /// Replaces the advertised free slots per model and kind.
+    pub free_slots: Option<FreeCapacity>,
     /// Replaces the draining state.
     pub draining: Option<bool>,
     /// Replaces desired model requirements.
@@ -234,6 +244,30 @@ impl ClusterHandle {
         )
     }
 
+    /// Routes one unit of work by free slots using two-choice selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClusterError::NoHealthyNode`] when no healthy assigned host is available.
+    pub fn route_work(
+        &self,
+        request_id: &str,
+        kind: WorkKind,
+        required_models: &[ModelKey],
+        now_ms: u64,
+    ) -> Result<RouteChoice, ClusterError> {
+        let state = self.state();
+        let placement = self.placement();
+        route_work(
+            &state,
+            Some(&placement),
+            now_ms,
+            request_id,
+            kind,
+            required_models,
+        )
+    }
+
     /// Updates the local advertisement and broadcasts it to peers.
     pub async fn update_local(&self, update: LocalUpdate) -> Result<(), ClusterError> {
         self.commands
@@ -307,6 +341,8 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
                 load: options.load,
                 desired_models: options.desired_models.clone(),
                 draining: false,
+                free_slots: options.free_slots.clone(),
+                zone: options.zone.clone(),
             },
             options.admission.clone(),
             duration_ms(options.peer_timeout),
@@ -422,6 +458,7 @@ async fn run_cluster(
     let reconciler = options.model_host.clone().map(|host| {
         tokio::spawn(run_reconciler(
             hub.state.clone(),
+            hub.placement.clone(),
             host,
             desired_rx,
             done_tx,
@@ -537,6 +574,9 @@ async fn run_cluster(
                                 if let Some(load) = update.load {
                                     advertisement.load = load;
                                 }
+                                if let Some(free_slots) = &update.free_slots {
+                                    advertisement.free_slots = free_slots.clone();
+                                }
                                 if let Some(draining) = update.draining {
                                     advertisement.draining = draining;
                                 }
@@ -600,13 +640,13 @@ fn submit_desired(hub: &ClusterHub, desired_tx: &watch::Sender<BTreeSet<ModelKey
     } else {
         read_lock(&hub.placement).desired_for(&hub.node_id)
     };
-    if *desired_tx.borrow() != desired {
-        let _ = desired_tx.send(desired);
-    }
+    // Always notify so deferred load-before-unload actions wake when peer state changes.
+    desired_tx.send_replace(desired);
 }
 
 async fn run_reconciler(
     state: Arc<RwLock<ClusterState>>,
+    placement: Arc<RwLock<PlacementPlan>>,
     host: Arc<dyn ModelHost>,
     mut desired_rx: watch::Receiver<BTreeSet<ModelKey>>,
     done_tx: mpsc::Sender<()>,
@@ -615,73 +655,65 @@ async fn run_reconciler(
     let mut desired = desired_rx.borrow_and_update().clone();
     loop {
         let mut failed = false;
-        loop {
-            let (loaded, draining) = {
+        {
+            let (state_snapshot, plan_snapshot) = {
                 let state = read_lock(&state);
-                let advertisement = state.local_advertisement();
-                (advertisement.loaded_models.clone(), advertisement.draining)
+                let placement = read_lock(&placement);
+                (state.clone(), placement.clone())
             };
-            if loaded == desired {
-                break;
-            }
-            if draining {
-                // Draining nodes never unload and must not start new loads.
-                break;
-            }
-            let unload = loaded.difference(&desired).next().cloned();
-            let (model, is_load) = if let Some(model) = unload {
-                (model, false)
-            } else {
-                let Some(model) = desired.difference(&loaded).next().cloned() else {
-                    break;
-                };
-                (model, true)
-            };
-            let operation = async {
-                if is_load {
-                    host.load(&model).await
+            if !state_snapshot.local_advertisement().draining {
+                let rebalance = rebalance_for_local(&state_snapshot, &plan_snapshot, unix_ms());
+                // Safe unloads first: can_unload already holds replacements back until the
+                // new pipeline is complete, so old/new versions that cannot coexist can swap.
+                let next = if let Some(model) = rebalance.unload.first() {
+                    Some((model.clone(), false))
                 } else {
-                    host.unload(&model).await
-                }
-            };
-            match tokio::time::timeout(operation_timeout, operation).await {
-                Ok(Ok(())) => {
-                    {
-                        let mut state = write_lock(&state);
-                        state.update_local(|advertisement| {
-                            if is_load {
-                                advertisement.loaded_models.insert(model.clone());
-                            } else {
-                                advertisement.loaded_models.remove(&model);
+                    rebalance.load.first().cloned().map(|model| (model, true))
+                };
+                if let Some((model, is_load)) = next {
+                    let operation = async {
+                        if is_load {
+                            host.load(&model).await
+                        } else {
+                            host.unload(&model).await
+                        }
+                    };
+                    match tokio::time::timeout(operation_timeout, operation).await {
+                        Ok(Ok(())) => {
+                            {
+                                let mut state = write_lock(&state);
+                                state.update_local(|advertisement| {
+                                    if is_load {
+                                        advertisement.loaded_models.insert(model.clone());
+                                    } else {
+                                        advertisement.loaded_models.remove(&model);
+                                    }
+                                });
                             }
-                        });
+                            let _ = done_tx.try_send(());
+                        }
+                        Ok(Err(error)) => {
+                            warn!(
+                                %error,
+                                model = %model,
+                                action = if is_load { "load" } else { "unload" },
+                                "cluster model operation failed"
+                            );
+                            failed = true;
+                        }
+                        Err(_) => {
+                            warn!(
+                                model = %model,
+                                action = if is_load { "load" } else { "unload" },
+                                timeout_ms = duration_ms(operation_timeout),
+                                "cluster model operation timed out"
+                            );
+                            failed = true;
+                        }
                     }
-                    let _ = done_tx.try_send(());
-                }
-                Ok(Err(error)) => {
-                    warn!(
-                        %error,
-                        model = %model,
-                        action = if is_load { "load" } else { "unload" },
-                        "cluster model operation failed"
-                    );
-                    failed = true;
-                    break;
-                }
-                Err(_) => {
-                    warn!(
-                        model = %model,
-                        action = if is_load { "load" } else { "unload" },
-                        timeout_ms = duration_ms(operation_timeout),
-                        "cluster model operation timed out"
-                    );
-                    failed = true;
-                    break;
                 }
             }
-            if desired_rx.has_changed().unwrap_or(false) {
-                desired = desired_rx.borrow_and_update().clone();
-            }
+            let _ = desired;
         }
         if failed {
             tokio::select! {
@@ -751,8 +783,12 @@ fn refresh_placement(hub: &ClusterHub) -> bool {
 
 /// Computes local load/unload actions for a snapshot without applying them.
 #[must_use]
-pub fn local_rebalance_actions(state: &ClusterState, plan: &PlacementPlan) -> RebalancePlan {
-    rebalance_for_local(state, plan)
+pub fn local_rebalance_actions(
+    state: &ClusterState,
+    plan: &PlacementPlan,
+    now_ms: u64,
+) -> RebalancePlan {
+    rebalance_for_local(state, plan, now_ms)
 }
 
 /// Current wall-clock time in milliseconds since the Unix epoch.

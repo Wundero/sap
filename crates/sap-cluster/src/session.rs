@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::capacity::WorkKind;
 use crate::error::ClusterError;
 use crate::id::{ModelKey, NodeId};
 use crate::placement::{Placement, PlacementPlan};
+use crate::routing::route_work;
 use crate::state::ClusterState;
 
 /// Current node assignment for one session.
@@ -53,11 +55,20 @@ impl SessionRouter {
 
     /// Routes a session to a healthy eligible node while keeping a healthy pin stable.
     ///
-    /// A healthy existing primary stays selected. If it is gone, draining, or lacks the
-    /// required model placement, the next healthy recorded candidate is used, or a fresh
-    /// deterministic rendezvous placement is chosen. In-flight session state is not
-    /// transferred over the mesh: callers rebuild connection-local state from Postgres
-    /// and acknowledged input, while durable work remains queued in Postgres.
+    /// New sessions pick their owner by rendezvous hashing `session_id` over the
+    /// healthy placement replicas, so independent gateways agree even when advertised
+    /// free slots differ. Free-slot ordering from routing is used only for retry order
+    /// after a refused owner. A healthy existing primary stays selected because live
+    /// sessions stay pinned until their node drains or fails. If the pinned node refuses
+    /// new admission with [`ClusterError::NodeFull`], another suitable node is tried.
+    /// In-flight session state is not transferred over the mesh: callers rebuild
+    /// connection-local state from Postgres and acknowledged input, while durable work
+    /// remains queued in Postgres.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClusterError::NoHealthyNode`], [`ClusterError::AllNodesFull`], or an
+    /// admission error returned by `try_accept`.
     pub fn route(
         &mut self,
         state: &ClusterState,
@@ -66,91 +77,114 @@ impl SessionRouter {
         session_id: &str,
         required_models: &[ModelKey],
     ) -> Result<SessionRoute, ClusterError> {
-        let healthy: Vec<NodeId> = state
-            .healthy_nodes(now_ms)
-            .into_iter()
-            .map(|advertisement| advertisement.id.clone())
-            .collect();
-        let candidates: Vec<NodeId> = healthy
-            .into_iter()
-            .filter(|node| can_host(node, plan, required_models))
-            .collect();
-        if candidates.is_empty() {
-            return Err(ClusterError::NoHealthyNode(session_id.to_owned()));
-        }
+        self.route_trying(state, plan, now_ms, session_id, required_models, |_| Ok(()))
+    }
 
-        if let Some(previous) = self.routes.get(session_id).cloned() {
-            let previous_primary = previous.primary().cloned();
-            let primary_healthy = previous_primary
-                .as_ref()
-                .is_some_and(|primary| candidates.contains(primary));
-            let mut ordered: Vec<NodeId> = previous
-                .nodes
-                .iter()
-                .filter(|node| candidates.contains(node))
-                .cloned()
-                .collect();
-            for candidate in &candidates {
-                if !ordered.contains(candidate) {
-                    ordered.push(candidate.clone());
+    /// Routes a session, calling `try_accept` before pinning a node so a full node can
+    /// refuse and the sender can try the next candidate.
+    pub fn route_trying<F>(
+        &mut self,
+        state: &ClusterState,
+        plan: Option<&PlacementPlan>,
+        now_ms: u64,
+        session_id: &str,
+        required_models: &[ModelKey],
+        mut try_accept: F,
+    ) -> Result<SessionRoute, ClusterError>
+    where
+        F: FnMut(&NodeId) -> Result<(), ClusterError>,
+    {
+        let fresh = route_work(
+            state,
+            plan,
+            now_ms,
+            session_id,
+            WorkKind::Live,
+            required_models,
+        )?;
+        let ordered = session_order(session_id, &fresh.ordered);
+        let previous = self.routes.get(session_id).cloned();
+        let previous_primary = previous.as_ref().and_then(Placement::primary).cloned();
+
+        if let Some(primary) = previous_primary.clone()
+            && ordered.contains(&primary)
+        {
+            match try_accept(&primary) {
+                Ok(()) => {
+                    let placement = placement_starting(&primary, &ordered);
+                    self.routes.insert(session_id.to_owned(), placement.clone());
+                    return Ok(SessionRoute {
+                        session_id: session_id.to_owned(),
+                        placement,
+                        recovered: false,
+                        previous: None,
+                    });
                 }
+                Err(ClusterError::NodeFull(_)) => {
+                    for candidate in ordered.iter().filter(|node| **node != primary) {
+                        match try_accept(candidate) {
+                            Ok(()) => {
+                                let placement = placement_starting(candidate, &ordered);
+                                self.routes.insert(session_id.to_owned(), placement.clone());
+                                return Ok(SessionRoute {
+                                    session_id: session_id.to_owned(),
+                                    placement,
+                                    recovered: true,
+                                    previous: Some(primary),
+                                });
+                            }
+                            Err(ClusterError::NodeFull(_)) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    return Err(ClusterError::AllNodesFull(session_id.to_owned()));
+                }
+                Err(error) => return Err(error),
             }
-            let placement = Placement::new(ordered);
-            self.routes.insert(session_id.to_owned(), placement.clone());
-            return Ok(SessionRoute {
-                session_id: session_id.to_owned(),
-                placement,
-                recovered: !primary_healthy,
-                previous: if primary_healthy {
-                    None
-                } else {
-                    previous_primary
-                },
-            });
         }
 
-        let mut ordered = candidates;
-        ordered.sort_by(|left, right| {
-            primary_score(plan, required_models, right)
-                .cmp(&primary_score(plan, required_models, left))
-                .then_with(|| {
-                    rendezvous_score(session_id, right).cmp(&rendezvous_score(session_id, left))
-                })
-                .then_with(|| left.cmp(right))
-        });
-        let placement = Placement::new(ordered);
-        self.routes.insert(session_id.to_owned(), placement.clone());
-        Ok(SessionRoute {
-            session_id: session_id.to_owned(),
-            placement,
-            recovered: false,
-            previous: None,
-        })
+        for candidate in &ordered {
+            match try_accept(candidate) {
+                Ok(()) => {
+                    let placement = placement_starting(candidate, &ordered);
+                    self.routes.insert(session_id.to_owned(), placement.clone());
+                    let recovered = previous_primary
+                        .as_ref()
+                        .is_some_and(|previous| previous != candidate);
+                    return Ok(SessionRoute {
+                        session_id: session_id.to_owned(),
+                        placement,
+                        recovered,
+                        previous: recovered.then_some(previous_primary.clone()).flatten(),
+                    });
+                }
+                Err(ClusterError::NodeFull(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ClusterError::AllNodesFull(session_id.to_owned()))
     }
 }
 
-fn can_host(node: &NodeId, plan: Option<&PlacementPlan>, required_models: &[ModelKey]) -> bool {
-    let Some(plan) = plan else {
-        return required_models.is_empty();
-    };
-    // Nodes load only the models assigned to them as primary; other entries in
-    // Placement::nodes are hardware-eligible fallbacks, not loaded replicas.
-    required_models
-        .iter()
-        .all(|model| plan.primary(model) == Some(node))
+fn placement_starting(primary: &NodeId, ordered: &[NodeId]) -> Placement {
+    let mut nodes = Vec::with_capacity(ordered.len());
+    nodes.push(primary.clone());
+    nodes.extend(ordered.iter().filter(|node| *node != primary).cloned());
+    Placement::new(nodes)
 }
 
-fn primary_score(plan: Option<&PlacementPlan>, models: &[ModelKey], node: &NodeId) -> usize {
-    let Some(plan) = plan else {
-        return 0;
+fn session_order(session_id: &str, retry_order: &[NodeId]) -> Vec<NodeId> {
+    let Some(owner) = retry_order.iter().min_by(|left, right| {
+        session_score(session_id, right)
+            .cmp(&session_score(session_id, left))
+            .then_with(|| left.cmp(right))
+    }) else {
+        return Vec::new();
     };
-    models
-        .iter()
-        .filter(|model| plan.primary(model) == Some(node))
-        .count()
+    placement_starting(owner, retry_order).nodes
 }
 
-fn rendezvous_score(session_id: &str, node: &NodeId) -> [u8; 32] {
+fn session_score(session_id: &str, node: &NodeId) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"sap-session-affinity-v1\0");
     hasher.update(session_id.as_bytes());
@@ -164,7 +198,7 @@ mod tests {
     use super::*;
     use crate::placement::compute_placement;
     use crate::state::{
-        AdmissionPolicy, ClusterEnvelope, ClusterMessage, Hardware, ModelRequirements,
+        AdmissionPolicy, ClusterEnvelope, ClusterMessage, Hardware, ModelPolicy, ModelRequirements,
         NodeAdvertisement, NodeLoad,
     };
     use iroh::SecretKey;
@@ -189,6 +223,8 @@ mod tests {
             load: NodeLoad::default(),
             desired_models: Default::default(),
             draining: false,
+            free_slots: Default::default(),
+            zone: None,
         }
     }
 
@@ -290,7 +326,7 @@ mod tests {
         let model = ModelKey::new("asr", "1");
         let mut plan = PlacementPlan::default();
         plan.placements
-            .insert(model.clone(), Placement::new(vec![node_id(2), node_id(1)]));
+            .insert(model.clone(), Placement::new(vec![node_id(2)]));
         let mut router = SessionRouter::new();
         let route = router
             .route(
@@ -321,6 +357,7 @@ mod tests {
                 ModelRequirements {
                     memory_mb: 256,
                     gpu_memory_mb: 0,
+                    policy: ModelPolicy::default(),
                 },
             ),
             (
@@ -328,6 +365,7 @@ mod tests {
                 ModelRequirements {
                     memory_mb: 256,
                     gpu_memory_mb: 0,
+                    policy: ModelPolicy::default(),
                 },
             ),
         ]);
@@ -347,7 +385,7 @@ mod tests {
         let model = ModelKey::new("asr", "1");
         let mut plan = PlacementPlan::default();
         plan.placements
-            .insert(model.clone(), Placement::new(vec![node_id(2), node_id(1)]));
+            .insert(model.clone(), Placement::new(vec![node_id(2)]));
         let mut router = SessionRouter::new();
         let route = router
             .route(
@@ -386,10 +424,10 @@ mod tests {
         let mut split = PlacementPlan::default();
         split
             .placements
-            .insert(model.clone(), Placement::new(vec![node_id(2), node_id(1)]));
+            .insert(model.clone(), Placement::new(vec![node_id(2)]));
         split
             .placements
-            .insert(other.clone(), Placement::new(vec![node_id(1), node_id(2)]));
+            .insert(other.clone(), Placement::new(vec![node_id(1)]));
         let mut router = SessionRouter::new();
         let error = router
             .route(&state, Some(&split), 100, "split-session", &[model, other])
@@ -422,5 +460,223 @@ mod tests {
             .unwrap();
         assert_eq!(refreshed.placement.nodes, vec![primary]);
         assert!(!refreshed.recovered);
+    }
+
+    fn set_live_slots(
+        state: &mut ClusterState,
+        second: &SecretKey,
+        generation: u64,
+        local_slots: u32,
+        peer_slots: u32,
+        model: &ModelKey,
+    ) {
+        let map = |slots: u32| {
+            BTreeMap::from([(
+                model.clone(),
+                BTreeMap::from([(crate::capacity::WorkKind::Live, slots)]),
+            )])
+        };
+        state.update_local(|local| local.free_slots = map(local_slots));
+        let mut peer = ad(node_id(2));
+        peer.free_slots = map(peer_slots);
+        let envelope = ClusterEnvelope::seal(
+            second,
+            1,
+            generation,
+            ClusterMessage::Advertisement(peer),
+            None,
+        )
+        .unwrap();
+        state.receive(envelope, 110).unwrap();
+    }
+
+    #[test]
+    fn live_session_owner_ignores_free_slots_and_stays_pinned_until_drain() {
+        let (mut state, second) = two_node_state();
+        let model = ModelKey::new("asr", "1");
+        let mut plan = PlacementPlan::default();
+        plan.placements
+            .insert(model.clone(), Placement::new(vec![node_id(1), node_id(2)]));
+        set_live_slots(&mut state, &second, 2, 5, 1, &model);
+        let mut router = SessionRouter::new();
+        let first = router
+            .route(
+                &state,
+                Some(&plan),
+                100,
+                "live-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        let owner = first.primary().unwrap().clone();
+        let other = if owner == node_id(1) {
+            node_id(2)
+        } else {
+            node_id(1)
+        };
+
+        // Load/free-slot changes on both nodes must not move a pinned session or a
+        // fresh gateway's deterministic owner.
+        set_live_slots(&mut state, &second, 3, 0, 100, &model);
+        state.update_local(|local| {
+            local.load = NodeLoad {
+                active_requests: 99,
+                queued_requests: 1,
+            };
+        });
+        let mut other_gateway = SessionRouter::new();
+        let fresh = other_gateway
+            .route(
+                &state,
+                Some(&plan),
+                110,
+                "live-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(fresh.primary(), Some(&owner));
+        let pinned = router
+            .route(
+                &state,
+                Some(&plan),
+                120,
+                "live-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(pinned.primary(), Some(&owner));
+        assert!(!pinned.recovered);
+
+        // Once the pinned node drains, the session fails over.
+        if owner == node_id(1) {
+            state.update_local(|local| local.draining = true);
+        } else {
+            let mut draining = ad(node_id(2));
+            draining.draining = true;
+            let envelope =
+                ClusterEnvelope::seal(&second, 1, 4, ClusterMessage::Advertisement(draining), None)
+                    .unwrap();
+            state.receive(envelope, 130).unwrap();
+        }
+        let moved = router
+            .route(
+                &state,
+                Some(&plan),
+                140,
+                "live-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(moved.primary(), Some(&other));
+        assert!(moved.recovered);
+        assert_eq!(moved.previous.as_ref(), Some(&owner));
+    }
+
+    #[test]
+    fn session_owner_is_deterministic_across_gateway_snapshots() {
+        let model = ModelKey::new("asr", "1");
+        let mut plan = PlacementPlan::default();
+        plan.placements
+            .insert(model.clone(), Placement::new(vec![node_id(1), node_id(2)]));
+
+        let (mut gateway_a, second_a) = two_node_state();
+        set_live_slots(&mut gateway_a, &second_a, 2, 5, 1, &model);
+        let (mut gateway_b, second_b) = two_node_state();
+        set_live_slots(&mut gateway_b, &second_b, 2, 1, 5, &model);
+
+        let mut router_a = SessionRouter::new();
+        let mut router_b = SessionRouter::new();
+        let route_a = router_a
+            .route(
+                &gateway_a,
+                Some(&plan),
+                100,
+                "same-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        let route_b = router_b
+            .route(
+                &gateway_b,
+                Some(&plan),
+                100,
+                "same-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(route_a.primary(), route_b.primary());
+        assert!(route_a.primary() == Some(&node_id(1)) || route_a.primary() == Some(&node_id(2)));
+    }
+
+    #[test]
+    fn route_trying_retries_refused_node_and_pins_accepted_node() {
+        let (mut state, second) = two_node_state();
+        let model = ModelKey::new("asr", "1");
+        let mut plan = PlacementPlan::default();
+        plan.placements
+            .insert(model.clone(), Placement::new(vec![node_id(1), node_id(2)]));
+        set_live_slots(&mut state, &second, 2, 5, 1, &model);
+        let owner = SessionRouter::new()
+            .route(
+                &state,
+                Some(&plan),
+                100,
+                "retry-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap()
+            .primary()
+            .unwrap()
+            .clone();
+        let fallback = if owner == node_id(1) {
+            node_id(2)
+        } else {
+            node_id(1)
+        };
+        let mut router = SessionRouter::new();
+        let mut attempts = Vec::new();
+        let route = router
+            .route_trying(
+                &state,
+                Some(&plan),
+                100,
+                "retry-session",
+                std::slice::from_ref(&model),
+                |candidate| {
+                    attempts.push(candidate.clone());
+                    if *candidate == owner {
+                        Err(ClusterError::NodeFull(candidate.clone()))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(route.primary(), Some(&fallback));
+        assert_eq!(attempts, vec![owner, fallback.clone()]);
+
+        // Subsequent routing stays pinned to the accepted node.
+        let sticky = router
+            .route(
+                &state,
+                Some(&plan),
+                120,
+                "retry-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(sticky.primary(), Some(&fallback));
+
+        let error = router
+            .route_trying(
+                &state,
+                Some(&plan),
+                140,
+                "all-full-session",
+                std::slice::from_ref(&model),
+                |candidate| Err::<(), _>(ClusterError::NodeFull(candidate.clone())),
+            )
+            .unwrap_err();
+        assert!(matches!(error, ClusterError::AllNodesFull(_)));
     }
 }

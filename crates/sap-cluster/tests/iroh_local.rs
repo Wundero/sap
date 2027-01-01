@@ -5,11 +5,36 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sap_cluster::{
     AdmissionPolicy, ClusterError, ClusterOptions, ClusterRelayMode, Hardware, LocalUpdate,
-    ModelHost, ModelKey, ModelRequirements, PeerDiscovery, StaticDiscovery, start_cluster,
+    ModelHost, ModelKey, ModelPolicy, ModelRequirements, PeerDiscovery, StaticDiscovery,
+    start_cluster,
 };
 
 struct RecordingHost {
     loaded: Arc<Mutex<BTreeSet<ModelKey>>>,
+}
+
+struct ExclusiveHost {
+    loaded: Arc<Mutex<BTreeSet<ModelKey>>>,
+    limit: usize,
+}
+
+#[async_trait]
+impl ModelHost for ExclusiveHost {
+    async fn load(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        let mut loaded = self.loaded.lock().unwrap();
+        if loaded.len() >= self.limit {
+            return Err(ClusterError::Runtime(
+                "models cannot coexist in memory".into(),
+            ));
+        }
+        loaded.insert(model.clone());
+        Ok(())
+    }
+
+    async fn unload(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        self.loaded.lock().unwrap().remove(model);
+        Ok(())
+    }
 }
 
 struct PendingHost;
@@ -109,6 +134,7 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
             ModelRequirements {
                 memory_mb: 256,
                 gpu_memory_mb: 0,
+                policy: ModelPolicy::default(),
             },
         ),
         (
@@ -116,6 +142,7 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
             ModelRequirements {
                 memory_mb: 256,
                 gpu_memory_mb: 0,
+                policy: ModelPolicy::default(),
             },
         ),
     ]);
@@ -212,6 +239,112 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replicated_model_loads_on_both_nodes_and_routes_sessions_deterministically() {
+    let model = ModelKey::new("asr", "1");
+    let desired = BTreeMap::from([(
+        model.clone(),
+        ModelRequirements {
+            memory_mb: 256,
+            gpu_memory_mb: 0,
+            policy: ModelPolicy::fixed(2),
+        },
+    )]);
+    let host_one_models = Arc::new(Mutex::new(BTreeSet::new()));
+    let host_two_models = Arc::new(Mutex::new(BTreeSet::new()));
+    let node_one = start_cluster(options(
+        "cluster-secret",
+        Vec::new(),
+        desired.clone(),
+        Arc::new(RecordingHost {
+            loaded: host_one_models.clone(),
+        }),
+    ))
+    .await
+    .unwrap();
+    let seed = node_one.direct_seed().expect("bound local address");
+    let node_two = start_cluster(options(
+        "cluster-secret",
+        vec![seed],
+        desired,
+        Arc::new(RecordingHost {
+            loaded: host_two_models.clone(),
+        }),
+    ))
+    .await
+    .unwrap();
+
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            node_one.state().healthy_nodes(sap_cluster::unix_ms()).len() == 2
+                && node_one
+                    .placement()
+                    .placement(&model)
+                    .is_some_and(|placement| placement.nodes.len() == 2)
+                && host_one_models.lock().unwrap().contains(&model)
+                && host_two_models.lock().unwrap().contains(&model)
+        })
+        .await,
+        "both replicas did not load over local iroh gossip"
+    );
+
+    let slots = |free| {
+        BTreeMap::from([(
+            model.clone(),
+            BTreeMap::from([(sap_cluster::WorkKind::Live, free)]),
+        )])
+    };
+    node_one
+        .update_local(LocalUpdate {
+            free_slots: Some(slots(1)),
+            ..LocalUpdate::default()
+        })
+        .await
+        .unwrap();
+    node_two
+        .update_local(LocalUpdate {
+            free_slots: Some(slots(5)),
+            ..LocalUpdate::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            node_one
+                .state()
+                .advertisement(&node_two.node_id(), sap_cluster::unix_ms())
+                .and_then(|ad| ad.free_slots.get(&model))
+                .and_then(|kinds| kinds.get(&sap_cluster::WorkKind::Live))
+                .copied()
+                == Some(5)
+        })
+        .await,
+        "free slot advertisement did not reach peer"
+    );
+    let route_one = node_one
+        .route_session(
+            "replica-session",
+            std::slice::from_ref(&model),
+            sap_cluster::unix_ms(),
+        )
+        .unwrap();
+    let route_two = node_two
+        .route_session(
+            "replica-session",
+            std::slice::from_ref(&model),
+            sap_cluster::unix_ms(),
+        )
+        .unwrap();
+    assert_eq!(route_one.primary(), route_two.primary());
+    assert!(
+        route_one.primary() == Some(&node_one.node_id())
+            || route_one.primary() == Some(&node_two.node_id())
+    );
+
+    node_one.shutdown().await.unwrap();
+    node_two.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn draining_node_keeps_models_loaded_until_shutdown_and_peer_takes_over() {
     let model = ModelKey::new("asr", "1");
     let desired = BTreeMap::from([(
@@ -219,6 +352,7 @@ async fn draining_node_keeps_models_loaded_until_shutdown_and_peer_takes_over() 
         ModelRequirements {
             memory_mb: 256,
             gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
         },
     )]);
     let host_one_models = Arc::new(Mutex::new(BTreeSet::new()));
@@ -323,6 +457,7 @@ async fn model_finishing_load_after_drain_stays_loaded() {
         ModelRequirements {
             memory_mb: 256,
             gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
         },
     )]);
     let started = Arc::new(tokio::sync::Notify::new());
@@ -376,12 +511,68 @@ async fn model_finishing_load_after_drain_stays_loaded() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_set_change_unloads_old_pipeline_before_loading_new() {
+    let old = [ModelKey::new("asr", "1"), ModelKey::new("tts", "1")];
+    let new = [ModelKey::new("asr", "2"), ModelKey::new("tts", "2")];
+    let desired = |models: &[ModelKey; 2]| {
+        models
+            .iter()
+            .cloned()
+            .map(|model| {
+                (
+                    model,
+                    ModelRequirements {
+                        memory_mb: 256,
+                        gpu_memory_mb: 0,
+                        policy: ModelPolicy::default(),
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let loaded = Arc::new(Mutex::new(BTreeSet::new()));
+    let host = Arc::new(ExclusiveHost {
+        loaded: loaded.clone(),
+        limit: 2,
+    });
+    let node = start_cluster(options("cluster-secret", Vec::new(), desired(&old), host))
+        .await
+        .unwrap();
+    let old_set: BTreeSet<ModelKey> = old.iter().cloned().collect();
+    let new_set: BTreeSet<ModelKey> = new.iter().cloned().collect();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            *loaded.lock().unwrap() == old_set
+        })
+        .await,
+        "old pipeline did not load"
+    );
+    node.update_local(LocalUpdate {
+        desired_models: Some(desired(&new)),
+        ..LocalUpdate::default()
+    })
+    .await
+    .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            let loaded_now = loaded.lock().unwrap();
+            let advertised = node.state().local_advertisement().loaded_models.clone();
+            *loaded_now == new_set && advertised == new_set
+        })
+        .await,
+        "old pipeline was not unloaded before loading the incompatible new set"
+    );
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn slow_model_load_does_not_block_heartbeats_timeout_or_shutdown() {
     let desired = BTreeMap::from([(
         ModelKey::new("asr", "1"),
         ModelRequirements {
             memory_mb: 256,
             gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
         },
     )]);
     let mut slow = options(

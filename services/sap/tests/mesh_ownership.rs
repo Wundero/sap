@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{
-    AdmissionPolicy, ClusterOptions, ClusterRelayMode, Hardware, ModelKey, ModelRequirements,
-    PeerDiscovery, StaticDiscovery, start_cluster,
+    AdmissionPolicy, ClusterOptions, ClusterRelayMode, Hardware, ModelKey, ModelPolicy,
+    ModelRequirements, PeerDiscovery, StaticDiscovery, start_cluster,
 };
 use sap_domain::{DraftMode, RecordingSource};
 use sap_server::api;
@@ -141,6 +141,7 @@ async fn live_streams_are_refused_on_non_owner_cluster_node() {
         ModelRequirements {
             memory_mb: 256,
             gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
         },
     )]);
     let admission = AdmissionPolicy::new(Vec::new(), Some("secret".into())).unwrap();

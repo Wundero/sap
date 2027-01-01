@@ -73,6 +73,10 @@ relay = "default" # or "disabled" for private networks
 # heartbeat_ms = 2000
 # discovery_interval_ms = 30000
 # peer_timeout_ms = 10000
+# zone = "us-east-1a" # availability zone used to spread model replicas
+# [cluster.model_copies."asr@1.0.0"] # or key by model id
+# min = 1
+# max = "all" # or a fixed number; "all"/"every_capable_node" for live models
 
 [live]
 # Live streaming models are configured separately from worker final-pass models.
@@ -157,11 +161,13 @@ audio_snippet_column = "audio"
   `SAP_CLUSTER_TOPIC`, `SAP_CLUSTER_SEEDS`, `SAP_CLUSTER_DISCOVERY_DNS`,
   `SAP_CLUSTER_ALLOWED_PEERS`, `SAP_CLUSTER_SECRET`, `SAP_CLUSTER_KEY`,
   `SAP_CLUSTER_RELAY`, `SAP_CLUSTER_BIND`, `SAP_CLUSTER_HEARTBEAT_MS`,
-  `SAP_CLUSTER_DISCOVERY_INTERVAL_MS`, and `SAP_CLUSTER_PEER_TIMEOUT_MS` override the
-  matching file values. Nodes advertise hardware, loaded models, and request load and
-  compute deterministic placement locally; gossip carries only placement/load, never
-  jobs or sessions, and weights still download directly from S3. See
-  [clustering.md](clustering.md).
+  `SAP_CLUSTER_DISCOVERY_INTERVAL_MS`, `SAP_CLUSTER_PEER_TIMEOUT_MS`, and
+  `SAP_CLUSTER_ZONE` override the matching file values. `[cluster.model_copies]` sets
+  per-model minimum/maximum copies (`max = "all"`/`"every_capable_node"` for live).
+  Nodes advertise hardware, loaded models, request load, zone, free slots per model/kind
+  and replica policy, and compute deterministic placement and free-slot routing locally;
+  gossip carries only placement/load, never jobs or sessions, and weights still download
+  directly from S3. See [clustering.md](clustering.md).
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the

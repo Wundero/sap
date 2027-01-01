@@ -1039,15 +1039,9 @@ impl LiveSession {
         track.processed_samples = end_samples;
         let transcript = track.transcript.clone();
         let processed_samples = track.processed_samples;
-        let pending_audit = if track.transcript.invented_text_removed != track.last_audited_removals
-        {
-            let removals = track.transcript.invented_text_removed;
-            track.last_audited_removals = removals;
-            Some(removals)
-        } else {
-            None
-        };
-        let session_removals = pending_audit.map(|_| {
+        let current_removals = track.transcript.invented_text_removed;
+        let pending_audit = current_removals != track.last_audited_removals;
+        let session_removals = pending_audit.then(|| {
             let mut total = sap_domain::InventedTextRemovals::default();
             for track in self.tracks.values() {
                 total.add(track.transcript.invented_text_removed);
@@ -1070,7 +1064,7 @@ impl LiveSession {
             let requirements = state
                 .compliance
                 .requirements_for_policy(&self.record.policy);
-            if let Ok(records) = crate::audit::plan_session_audit(
+            match crate::audit::plan_session_audit(
                 state,
                 &requirements,
                 &self.record.policy,
@@ -1080,25 +1074,36 @@ impl LiveSession {
             )
             .await
             {
-                let records = crate::audit::with_invented_text_removals(
-                    &records,
-                    removals,
-                    state.filter_invented_text,
-                );
-                if let Err(error) = crate::audit::ensure_audit_current(
-                    state,
-                    self.owner,
-                    Some(self.record.id),
-                    None,
-                    &records,
-                )
-                .await
-                {
-                    tracing::warn!(
-                        %error,
-                        "failed to append live invented-text audit counts"
+                Ok(records) => {
+                    let records = crate::audit::with_invented_text_removals(
+                        &records,
+                        removals,
+                        state.filter_invented_text,
                     );
+                    match crate::audit::ensure_audit_current(
+                        state,
+                        self.owner,
+                        Some(self.record.id),
+                        None,
+                        &records,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            if let Some(track) = self.tracks.get_mut(&(stream_id, channel_index)) {
+                                track.last_audited_removals = current_removals;
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            %error,
+                            "failed to append live invented-text audit counts"
+                        ),
+                    }
                 }
+                Err(error) => tracing::warn!(
+                    %error,
+                    "failed to plan live invented-text audit counts"
+                ),
             }
         }
         if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled

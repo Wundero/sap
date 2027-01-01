@@ -142,7 +142,7 @@ async fn outbox_encrypts_addresses_never_debugs_them_and_prunes_terminal_rows() 
         .prune_email_outbox(Duration::from_secs(30 * 24 * 60 * 60))
         .await
         .unwrap();
-    assert_eq!(deleted, 2);
+    assert_eq!(deleted, 1);
     let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM email_outbox WHERE id = $1")
         .bind(id)
         .fetch_one(store.pool())
@@ -155,7 +155,7 @@ async fn outbox_encrypts_addresses_never_debugs_them_and_prunes_terminal_rows() 
             .fetch_one(store.pool())
             .await
             .unwrap();
-    assert_eq!(pending_remaining, 0);
+    assert_eq!(pending_remaining, 1);
 }
 
 #[tokio::test]

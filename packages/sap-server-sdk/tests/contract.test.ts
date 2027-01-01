@@ -660,7 +660,6 @@ const WRAPPER_EXCLUSIONS: Record<string, string> = {
   streamRecordingEvents: "WebSocket recording event stream",
   streamRecordingInput: "WebSocket recording input stream",
   attachSessionStream: "WebSocket session stream",
-  clusterMetrics: "low-level cluster metrics endpoint",
   oauthAuthorizationServerMetadata: "OAuth metadata; token acquisition is handled by the OAuth credential helpers",
   oauthToken: "OAuth token endpoint; use the OAuth credential helpers",
   oauthAuthorize: "Browser redirect authorization is refused by the server",

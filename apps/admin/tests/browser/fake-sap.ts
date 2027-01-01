@@ -1,4 +1,8 @@
 import { browserTestCredentials, fakeSapPort } from "./credentials";
+import {
+  handleFakeOperations,
+  resetFakeOperations,
+} from "./fake-sap-operations";
 
 const IDS = {
   tenant: "11111111-1111-1111-1111-111111111111",
@@ -169,6 +173,7 @@ const server = Bun.serve({
     if (url.pathname === "/__seen") return json({ requests: seen.slice(-50) });
     if (url.pathname === "/__reset") {
       seen.length = 0;
+      resetFakeOperations();
       return json({ reset: true });
     }
 
@@ -919,6 +924,13 @@ const server = Bun.serve({
         next_cursor: cursor ? null : 9001,
       });
     }
+
+    const operationResponse = await handleFakeOperations(
+      request,
+      url,
+      role as Role,
+    );
+    if (operationResponse) return operationResponse;
 
     return json({ error: "not_found" }, 404);
   },

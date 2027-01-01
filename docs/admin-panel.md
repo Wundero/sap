@@ -2,8 +2,9 @@
 
 `apps/admin` is the deployment control panel. The foundation and sign-in slice
 (#119) provides the application foundation, sign-in, access control and
-deployment wiring; the first #120 slice adds the reporting pages. The panel has
-its own Next.js image, Better Auth database and schema, and never reads sap's
+deployment wiring; #120 adds the reporting pages plus the operations pages for
+tenants, defaults, email, models, settings and admin access. The panel has its
+own Next.js image, Better Auth database and schema, and never reads sap's
 tables.
 
 The panel is **opt-in and off by default** in Compose and Helm. It is not public
@@ -317,6 +318,72 @@ The browser suite starts a local fake SAP admin API
 (`tests/browser/fake-sap.ts`) on `127.0.0.1:18080` so reporting views, role-
 scoped credentials, URL filters, CSV export, loading/empty/error states and
 privacy/no-PII guards are exercised without a full SAP server.
+
+## Operations pages (#120)
+
+The operations slice uses the same server-only, role-scoped admin client and
+reported-actor seam. Mutations are Next server actions that re-check the panel
+session, require recent sign-in (`requireSensitiveAction()`), verify the request
+origin (`assertSameOrigin()`), check the role capability, call the typed admin
+API, revalidate the panel, and redirect back with a notice while preserving URL
+filters. The browser never calls SAP directly and never receives a credential
+or actor header. Secrets returned once by the API (invite tokens, tenant/app
+keys, OAuth client secrets, admin credential secrets) are rendered only in the
+server action result alert with a one-time warning.
+
+- `/tenants` — **Tenants**: state/limit/cursor filters in the URL; create a
+  tenant; create a single-use invite with optional limits/spend/markup/
+  compliance presets and show its token once; list invite metadata without
+  addresses/tokens; revoke invites; approve/reject pending tenants; suspend,
+  activate and delete with confirmation. Read-only roles see the lists only.
+- `/tenants/[tenantId]` — **Tenant detail**: lifecycle, name, spend limit,
+  reset period, budget alerts and history, per-tenant overrides (quota limits,
+  retention, allowed models, markup, compliance, spend reset period, reason),
+  tenant API keys, apps (ID/principal only; write-only names), app keys,
+  storage destination and speaker source permissions, OAuth clients, quota
+  policies, and OIDC identity mappings (subjects write-only). It uses IDs instead
+  of app names/user references and links to filtered usage/cost and audit views.
+- `/defaults` — **Defaults**: spend limit, reset period and alert defaults for
+  new tenants; explicit `apply_to_existing` requires confirmation and shows its
+  effect on existing tenants.
+- `/email` — **Email**: configured/backend status, delivery counts, failures,
+  blocked/bounce/complaint counts and admin-only cost by message type and
+  tenant ID, plus suppression hashes with clear confirmation. Addresses and
+  message content are never rendered.
+- `/models` — **Models**: model list, active version/checksum, licence and
+  compliance metadata; selected model versions; evaluation gate results with
+  incomplete/failed markers and metric details; shadow outcomes/latency/IDs;
+  inline manifest promotion (gated by the evaluation gate) and rollback with
+  confirmation. Filters and cursors stay in the URL.
+- `/settings` — **Settings**: current effective document and locked deployment
+  paths (locked fields are disabled and marked read-only); editors for JSON
+  pipeline slots including ROVER weights and scalar thresholds; compare/preview
+  with before/after changes, warnings, errors and dangerous-change badges;
+  apply with expected-version conflict handling and a required reason; node
+  status/apply alerts; version history/detail and confirm-gated restore.
+- `/admin-access` — **Admin access** (owner/full only; hidden in navigation and
+  denied for other roles): panel people/invites and role-scope mapping
+  (read-only; invite/remove remains the panel CLI/company-group workflow) and
+  scoped SAP admin credential create/update/rotate/revoke through the admin API.
+  Credential secrets are shown once.
+- `/audit` and reporting pages remain as documented above.
+
+All operations forms show their effect; dangerous actions (delete, suspend,
+reject, revoke, rotate/update credentials, clear suppressions, model
+promote/rollback, settings apply/restore, defaults apply-to-existing, compliance
+override replacement) require an explicit inline confirmation with keyboard-
+focusable confirm/cancel buttons. Pages have loading/empty/error states, keep
+filters in URLs, use responsive scrollable tables and native labelled controls.
+The admin API remains the authority: panel role guards hide or disable forbidden
+controls, server actions re-check capabilities, and the SAP API enforces scopes
+(including full-only credentials/dangerous settings).
+
+The fake SAP admin API also holds stateful fixtures for tenant operations,
+defaults, email suppressions, models and gated lifecycle, versioned settings
+(preview/apply/conflict/restore) and sandbox admin credentials, and enforces
+the same scope matrix so browser tests cover creating a tenant, changing and
+restoring a ROVER weight, conflict handling, model promote/rollback, defaults,
+email suppression clearing, admin credential rotation, role guards and privacy.
 
 ## Container image
 

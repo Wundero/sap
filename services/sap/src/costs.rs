@@ -532,13 +532,7 @@ pub async fn pricing_engine_with_cache(
     base: &PriceBook,
     now: Option<&str>,
 ) -> PricingEngine {
-    let mut book = match store.effective_price_book(base, now).await {
-        Ok(book) => book,
-        Err(error) => {
-            tracing::warn!(%error, "failed to load effective cost price overrides");
-            base.clone()
-        }
-    };
+    let mut book = base.clone();
     match store.cached_aws_prices(now, true).await {
         Ok(rates) => book.aws_rates.extend(rates),
         Err(error) => tracing::warn!(%error, "failed to load cached AWS prices"),

@@ -4,6 +4,7 @@
 pub mod admin;
 pub mod admin_ops;
 pub mod admin_privacy;
+pub mod admin_reporting;
 pub mod admin_settings;
 pub mod agent;
 pub mod api;

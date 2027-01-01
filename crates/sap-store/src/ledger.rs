@@ -503,7 +503,8 @@ async fn rebuild_for_granularity(
         "INSERT INTO usage_rollups \
          (granularity, bucket_start, tenant_id, app_id, app_user_id, recording_id, \
           operation, dimension, quality, billable, overhead_cause, destination, \
-          network_class, request_type, direction, amount, record_count) \
+          network_class, request_type, direction, resource_kind, model, machine, \
+          amount, record_count) \
          SELECT $1, \
                 CASE WHEN $1 = 'hour' \
                      THEN date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
@@ -511,13 +512,13 @@ async fn rebuild_for_granularity(
                 END, \
                 tenant_id, app_id, app_user_id, recording_id, operation, dimension, \
                 quality, billable, overhead_cause, destination, network_class, request_type, \
-                direction, SUM(amount), COUNT(*) \
+                direction, resource_kind, model, machine, SUM(amount), COUNT(*) \
          FROM usage_records \
          WHERE ($2::timestamptz IS NULL OR occurred_at >= $2::timestamptz) \
            AND ($3::timestamptz IS NULL OR occurred_at < $3::timestamptz) \
          GROUP BY tenant_id, app_id, app_user_id, recording_id, operation, dimension, \
                   quality, billable, overhead_cause, destination, network_class, \
-                  request_type, direction, \
+                  request_type, direction, resource_kind, model, machine, \
                   CASE WHEN $1 = 'hour' \
                        THEN date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
                        ELSE date_trunc('day', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
@@ -785,7 +786,8 @@ async fn update_rollup(
         "INSERT INTO usage_rollups \
          (granularity, bucket_start, tenant_id, app_id, app_user_id, recording_id, \
           operation, dimension, quality, billable, overhead_cause, destination, \
-          network_class, request_type, direction, amount, record_count) \
+          network_class, request_type, direction, resource_kind, model, machine, \
+          amount, record_count) \
          SELECT $2, \
                 CASE WHEN $2 = 'hour' \
                      THEN date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' \
@@ -793,11 +795,12 @@ async fn update_rollup(
                 END, \
                 tenant_id, app_id, app_user_id, recording_id, operation, dimension, \
                 quality, billable, overhead_cause, destination, network_class, request_type, \
-                direction, amount, 1 \
+                direction, resource_kind, model, machine, amount, 1 \
          FROM usage_records WHERE id = $1 \
          ON CONFLICT (granularity, bucket_start, tenant_id, app_id, app_user_id, \
                       recording_id, operation, dimension, quality, billable, overhead_cause, \
-                      destination, network_class, request_type, direction) \
+                      destination, network_class, request_type, direction, resource_kind, \
+                      model, machine) \
          DO UPDATE SET amount = usage_rollups.amount + EXCLUDED.amount, \
                        record_count = usage_rollups.record_count + EXCLUDED.record_count, \
                        updated_at = now()",

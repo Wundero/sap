@@ -384,6 +384,13 @@ fn register_admin_protected_routes(
         ],
         "/v1/admin/audit" => [get: crate::admin::list_admin_audit],
         "/v1/admin/model-audit" => [get: crate::admin::list_admin_model_audit],
+        "/v1/admin/usage" => [get: crate::admin_reporting::list_admin_usage],
+        "/v1/admin/costs" => [get: crate::admin_reporting::list_admin_costs],
+        "/v1/admin/costs/machines" => [
+            get: crate::admin_reporting::list_admin_machine_costs
+        ],
+        "/v1/admin/costs/overhead" => [get: crate::admin_reporting::list_admin_overhead],
+        "/v1/admin/performance" => [get: crate::admin_reporting::get_admin_performance],
         "/v1/admin/jobs" => [get: crate::admin_ops::list_admin_jobs],
         "/v1/admin/jobs/{job_id}" => [get: crate::admin_ops::get_admin_job],
         "/v1/admin/queues" => [get: crate::admin_ops::list_admin_work_queues],

@@ -1283,13 +1283,13 @@ async fn insert_cost_record_tx(
           network_class, request_type, direction, operation, dimension, category, \
           billing_class, overhead_cause, admin_only, quantity, unit, unit_price_usd, \
           raw_cost_usd, markup_percent, markup_usd, tenant_price_usd, price_source, priced, \
-          unpriced_reason, price_snapshot, finality, recalculation_id) \
+          unpriced_reason, price_snapshot, finality, recalculation_id, estimated) \
          VALUES ($1, $2, $3, $4, $5, $6::timestamptz, \
            date_trunc('hour', $6::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', \
            date_trunc('day', $6::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', \
            $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, \
            $23, $24, $25, $26::numeric, $27, $28::numeric, $29::numeric, $30::numeric, \
-           $31::numeric, $32::numeric, $33, $34, $35, $36, $37, $38) \
+           $31::numeric, $32::numeric, $33, $34, $35, $36, $37, $38, $39) \
          ON CONFLICT (idempotency_key) DO NOTHING",
     )
     .bind(record.key)
@@ -1335,6 +1335,7 @@ async fn insert_cost_record_tx(
     .bind(record.price_snapshot)
     .bind(record.finality)
     .bind(record.recalculation_id)
+    .bind(record.row.quality == "estimated")
     .execute(&mut **tx)
     .await?;
     Ok(result.rows_affected())
@@ -1376,13 +1377,13 @@ async fn insert_adjustment_row_tx(
           network_class, request_type, direction, operation, dimension, category, \
           billing_class, overhead_cause, admin_only, quantity, unit, unit_price_usd, \
           raw_cost_usd, markup_percent, markup_usd, tenant_price_usd, price_source, priced, \
-          unpriced_reason, price_snapshot, finality, recalculation_id) \
+          unpriced_reason, price_snapshot, finality, recalculation_id, estimated) \
          VALUES ($1, 'adjustment', $2, $3, $4, $5::timestamptz, \
            date_trunc('hour', $5::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', \
            date_trunc('day', $5::timestamptz AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', \
            $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, \
            $22, $23, $24, $25::numeric, $26, $27::numeric, $28::numeric, $29::numeric, \
-           $30::numeric, $31::numeric, $32, $33, $34, $35, 'adjusted', $36) \
+           $30::numeric, $31::numeric, $32, $33, $34, $35, 'adjusted', $36, $37) \
          ON CONFLICT (idempotency_key) DO NOTHING",
     )
     .bind(adjustment.key)
@@ -1426,6 +1427,7 @@ async fn insert_adjustment_row_tx(
     .bind(adjustment.unpriced_reason)
     .bind(adjustment.price_snapshot)
     .bind(adjustment.recalc_id)
+    .bind(row.quality == "estimated")
     .execute(&mut **tx)
     .await?;
     Ok(())

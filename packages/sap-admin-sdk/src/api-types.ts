@@ -12,12 +12,17 @@ export interface components {
     AdminClusterModelMetrics: { copies: number; free_slots: Array<components["schemas"]["AdminClusterFreeSlots"]>; loaded_copies: number; model_id: string; model_version: string; moves: number; refused_work: number; };
     AdminClusterNode: { active_requests: number; cpu_cores: number; draining: boolean; gpus: Array<components["schemas"]["AdminClusterGpu"]>; healthy: boolean; loaded_models: Array<components["schemas"]["AdminClusterModelKey"]>; memory_mb: number; node_id: string; queued_requests: number; zone: string | null; };
     AdminClusterState: { enabled: boolean; local_node: string | null; models: Array<components["schemas"]["AdminClusterModelMetrics"]>; nodes: Array<components["schemas"]["AdminClusterNode"]>; unplaced_models: Array<components["schemas"]["AdminClusterModelKey"]>; };
+    AdminCostReport: { from: string | null; group_by: Array<string>; indicators: components["schemas"]["AdminReportIndicators"]; next_cursor: string | null; rows: Array<components["schemas"]["AdminCostRow"]>; step: string; to: string | null; totals: components["schemas"]["AdminCostTotals"]; };
+    AdminCostRow: { app_id: string | null; attributed_raw_cost_usd: string; billing_class: string | null; bucket_start: string; category: string | null; dimension: string | null; estimated: boolean; estimated_records: number; idle_raw_cost_usd: string; machine: string | null; markup_usd: string; model: string | null; operation: string | null; overhead_cause: string | null; overhead_raw_cost_usd: string; provisional_records: number; raw_cost_usd: string; record_count: number; recording_id: string | null; resource_type: string | null; settling: boolean; tenant_id: string | null; tenant_price_usd: string; unpriced: boolean; unpriced_records: number; user_id: string | null; };
+    AdminCostTotals: { attributed_raw_cost_usd: string; estimated_records: number; idle_raw_cost_usd: string; markup_usd: string; overhead_raw_cost_usd: string; provisional_records: number; raw_cost_usd: string; record_count: number; tenant_price_usd: string; unpriced_records: number; };
     AdminCredentialList: { credentials: Array<components["schemas"]["ApiKeyInfo"]>; next_cursor?: string | null; };
     AdminJobDetail: { app_id: string; audio_id: string | null; created_at: string; error_code: string | null; id: string; models: Array<components["schemas"]["AdminJobModel"]>; priority: number; queue: string; session_id: string | null; status: string; tenant_id: string; updated_at: string; };
     AdminJobInfo: { app_id: string; audio_id: string | null; created_at: string; error_code: string | null; id: string; priority: number; queue: string; session_id: string | null; status: string; tenant_id: string; updated_at: string; };
     AdminJobList: { jobs: Array<components["schemas"]["AdminJobInfo"]>; next_cursor: string | null; };
     AdminJobModel: { checksum: string; model_id: string; model_version: string; purpose: string; };
     AdminKeyRole: "member" | "viewer";
+    AdminMachineCostReport: { from: string | null; indicators: components["schemas"]["AdminReportIndicators"]; next_cursor: string | null; rows: Array<components["schemas"]["AdminMachineCostRow"]>; to: string | null; totals: components["schemas"]["AdminCostTotals"]; };
+    AdminMachineCostRow: { attributed_raw_cost_usd: string; attributed_seconds: number; estimated: boolean; estimated_records: number; idle_raw_cost_usd: string; idle_seconds: number; machine: string; markup_usd: string; overhead_raw_cost_usd: string; provisional_records: number; raw_cost_usd: string; record_count: number; settling: boolean; tenant_price_usd: string; unpriced: boolean; unpriced_records: number; uptime_seconds: number; utilization: number; };
     AdminModelAuditCompliance: { allow_foreign_residency: boolean; level: string; overridden: boolean; zero_retention: boolean; };
     AdminModelAuditItem: { app_id: string; checksum: string; compliance: components["schemas"]["AdminModelAuditCompliance"]; created_at: string; event_id: string; id: string; job_id: string | null; model_id: string; model_version: string; parameters: unknown; prev_hash: string; purpose: string; record_hash: string; seq: number; session_id: string | null; tenant_id: string; };
     AdminModelAuditList: { items: Array<components["schemas"]["AdminModelAuditItem"]>; next_cursor: number | null; };
@@ -32,6 +37,16 @@ export interface components {
     AdminModelShadowResultList: { next_cursor: string | null; results: Array<components["schemas"]["AdminModelShadowResult"]>; };
     AdminModelVersionInfo: { activated_at: string; active: boolean; checksum: string; model_id: string; model_version: string; retired_at: string | null; };
     AdminModelVersionList: { versions: Array<components["schemas"]["AdminModelVersionInfo"]>; };
+    AdminOverheadReport: { from: string | null; indicators: components["schemas"]["AdminReportIndicators"]; next_cursor: string | null; rows: Array<components["schemas"]["AdminOverheadRow"]>; to: string | null; totals: components["schemas"]["AdminCostTotals"]; };
+    AdminOverheadRow: { cause: string; estimated: boolean; estimated_records: number; markup_usd: string; provisional_records: number; raw_cost_usd: string; record_count: number; settling: boolean; tenant_id: string | null; tenant_price_usd: string; unpriced: boolean; unpriced_records: number; };
+    AdminPerformanceCapacity: { active_leases: number; active_workers: number; machines: Array<components["schemas"]["AdminPerformanceMachine"]>; queues: Array<components["schemas"]["AdminPerformanceQueueDepth"]>; };
+    AdminPerformanceErrorRow: { bucket_start: string | null; count: number; error_type: string | null; method: string | null; metric: string; model: string | null; operation: string | null; queue: string | null; route: string | null; service_name: string; service_role: string; status_code: string | null; work_kind: string | null; };
+    AdminPerformanceLatencyRow: { average_seconds: number; bucket_start: string | null; count: number; max_seconds: number; metric: string; model: string | null; operation: string | null; p50_seconds: number; p90_seconds: number; p95_seconds: number; p99_seconds: number; queue: string | null; route: string | null; service_name: string; service_role: string; stage: string | null; status: string | null; work_kind: string | null; };
+    AdminPerformanceMachine: { cpu_count: number; gpu_count: number; gpu_device_share: number; gpu_memory_mb: number; instance_type: string; machine_id: string; memory_bytes: number; service_name: string; service_role: string; uptime_seconds: number; };
+    AdminPerformanceQueueDepth: { leased: number; oldest_pending_seconds: number | null; pending: number; queue: string; work_kind: string; };
+    AdminPerformanceReport: { capacity: components["schemas"]["AdminPerformanceCapacity"]; errors: Array<components["schemas"]["AdminPerformanceErrorRow"]>; from: string | null; indicators: components["schemas"]["AdminReportIndicators"]; latency: Array<components["schemas"]["AdminPerformanceLatencyRow"]>; queue_delay: Array<components["schemas"]["AdminPerformanceLatencyRow"]>; step: string | null; throughput: Array<components["schemas"]["AdminPerformanceThroughputRow"]>; to: string | null; };
+    AdminPerformanceThroughputRow: { average: number | null; bucket_start: string | null; count: number; metric: string; model: string | null; operation: string | null; queue: string | null; route: string | null; service_name: string; service_role: string; total: number; work_kind: string | null; };
+    AdminReportIndicators: { estimated: boolean; estimated_records: number; provisional_records: number; settling: boolean; unpriced: boolean; unpriced_records: number; };
     AdminSettingsAlert: { attempted_version: number; created_at: string; error: string; id: number; last_good_version: number; node_id: string; };
     AdminSettingsCurrent: { locked: Array<string>; settings: unknown; version: number; };
     AdminSettingsExport: { toml: string; version: number; };
@@ -45,6 +60,8 @@ export interface components {
     AdminSettingsVersion: { after: unknown; author: string; before: unknown; created_at: string; reason: string; restored_from: number | null; validation: unknown; version: number; };
     AdminTenantSettings: { allowed_models: Array<string>; compliance_level: string | null; limits: Record<string, number>; markup_bps: number | null; reason: string | null; spend_reset_period: string | null; tenant_id: string; updated_at: string; updated_by: string | null; };
     AdminTenantSettingsRequest: { allowed_models?: Array<string> | null; compliance_level?: string; limits?: Record<string, number> | null; markup_bps?: number; reason?: string; spend_reset_period?: string; };
+    AdminUsageReport: { from: string | null; group_by: Array<string>; indicators: components["schemas"]["AdminReportIndicators"]; next_cursor: string | null; rows: Array<components["schemas"]["AdminUsageRow"]>; step: string; to: string | null; };
+    AdminUsageRow: { amount: number; app_id: string | null; billable: boolean; bucket_start: string; dimension: string; estimated: boolean; estimated_amount: number; machine: string | null; measured_amount: number; model: string | null; operation: string; overhead_cause: string | null; record_count: number; recording_id: string | null; resource_type: string | null; tenant_id: string | null; user_id: string | null; };
     AdminWorkerInfo: { active_leases: number; kinds: Array<string>; oldest_lease_expires_at: string | null; queues: Array<string>; worker_id: string; };
     AdminWorkerList: { workers: Array<components["schemas"]["AdminWorkerInfo"]>; };
     AdminWorkQueue: { failed: number; leased: number; oldest_pending_at: string | null; pending: number; queue: string; succeeded: number; };
@@ -350,6 +367,42 @@ export interface operations {
         requestBody?: never;
         responses: {
         200: { content: { "application/json": components["schemas"]["AdminClusterState"] } };
+        };
+    };
+    listAdminCosts: {
+        parameters: {
+            query?: { from?: string; to?: string; tenant_id?: string; app_id?: string; user_id?: string; recording_id?: string; model?: string; machine?: string; resource_type?: string; group_by?: Array<string>; step?: string; cursor?: string; limit?: number; format?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminCostReport"] } };
+        };
+    };
+    listAdminMachineCosts: {
+        parameters: {
+            query?: { from?: string; to?: string; machine?: string; cursor?: string; limit?: number; format?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminMachineCostReport"] } };
+        };
+    };
+    listAdminOverheadCosts: {
+        parameters: {
+            query?: { from?: string; to?: string; tenant_id?: string; cursor?: string; limit?: number; format?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminOverheadReport"] } };
         };
     };
     listAdminCredentials: {
@@ -736,6 +789,18 @@ export interface operations {
         200: { content: { "application/json": components["schemas"]["OidcIdentityInfo"] } };
         };
     };
+    getAdminPerformance: {
+        parameters: {
+            query?: { from?: string; to?: string; step?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminPerformanceReport"] } };
+        };
+    };
     listAdminWorkQueues: {
         parameters: {
             query?: { tenant_id?: string; app_id?: string; };
@@ -1046,6 +1111,18 @@ export interface operations {
         requestBody?: never;
         responses: {
         200: { content: { "application/json": components["schemas"]["TenantInfo"] } };
+        };
+    };
+    listAdminUsage: {
+        parameters: {
+            query?: { from?: string; to?: string; tenant_id?: string; app_id?: string; user_id?: string; recording_id?: string; model?: string; machine?: string; resource_type?: string; group_by?: Array<string>; step?: string; cursor?: string; limit?: number; format?: string; };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+        200: { content: { "application/json": components["schemas"]["AdminUsageReport"] } };
         };
     };
     listWorkerKeys: {

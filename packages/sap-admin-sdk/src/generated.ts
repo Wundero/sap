@@ -445,6 +445,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  getAdminPerformance: {
+    operationId: "getAdminPerformance",
+    method: "GET",
+    path: "/v1/admin/performance",
+    summary: "Report throughput, latency percentiles, queue delay, errors and capacity",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["from", "to", "step"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   getApp: {
     operationId: "getApp",
     method: "GET",
@@ -655,6 +670,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listAdminCosts: {
+    operationId: "listAdminCosts",
+    method: "GET",
+    path: "/v1/admin/costs",
+    summary: "Aggregate costs across tenants with raw, markup and tenant price split",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["from", "to", "tenant_id", "app_id", "user_id", "recording_id", "model", "machine", "resource_type", "group_by", "step", "cursor", "limit", "format"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listAdminCredentials: {
     operationId: "listAdminCredentials",
     method: "GET",
@@ -678,6 +708,21 @@ export const operations = {
     tag: "admin",
     pathParams: [],
     queryParams: ["tenant_id", "app_id", "session_id", "status", "queue", "model_id", "cursor", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminMachineCosts: {
+    operationId: "listAdminMachineCosts",
+    method: "GET",
+    path: "/v1/admin/costs/machines",
+    summary: "Report cost, use and idle time per machine",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["from", "to", "machine", "cursor", "limit", "format"],
     headerParams: [],
     hasRequestBody: false,
     requestContentType: null,
@@ -753,6 +798,36 @@ export const operations = {
     tag: "admin",
     pathParams: ["model_id"],
     queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminOverheadCosts: {
+    operationId: "listAdminOverheadCosts",
+    method: "GET",
+    path: "/v1/admin/costs/overhead",
+    summary: "Report deployment overhead and idle cost by cause and tenant",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["from", "to", "tenant_id", "cursor", "limit", "format"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  listAdminUsage: {
+    operationId: "listAdminUsage",
+    method: "GET",
+    path: "/v1/admin/usage",
+    summary: "Aggregate usage across tenants with filters, steps, cursors and CSV",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["from", "to", "tenant_id", "app_id", "user_id", "recording_id", "model", "machine", "resource_type", "group_by", "step", "cursor", "limit", "format"],
     headerParams: [],
     hasRequestBody: false,
     requestContentType: null,
@@ -1411,6 +1486,7 @@ export interface GeneratedClient {
   getAdminCredential(...args: OperationArgs<"getAdminCredential">): Promise<OperationResponse<"getAdminCredential">>;
   getAdminJob(...args: OperationArgs<"getAdminJob">): Promise<OperationResponse<"getAdminJob">>;
   getAdminModel(...args: OperationArgs<"getAdminModel">): Promise<OperationResponse<"getAdminModel">>;
+  getAdminPerformance(...args: OperationArgs<"getAdminPerformance">): Promise<OperationResponse<"getAdminPerformance">>;
   getApp(...args: OperationArgs<"getApp">): Promise<OperationResponse<"getApp">>;
   getDestination(...args: OperationArgs<"getDestination">): Promise<OperationResponse<"getDestination">>;
   getKey(...args: OperationArgs<"getKey">): Promise<OperationResponse<"getKey">>;
@@ -1425,13 +1501,17 @@ export interface GeneratedClient {
   getTenantSettings(...args: OperationArgs<"getTenantSettings">): Promise<OperationResponse<"getTenantSettings">>;
   getWorkerKey(...args: OperationArgs<"getWorkerKey">): Promise<OperationResponse<"getWorkerKey">>;
   listAdminAudit(...args: OperationArgs<"listAdminAudit">): Promise<OperationResponse<"listAdminAudit">>;
+  listAdminCosts(...args: OperationArgs<"listAdminCosts">): Promise<OperationResponse<"listAdminCosts">>;
   listAdminCredentials(...args: OperationArgs<"listAdminCredentials">): Promise<OperationResponse<"listAdminCredentials">>;
   listAdminJobs(...args: OperationArgs<"listAdminJobs">): Promise<OperationResponse<"listAdminJobs">>;
+  listAdminMachineCosts(...args: OperationArgs<"listAdminMachineCosts">): Promise<OperationResponse<"listAdminMachineCosts">>;
   listAdminModelAudit(...args: OperationArgs<"listAdminModelAudit">): Promise<OperationResponse<"listAdminModelAudit">>;
   listAdminModelEvaluations(...args: OperationArgs<"listAdminModelEvaluations">): Promise<OperationResponse<"listAdminModelEvaluations">>;
   listAdminModels(...args: OperationArgs<"listAdminModels">): Promise<OperationResponse<"listAdminModels">>;
   listAdminModelShadows(...args: OperationArgs<"listAdminModelShadows">): Promise<OperationResponse<"listAdminModelShadows">>;
   listAdminModelVersions(...args: OperationArgs<"listAdminModelVersions">): Promise<OperationResponse<"listAdminModelVersions">>;
+  listAdminOverheadCosts(...args: OperationArgs<"listAdminOverheadCosts">): Promise<OperationResponse<"listAdminOverheadCosts">>;
+  listAdminUsage(...args: OperationArgs<"listAdminUsage">): Promise<OperationResponse<"listAdminUsage">>;
   listAdminWorkers(...args: OperationArgs<"listAdminWorkers">): Promise<OperationResponse<"listAdminWorkers">>;
   listAdminWorkQueues(...args: OperationArgs<"listAdminWorkQueues">): Promise<OperationResponse<"listAdminWorkQueues">>;
   listAppKeys(...args: OperationArgs<"listAppKeys">): Promise<OperationResponse<"listAppKeys">>;
@@ -1580,6 +1660,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getAdminCredential: (...args) => executeOperation(options, "getAdminCredential", ...args),
     getAdminJob: (...args) => executeOperation(options, "getAdminJob", ...args),
     getAdminModel: (...args) => executeOperation(options, "getAdminModel", ...args),
+    getAdminPerformance: (...args) => executeOperation(options, "getAdminPerformance", ...args),
     getApp: (...args) => executeOperation(options, "getApp", ...args),
     getDestination: (...args) => executeOperation(options, "getDestination", ...args),
     getKey: (...args) => executeOperation(options, "getKey", ...args),
@@ -1594,13 +1675,17 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getTenantSettings: (...args) => executeOperation(options, "getTenantSettings", ...args),
     getWorkerKey: (...args) => executeOperation(options, "getWorkerKey", ...args),
     listAdminAudit: (...args) => executeOperation(options, "listAdminAudit", ...args),
+    listAdminCosts: (...args) => executeOperation(options, "listAdminCosts", ...args),
     listAdminCredentials: (...args) => executeOperation(options, "listAdminCredentials", ...args),
     listAdminJobs: (...args) => executeOperation(options, "listAdminJobs", ...args),
+    listAdminMachineCosts: (...args) => executeOperation(options, "listAdminMachineCosts", ...args),
     listAdminModelAudit: (...args) => executeOperation(options, "listAdminModelAudit", ...args),
     listAdminModelEvaluations: (...args) => executeOperation(options, "listAdminModelEvaluations", ...args),
     listAdminModels: (...args) => executeOperation(options, "listAdminModels", ...args),
     listAdminModelShadows: (...args) => executeOperation(options, "listAdminModelShadows", ...args),
     listAdminModelVersions: (...args) => executeOperation(options, "listAdminModelVersions", ...args),
+    listAdminOverheadCosts: (...args) => executeOperation(options, "listAdminOverheadCosts", ...args),
+    listAdminUsage: (...args) => executeOperation(options, "listAdminUsage", ...args),
     listAdminWorkers: (...args) => executeOperation(options, "listAdminWorkers", ...args),
     listAdminWorkQueues: (...args) => executeOperation(options, "listAdminWorkQueues", ...args),
     listAppKeys: (...args) => executeOperation(options, "listAppKeys", ...args),

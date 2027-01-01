@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/.well-known/oauth-authorization-server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch OAuth authorization server metadata */
+        get: operations["oauthAuthorizationServerMetadata"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -38,6 +55,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/oauth/authorize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browser redirect authorization is not supported */
+        get: operations["oauthAuthorize"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Register an OAuth client with an RFC 7591 initial access token */
+        post: operations["registerOAuthClient"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/register/{client_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a dynamically registered OAuth client (RFC 7592) */
+        get: operations["getRegisteredOAuthClient"];
+        /** Update a dynamically registered OAuth client (RFC 7592) */
+        put: operations["updateRegisteredOAuthClient"];
+        post?: never;
+        /** Revoke a dynamically registered OAuth client (RFC 7592) */
+        delete: operations["deleteRegisteredOAuthClient"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Exchange client credentials for an access token */
+        post: operations["oauthToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/openapi/public.json": {
         parameters: {
             query?: never;
@@ -64,6 +151,270 @@ export interface paths {
         };
         /** Check server readiness */
         get: operations["ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the tenant's apps */
+        get: operations["listApps"];
+        put?: never;
+        /** Create an app for the tenant */
+        post: operations["createApp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one of the tenant's apps */
+        get: operations["getApp"];
+        put?: never;
+        post?: never;
+        /** Delete an app and its content after explicit confirmation */
+        delete: operations["deleteApp"];
+        options?: never;
+        head?: never;
+        /** Rename an app using conditional version matching */
+        patch: operations["updateApp"];
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/deletion-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Explain what deleting an app removes */
+        get: operations["getAppDeletionImpact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List storage destinations an app may use */
+        get: operations["listAppDestinations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List an app's API keys */
+        get: operations["listAppKeys"];
+        put?: never;
+        /** Create an app API key */
+        post: operations["createAppKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an app API key without its secret */
+        get: operations["getAppKey"];
+        put?: never;
+        post?: never;
+        /** Revoke an app API key */
+        delete: operations["revokeAppKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/keys/{key_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate an app API key with an overlap */
+        post: operations["rotateAppKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Lower an app or user limit within the tenant bound */
+        put: operations["updateAppLimit"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/oauth-client-metadata": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a client ID metadata document URL for an app */
+        post: operations["approveClientMetadataDocument"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/oauth-clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List an app's OAuth clients */
+        get: operations["listAppOAuthClients"];
+        put?: never;
+        /** Register an OAuth client for an app */
+        post: operations["createAppOAuthClient"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/oauth-clients/{client_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an app OAuth client without secrets */
+        get: operations["getAppOAuthClient"];
+        put?: never;
+        post?: never;
+        /** Revoke an app OAuth client */
+        delete: operations["revokeAppOAuthClient"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/oauth-clients/{client_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate an app OAuth client secret or signing key */
+        post: operations["rotateAppOAuthClient"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/registration-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List an app's OAuth registration tokens */
+        get: operations["listRegistrationTokens"];
+        put?: never;
+        /** Create an OAuth dynamic registration token for an app */
+        post: operations["createRegistrationToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/registration-tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read an app OAuth registration token without its value */
+        get: operations["getRegistrationToken"];
+        put?: never;
+        post?: never;
+        /** Revoke an app OAuth registration token */
+        delete: operations["revokeRegistrationToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/apps/{app_id}/speaker-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List speaker sources an app may use */
+        get: operations["listAppSpeakerSources"];
         put?: never;
         post?: never;
         delete?: never;
@@ -242,6 +593,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read tenant costs */
+        get: operations["getCosts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/grants/{grant_id}": {
         parameters: {
             query?: never;
@@ -293,6 +661,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read tenant, app, and user limits with current use */
+        get: operations["getLimits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/live-tickets": {
         parameters: {
             query?: never;
@@ -304,6 +689,23 @@ export interface paths {
         put?: never;
         /** Create a single-use WebSocket ticket */
         post: operations["createLiveTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/management-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the tenant's management audit history */
+        get: operations["listManagementHistory"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -408,6 +810,23 @@ export interface paths {
         put?: never;
         /** Upload a framed audio chunk */
         post: operations["uploadRecordingChunk"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/recordings/{recording_id}/cost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a recording's cost and finality */
+        get: operations["getRecordingCost"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -789,6 +1208,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read tenant usage */
+        get: operations["getUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/webhook-deliveries": {
         parameters: {
             query?: never;
@@ -901,6 +1337,116 @@ export interface components {
             audio_id: string;
             /** Format: uuid */
             id: string;
+        };
+        /** @enum {string} */
+        AdminKeyRole: "member" | "viewer";
+        /** @description Paginated allowed names (storage destinations or speaker sources). */
+        AllowedNamePage: {
+            /** @description Allowed names in ascending order. */
+            items: string[];
+            /** @description Last name when another page may exist. */
+            next_cursor?: string | null;
+        };
+        /** @description Summary of everything an app deletion removes. */
+        AppDeletionImpact: {
+            /**
+             * Format: int64
+             * @description Number of API keys revoked.
+             */
+            api_keys: number;
+            /**
+             * Format: uuid
+             * @description App identifier.
+             */
+            app_id: string;
+            /** @description App display name. */
+            app_name: string;
+            /**
+             * Format: int64
+             * @description Number of retained audio objects.
+             */
+            audio_objects: number;
+            /**
+             * Format: int64
+             * @description Number of conversations.
+             */
+            conversations: number;
+            /**
+             * Format: int64
+             * @description Number of allowed storage destinations removed.
+             */
+            destinations: number;
+            /**
+             * Format: int64
+             * @description Number of jobs.
+             */
+            jobs: number;
+            /**
+             * Format: int64
+             * @description Number of OAuth clients revoked.
+             */
+            oauth_clients: number;
+            /**
+             * Format: int64
+             * @description Number of app and user quota policies removed.
+             */
+            quota_policies: number;
+            /**
+             * Format: int64
+             * @description Number of recordings.
+             */
+            recordings: number;
+            /**
+             * Format: int64
+             * @description Number of delegated resource grants removed.
+             */
+            resource_grants: number;
+            /**
+             * Format: int64
+             * @description Number of staged session chunks.
+             */
+            session_chunks: number;
+            /**
+             * Format: int64
+             * @description Number of sessions.
+             */
+            sessions: number;
+            /**
+             * Format: int64
+             * @description Number of allowed speaker sources removed.
+             */
+            speaker_sources: number;
+            /**
+             * Format: int64
+             * @description Number of speakers.
+             */
+            speakers: number;
+            /**
+             * Format: int64
+             * @description Number of transcripts.
+             */
+            transcripts: number;
+            /**
+             * Format: int64
+             * @description Number of TTS requests.
+             */
+            tts_requests: number;
+            /**
+             * Format: int64
+             * @description Number of webhook endpoints removed.
+             */
+            webhook_endpoints: number;
+        };
+        /** @description Request for a tenant to approve a client ID metadata document URL. */
+        ApproveMetadataDocument: {
+            /** @description Client types allowed for this URL; defaults to signing-key and workload clients. */
+            allowed_client_types?: components["schemas"]["OAuthClientKind"][] | null;
+            /** @description App scopes the metadata client may request; defaults to the caller's app scopes. */
+            allowed_scopes?: string[] | null;
+            /** @description Optional display name override when the document omits `client_name`. */
+            name?: string | null;
+            /** @description HTTPS URL used as the OAuth `client_id`. */
+            url: string;
         };
         CandidateNames: string[];
         /** @description Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings. */
@@ -1038,6 +1584,65 @@ export interface components {
              */
             utterance_id: string;
         };
+        /** @description Tenant cost report response. */
+        CostReportResponse: {
+            /** @description Whether dollar reporting is enabled for this deployment. */
+            dollars_enabled: boolean;
+            /** @description Applied grouping keys in canonical order. */
+            group_by: string[];
+            /** @description Cursor for the next page, when more rows exist. */
+            next_cursor?: string | null;
+            /** @description Grouped cost rows. */
+            rows: components["schemas"]["CostReportRow"][];
+            /** @description Applied time bucket step. */
+            step: string;
+        };
+        /** @description One grouped cost row in a tenant cost report. */
+        CostReportRow: {
+            /**
+             * Format: int64
+             * @description Number of adjustment rows included.
+             */
+            adjustments_count: number;
+            /** @description Signed tenant-price adjustments included in `amount_usd`. */
+            adjustments_usd: string;
+            /** @description Tenant price including markup, including signed adjustments. */
+            amount_usd: string;
+            /**
+             * Format: uuid
+             * @description Owning app id when grouped by app.
+             */
+            app_id?: string | null;
+            /** @description UTC time bucket start when grouped by time. */
+            bucket_start?: string | null;
+            /** @description Latest recorded-at timestamp in the group. */
+            latest_recorded_at?: string | null;
+            /** @description Whether any included line is provisional. */
+            provisional: boolean;
+            /** @description Summed cost quantity. */
+            quantity: string;
+            /**
+             * Format: uuid
+             * @description Recording id when grouped by recording.
+             */
+            recording_id?: string | null;
+            /** @description Cost category when grouped by resource type. */
+            resource_type?: string | null;
+            /** @description Whether any included line is unpriced. */
+            unpriced: boolean;
+            /**
+             * Format: uuid
+             * @description App-scoped internal user id when grouped by user.
+             */
+            user_id?: string | null;
+            /** @description App-scoped user reference when grouped by user (only for the owning app). */
+            user_reference?: string | null;
+        };
+        CreateAppKey: {
+            expires_at?: string | null;
+            role: components["schemas"]["AdminKeyRole"];
+            scopes?: string[];
+        };
         CreateConversation: {
             destination?: string;
             /** Format: int64 */
@@ -1076,6 +1681,34 @@ export interface components {
             /** @enum {string} */
             resource_kind: "conversation";
         };
+        /** @description Request to create an app for the caller's tenant. */
+        CreateManagedApp: {
+            /** @description Display name, unique within the tenant. */
+            name: string;
+        };
+        /** @description Request to create an OAuth client for an app. */
+        CreateManagedOAuthClient: {
+            /** @description Asymmetric algorithms allowed for assertions or workload tokens. */
+            allowed_algorithms?: string[];
+            /** @description App scopes the client may request, bounded by the tenant credential. */
+            allowed_scopes?: string[];
+            /** @description Exact IAM role ARN for an `aws_role` client. */
+            aws_role_arn?: string | null;
+            /** @description `secret`, `private_key_jwt`, or `workload`. */
+            client_type: components["schemas"]["OAuthClientKind"];
+            /** @description Registered public signing keys for a `private_key_jwt` client. */
+            jwks?: components["schemas"]["OAuthJwkInput"][];
+            /** @description JWKS URL for a signing-key client or workload issuer. */
+            jwks_url?: string | null;
+            /** @description Display name. */
+            name: string;
+            /** @description Exact workload token audience. */
+            workload_audience?: string | null;
+            /** @description Exact workload token issuer. */
+            workload_issuer?: string | null;
+            /** @description Workload subject patterns (exact subjects or bounded wildcards). */
+            workload_subject_patterns?: string[];
+        };
         /** @description Creates a recording and its internal input session. */
         CreateRecording: {
             checksum_sha256?: string | null;
@@ -1103,6 +1736,22 @@ export interface components {
                 /** @description Track providing the clean remote voice. */
                 remote: components["schemas"]["TrackRef"];
             }[];
+        };
+        /** @description Request to create a tenant OAuth registration token for an app. */
+        CreateRegistrationToken: {
+            /** @description Client types clients created with this token may use. */
+            allowed_client_types: components["schemas"]["OAuthClientKind"][];
+            /** @description App scopes clients created with this token may request, bounded by the caller. */
+            allowed_scopes?: string[];
+            /** @description Optional expiry timestamp; defaults to 24 hours from creation. */
+            expires_at?: string | null;
+            /**
+             * Format: int64
+             * @description Maximum successful registrations; defaults to 10.
+             */
+            max_uses?: number | null;
+            /** @description Display name for the token. */
+            name?: string | null;
         };
         CreateSession: {
             destination?: string;
@@ -1161,6 +1810,18 @@ export interface components {
             priority: number;
             queue: string;
         };
+        CreatedKey: {
+            /** Format: uuid */
+            id: string;
+            key: string;
+        };
+        /** @description Response returned when a client is created. */
+        CreatedOAuthClient: {
+            /** @description Client metadata. */
+            client: components["schemas"]["OAuthClientInfo"];
+            /** @description One-time client secret for secret clients. */
+            secret?: string | null;
+        };
         CreatedRecording: {
             checksum_sha256: string | null;
             chunk_url: string;
@@ -1209,6 +1870,13 @@ export interface components {
             /** Format: int64 */
             uploaded_bytes: number;
         };
+        /** @description Response returned when a registration token is created. */
+        CreatedRegistrationToken: {
+            /** @description One-time bearer token value. */
+            registration_token: string;
+            /** @description Token metadata. */
+            token: components["schemas"]["RegistrationTokenInfo"];
+        };
         CreatedSession: {
             /** Format: uuid */
             id: string;
@@ -1250,6 +1918,18 @@ export interface components {
             status: "pending" | "active" | "disabled";
             /** Format: uri */
             url: string;
+        };
+        /** @description Request to delete an app with explicit confirmation. */
+        DeleteManagedApp: {
+            /** @description Must exactly match the app identifier being deleted. */
+            confirm: string;
+        };
+        /** @description Response returned when an app is deleted. */
+        DeletedManagedApp: {
+            /** @description Always true for a successful deletion. */
+            deleted: boolean;
+            /** @description What was removed with the app. */
+            impact: components["schemas"]["AppDeletionImpact"];
         };
         /** @description An untrusted provisional transcript range supplied by a client. */
         DraftAnnotation: {
@@ -1366,11 +2046,172 @@ export interface components {
          * @enum {string}
          */
         LanguageSource: "detected" | "inherited" | "caller";
+        /** @description One dimension's configured limit and current use for a scope. */
+        LimitStatus: {
+            /** @description Quota dimension. */
+            dimension: string;
+            /**
+             * Format: int64
+             * @description Configured limit at this scope; absent when the scope has no override.
+             */
+            limit_value?: number | null;
+            /**
+             * Format: int64
+             * @description Reserved but unsettled usage in the current window.
+             */
+            reserved: number;
+            /** @description Scope identifier. */
+            scope_id: string;
+            /** @description `tenant`, `app`, or `user`. */
+            scope_kind: string;
+            /**
+             * Format: int64
+             * @description Settled usage in the current window.
+             */
+            used: number;
+            /** @description Current window start timestamp, when usage has been recorded. */
+            window_start?: string | null;
+        };
+        /** @description Response after setting an app or user limit. */
+        LimitUpdated: {
+            /** @description Quota dimension. */
+            dimension: string;
+            /**
+             * Format: int64
+             * @description New limit value.
+             */
+            limit_value: number;
+            /**
+             * Format: int64
+             * @description Previous override value, when one existed.
+             */
+            previous_limit_value?: number | null;
+            /** @description Scope identifier. */
+            scope_id: string;
+            /** @description `app` or `user`. */
+            scope_kind: string;
+        };
+        /** @description Tenant limits and optional app/user limit views with current use. */
+        LimitsView: {
+            /** @description App-scope limits and usage when `app_id` was supplied. */
+            app?: components["schemas"]["LimitStatus"][] | null;
+            /** @description Tenant-scope limits and usage. */
+            tenant: components["schemas"]["LimitStatus"][];
+            /** @description User-scope limits and usage when `app_id` and `user_ref` were supplied. */
+            user?: components["schemas"]["LimitStatus"][] | null;
+        };
         LiveTicket: {
             /** Format: int64 */
             expires_in_seconds: number;
             ticket: string;
             url: string;
+        };
+        /** @description Non-secret metadata for an app API key. */
+        ManagedApiKeyInfo: {
+            /** @description Creation timestamp. */
+            created_at: string;
+            /** @description Optional expiry timestamp. */
+            expires_at?: string | null;
+            /**
+             * Format: uuid
+             * @description API key identifier.
+             */
+            id: string;
+            /** @description Last authentication timestamp. */
+            last_used_at?: string | null;
+            /**
+             * Format: uuid
+             * @description App principal that owns the key.
+             */
+            principal_id: string;
+            /** @description Revocation timestamp, when revoked. */
+            revoked_at?: string | null;
+            /** @description Credential role. */
+            role: string;
+            /** @description Allowed scopes. */
+            scopes: string[];
+        };
+        /** @description Paginated app API key list. */
+        ManagedApiKeyList: {
+            /** @description Keys in newest-first order. */
+            items: components["schemas"]["ManagedApiKeyInfo"][];
+            /**
+             * Format: uuid
+             * @description Last key id when another page may exist.
+             */
+            next_cursor?: string | null;
+        };
+        /** @description App metadata visible to its tenant. */
+        ManagedAppInfo: {
+            /** @description Creation timestamp. */
+            created_at: string;
+            /**
+             * Format: uuid
+             * @description App identifier.
+             */
+            id: string;
+            /** @description Display name. */
+            name: string;
+            /**
+             * Format: uuid
+             * @description App principal that owns app credentials.
+             */
+            principal_id: string;
+            /**
+             * Format: uuid
+             * @description Owning tenant.
+             */
+            tenant_id: string;
+            /** @description Last update timestamp. */
+            updated_at: string;
+            /**
+             * Format: int64
+             * @description Monotonic version for conditional updates.
+             */
+            version: number;
+        };
+        /** @description Paginated app list. */
+        ManagedAppList: {
+            /** @description Apps in newest-first order. */
+            items: components["schemas"]["ManagedAppInfo"][];
+            /**
+             * Format: uuid
+             * @description Last app id when another page may exist.
+             */
+            next_cursor?: string | null;
+        };
+        /** @description One management audit event. */
+        ManagementEvent: {
+            /** @description Action name. */
+            action: string;
+            /**
+             * Format: uuid
+             * @description Principal that performed the action, when known.
+             */
+            actor_principal_id?: string | null;
+            /** @description Creation timestamp. */
+            created_at: string;
+            /** @description Structured action details. */
+            details: unknown;
+            /**
+             * Format: int64
+             * @description Audit row identifier, used as the pagination cursor.
+             */
+            id: number;
+            /** @description Target identifier. */
+            target_id: string;
+            /** @description Target type. */
+            target_type: string;
+        };
+        /** @description Paginated tenant management history. */
+        ManagementHistoryPage: {
+            /** @description Events in newest-first order. */
+            items: components["schemas"]["ManagementEvent"][];
+            /**
+             * Format: int64
+             * @description Last event id when another page may exist.
+             */
+            next_cursor?: number | null;
         };
         ModelAuditRecord: {
             checksum: string;
@@ -1468,6 +2309,247 @@ export interface components {
             ttl_seconds?: number;
             /** @description App-local user reference. */
             user_ref: string;
+        };
+        /** @description Authorization server metadata response (RFC 8414). */
+        OAuthAuthorizationServerMetadata: {
+            /** @description Whether client ID metadata document clients are enabled. */
+            client_id_metadata_document_supported: boolean;
+            /** @description Supported grant types. */
+            grant_types_supported: string[];
+            /** @description Issuer identifier. */
+            issuer: string;
+            /** @description Dynamic client registration endpoint URL (RFC 7591). */
+            registration_endpoint: string;
+            /** @description Response types (empty because only client credentials are supported). */
+            response_types_supported: string[];
+            /** @description Supported scopes. */
+            scopes_supported: string[];
+            /** @description Token endpoint URL. */
+            token_endpoint: string;
+            /** @description Supported token endpoint authentication methods. */
+            token_endpoint_auth_methods_supported: string[];
+        };
+        /** @description Non-secret OAuth client metadata. */
+        OAuthClientInfo: {
+            /** @description Allowed assertion/token algorithms. */
+            allowed_algorithms: string[];
+            /** @description Allowed app scopes. */
+            allowed_scopes: string[];
+            /**
+             * Format: uuid
+             * @description Owning app.
+             */
+            app_id: string;
+            /** @description Exact IAM role ARN for an `aws_role` client. */
+            aws_role_arn?: string | null;
+            /** @description Client authentication type. */
+            client_type: components["schemas"]["OAuthClientKind"];
+            /** @description Creation timestamp. */
+            created_at: string;
+            /** @description Expiry timestamp for dynamically registered clients. */
+            expires_at?: string | null;
+            /**
+             * Format: uuid
+             * @description Client identifier used as the OAuth `client_id`.
+             */
+            id: string;
+            /** @description Configured key URL, when managed externally. */
+            jwks_url?: string | null;
+            /** @description Active registered signing keys. */
+            keys: components["schemas"]["OAuthClientKeyInfo"][];
+            /** @description Last authentication or token issuance timestamp. */
+            last_used_at?: string | null;
+            /** @description Client ID metadata document URL for metadata-document clients. */
+            metadata_document_url?: string | null;
+            /** @description Display name. */
+            name: string;
+            /** @description How the client was registered. */
+            registration_source: components["schemas"]["OAuthClientRegistrationSource"];
+            /**
+             * Format: uuid
+             * @description Registration token that allowed this dynamic client, when applicable.
+             */
+            registration_token_id?: string | null;
+            /** @description Revocation timestamp. */
+            revoked_at?: string | null;
+            /**
+             * Format: uuid
+             * @description Owning tenant.
+             */
+            tenant_id: string;
+            /** @description Exact workload token audience. */
+            workload_audience?: string | null;
+            /** @description Exact workload token issuer. */
+            workload_issuer?: string | null;
+            /** @description Workload subject patterns. */
+            workload_subject_patterns: string[];
+        };
+        /** @description Public metadata for one registered signing key. */
+        OAuthClientKeyInfo: {
+            /** @description Signing algorithm. */
+            alg: string;
+            /** @description Creation timestamp. */
+            created_at: string;
+            /** @description Expiry of a rotated key's overlap window. */
+            expires_at?: string | null;
+            /**
+             * Format: uuid
+             * @description Key row identifier.
+             */
+            id: string;
+            /** @description Public JWK document. */
+            jwk: unknown;
+            /** @description Key identifier used in JWT headers. */
+            kid: string;
+            /** @description Revocation timestamp. */
+            revoked_at?: string | null;
+        };
+        /**
+         * @description How an OAuth client authenticates to the token endpoint.
+         * @enum {string}
+         */
+        OAuthClientKind: "secret" | "private_key_jwt" | "workload" | "aws_role";
+        /** @description RFC 7591/7592 client metadata request. Unknown fields are ignored. */
+        OAuthClientMetadataRequest: {
+            /** @description Asymmetric algorithms permitted for assertions or workload tokens. */
+            allowed_algorithms?: string[] | null;
+            /** @description Exact IAM role ARN for an `aws_role` client. */
+            aws_role_arn?: string | null;
+            /** @description Client identifier when supplied by a metadata document or update. */
+            client_id?: string | null;
+            /** @description Display name. */
+            client_name?: string | null;
+            client_type?: null | components["schemas"]["OAuthClientKind"];
+            /** @description Only `client_credentials` is accepted. */
+            grant_types?: string[] | null;
+            /** @description Public JWK Set for a signing-key client. */
+            jwks?: unknown;
+            /** @description JWKS URL for signing-key or workload clients. */
+            jwks_uri?: string | null;
+            /** @description Ignored because browser redirect flows are not supported. */
+            redirect_uris?: string[] | null;
+            /** @description Must be empty; browser response types are refused. */
+            response_types?: string[] | null;
+            /** @description Space-delimited app scopes within the registration token bounds. */
+            scope?: string | null;
+            /** @description `client_secret_basic`, `client_secret_post`, or `private_key_jwt`. */
+            token_endpoint_auth_method?: string | null;
+            /** @description Exact workload token audience. */
+            workload_audience?: string | null;
+            /** @description Exact workload token issuer. */
+            workload_issuer?: string | null;
+            /** @description Workload subject patterns. */
+            workload_subject_patterns?: string[] | null;
+        };
+        /** @description Paginated OAuth client list. */
+        OAuthClientPage: {
+            /** @description Clients in newest-first order. */
+            items: components["schemas"]["OAuthClientInfo"][];
+            /**
+             * Format: uuid
+             * @description Last client id when another page may exist.
+             */
+            next_cursor?: string | null;
+        };
+        /** @description RFC 7591/7592 client metadata response showing what was actually registered. */
+        OAuthClientRegistrationResponse: {
+            /** @description Allowed assertion/token algorithms. */
+            allowed_algorithms: string[];
+            /** @description Exact IAM role ARN for an `aws_role` client. */
+            aws_role_arn?: string | null;
+            /** @description OAuth client identifier (`client_id`). */
+            client_id: string;
+            /**
+             * Format: int64
+             * @description Unix timestamp when the client was registered.
+             */
+            client_id_issued_at: number;
+            /** @description Registered display name. */
+            client_name: string;
+            /** @description One-time client secret for secret clients. */
+            client_secret?: string | null;
+            /**
+             * Format: int64
+             * @description Secret expiry (`0` means no expiry) for secret clients.
+             */
+            client_secret_expires_at?: number | null;
+            /** @description sap client authentication type. */
+            client_type: components["schemas"]["OAuthClientKind"];
+            /** @description Dynamic client expiry timestamp. */
+            expires_at?: string | null;
+            /** @description Registered grant types (always `client_credentials`). */
+            grant_types: string[];
+            /** @description Registered public JWKS document for signing-key clients. */
+            jwks?: unknown;
+            /** @description Registered JWKS URL for signing-key or workload clients. */
+            jwks_uri?: string | null;
+            /** @description Registered redirect URIs (always empty because browser flows are refused). */
+            redirect_uris: string[];
+            /** @description RFC 7592 registration access token (returned once on registration). */
+            registration_access_token?: string | null;
+            /** @description RFC 7592 client configuration URL. */
+            registration_client_uri?: string | null;
+            /** @description Registered response types (always empty). */
+            response_types: string[];
+            /** @description Registered space-delimited scopes. */
+            scope: string;
+            /** @description Token endpoint authentication method. */
+            token_endpoint_auth_method: string;
+            /** @description Workload token audience. */
+            workload_audience?: string | null;
+            /** @description Workload token issuer. */
+            workload_issuer?: string | null;
+            /** @description Workload subject patterns. */
+            workload_subject_patterns?: string[] | null;
+        };
+        /**
+         * @description How an OAuth client was registered.
+         * @enum {string}
+         */
+        OAuthClientRegistrationSource: "management" | "rfc7591" | "metadata_document";
+        /** @description One registered public signing key supplied by an admin. */
+        OAuthJwkInput: {
+            /** @description Asymmetric algorithm the key signs with. */
+            alg: string;
+            /** @description Public JWK document (private parameters are rejected). */
+            jwk: unknown;
+            /** @description Key identifier used in JWT headers. */
+            kid: string;
+        };
+        /**
+         * @description Token endpoint request fields documented in OpenAPI; the handler parses
+         *     `application/x-www-form-urlencoded` directly to support all client authentication methods.
+         */
+        OAuthTokenRequest: {
+            /** @description Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON. */
+            client_assertion?: string | null;
+            /**
+             * @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or
+             *     `urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.
+             */
+            client_assertion_type?: string | null;
+            /** @description Client identifier for body-authenticated clients. */
+            client_id?: string | null;
+            /** @description Client secret for `client_secret_post`. */
+            client_secret?: string | null;
+            /** @description Only `client_credentials` is supported. */
+            grant_type: string;
+            /** @description Requested space-delimited scopes, bounded by the client's allowed scopes. */
+            scope?: string | null;
+        };
+        /** @description Successful token endpoint response. */
+        OAuthTokenResponse: {
+            /** @description Opaque bearer access token. */
+            access_token: string;
+            /**
+             * Format: int64
+             * @description Token lifetime in seconds.
+             */
+            expires_in: number;
+            /** @description Space-delimited granted scopes. */
+            scope: string;
+            /** @description Always `Bearer`. */
+            token_type: string;
         };
         OpenApiDocument: {
             [key: string]: unknown;
@@ -1591,6 +2673,48 @@ export interface components {
             /** Format: int64 */
             uploaded_bytes: number;
         };
+        /** @description One append-only adjustment on a recording's cost. */
+        RecordingCostAdjustment: {
+            /** @description Signed tenant price including markup. */
+            amount_usd: string;
+            /** @description Original occurrence time of the corrected usage. */
+            occurred_at: string;
+            /** @description Operator-provided correction reason. */
+            reason: string;
+            /** @description Time the adjustment was recorded. */
+            recorded_at: string;
+            /** @description Cost category of the adjustment. */
+            resource_type: string;
+        };
+        /** @description Tenant-visible cost and finality for one recording. */
+        RecordingCostResponse: {
+            /** @description Signed tenant price of adjustment rows. */
+            adjustment_amount_usd: string;
+            /** @description Append-only adjustments in recorded order. */
+            adjustments: components["schemas"]["RecordingCostAdjustment"][];
+            /** @description Total tenant price including markup and signed adjustments. */
+            amount_usd: string;
+            /** @description Currency code; always USD. */
+            currency: string;
+            /** @description Latest recorded-at timestamp for any included row. */
+            latest_recorded_at?: string | null;
+            /** @description Tenant price of original cost rows, excluding adjustments. */
+            original_amount_usd: string;
+            /**
+             * Format: uuid
+             * @description Recording id.
+             */
+            recording_id: string;
+            /** @description Current finality status. */
+            status: components["schemas"]["RecordingCostStatus"];
+            /** @description Whether any cost line is unpriced. */
+            unpriced: boolean;
+        };
+        /**
+         * @description Finality status of a recording's tenant cost.
+         * @enum {string}
+         */
+        RecordingCostStatus: "provisional" | "final" | "adjusted";
         RecordingEvent: {
             data: {
                 [key: string]: unknown;
@@ -1670,6 +2794,8 @@ export interface components {
             provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             recording_id: string;
+            /** Format: int64 */
+            settings_version: number | null;
             /**
              * @description Overall recording lifecycle.
              * @enum {string}
@@ -1694,10 +2820,77 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        /** @description Non-secret metadata for a registration token. */
+        RegistrationTokenInfo: {
+            /** @description Allowed client types. */
+            allowed_client_types: components["schemas"]["OAuthClientKind"][];
+            /** @description Allowed app scopes. */
+            allowed_scopes: string[];
+            /**
+             * Format: uuid
+             * @description Owning app.
+             */
+            app_id: string;
+            /** @description Creation timestamp. */
+            created_at: string;
+            /** @description Whether the token has expired. */
+            expired: boolean;
+            /** @description Expiry timestamp. */
+            expires_at: string;
+            /**
+             * Format: uuid
+             * @description Token identifier.
+             */
+            id: string;
+            /** @description Last successful use timestamp. */
+            last_used_at?: string | null;
+            /**
+             * Format: int64
+             * @description Maximum successful registrations.
+             */
+            max_uses: number;
+            /** @description Display name. */
+            name: string;
+            /** @description Revocation timestamp. */
+            revoked_at?: string | null;
+            /**
+             * Format: int64
+             * @description Successful registrations so far.
+             */
+            uses_count: number;
+        };
+        /** @description Paginated registration token list. */
+        RegistrationTokenPage: {
+            /** @description Tokens in newest-first order. */
+            items: components["schemas"]["RegistrationTokenInfo"][];
+            /**
+             * Format: uuid
+             * @description Last token id when another page may exist.
+             */
+            next_cursor?: string | null;
+        };
         RetryRecordingTranscription: {
             policy?: components["schemas"]["TranscribePolicy"];
         };
         RevokedGrant: {
+            revoked: boolean;
+        };
+        RevokedKey: {
+            revoked: boolean;
+        };
+        /** @description Response returned when a client is revoked. */
+        RevokedOAuthClient: {
+            /** @description Always true for a successful revocation. */
+            revoked: boolean;
+        };
+        /** @description Response returned when a registration token is revoked. */
+        RevokedRegistrationToken: {
+            /**
+             * Format: int64
+             * @description Number of OAuth clients revoked with the token.
+             */
+            clients_revoked: number;
+            /** @description Always true for a successful revocation. */
             revoked: boolean;
         };
         RollingCorrectionConfig: {
@@ -1713,10 +2906,31 @@ export interface components {
         };
         /** @enum {string} */
         RollingCorrectionMode: "window_lifetime" | "turn_count";
+        RotateKey: {
+            /** Format: int64 */
+            overlap_seconds?: number;
+        };
+        /** @description Request to rotate a secret or add a replacement signing key. */
+        RotateOAuthClient: {
+            jwk?: null | components["schemas"]["OAuthJwkInput"];
+            /**
+             * Format: int64
+             * @description How long the previous secret or key remains valid. Zero revokes it immediately.
+             */
+            overlap_seconds?: number;
+        };
         RotateWebhookSecretResult: {
             /** Format: int64 */
             previous_secret_expires_in: number;
             secret: string;
+        };
+        /** @description Response returned after rotating a secret or signing key. */
+        RotatedOAuthClient: {
+            /** @description Updated client metadata. */
+            client: components["schemas"]["OAuthClientInfo"];
+            key?: null | components["schemas"]["OAuthClientKeyInfo"];
+            /** @description One-time replacement secret for secret clients. */
+            secret?: string | null;
         };
         Session: {
             destination: string;
@@ -1749,6 +2963,8 @@ export interface components {
             provisional_transcripts?: components["schemas"]["SessionTranscriptEntry"][];
             /** Format: uuid */
             session_id: string;
+            /** Format: int64 */
+            settings_version: number | null;
             /**
              * @description Lifecycle of a live session.
              * @enum {string}
@@ -1943,6 +3159,8 @@ export interface components {
         };
         TranscriptRevisions: {
             revisions: components["schemas"]["TranscriptRevision"][];
+            /** Format: int64 */
+            settings_version: number | null;
         };
         /** @description How a speaker is identified in a transcript. */
         TranscriptSpeaker: {
@@ -2048,6 +3266,33 @@ export interface components {
             text: string;
             voice?: string;
         };
+        /** @description Request to set an app or user limit within the tenant bound. */
+        UpdateAppLimit: {
+            /** @description Quota dimension. */
+            dimension: string;
+            /**
+             * Format: int64
+             * @description Optional previous value; a mismatch returns 409.
+             */
+            expected_limit_value?: number | null;
+            /**
+             * Format: int64
+             * @description New limit; `-1` is allowed only when the tenant bound is unlimited.
+             */
+            limit_value: number;
+            /** @description App-local user reference for a user limit; omit for an app limit. */
+            user_ref?: string | null;
+        };
+        /** @description Request to conditionally rename an app. */
+        UpdateManagedApp: {
+            /**
+             * Format: int64
+             * @description Version returned by the latest read; stale versions return 409.
+             */
+            expected_version: number;
+            /** @description New display name, unique within the tenant. */
+            name: string;
+        };
         UploadedAudio: {
             /** Format: uuid */
             id: string;
@@ -2055,6 +3300,62 @@ export interface components {
             recording_id: string;
             /** Format: int64 */
             size_bytes: number;
+        };
+        /** @description Tenant usage report response. */
+        UsageReportResponse: {
+            /** @description Whether dollar reporting is enabled for this deployment. */
+            dollars_enabled: boolean;
+            /** @description Applied grouping keys in canonical order. */
+            group_by: string[];
+            /** @description Cursor for the next page, when more rows exist. */
+            next_cursor?: string | null;
+            /** @description Grouped usage rows. */
+            rows: components["schemas"]["UsageReportRow"][];
+            /** @description Applied time bucket step. */
+            step: string;
+        };
+        /** @description One grouped usage row in a tenant usage report. */
+        UsageReportRow: {
+            /**
+             * Format: double
+             * @description Signed correction quantity included in `quantity`.
+             */
+            adjustment_quantity: number;
+            /**
+             * Format: int64
+             * @description Number of correction rows included.
+             */
+            adjustments_count: number;
+            /**
+             * Format: uuid
+             * @description Owning app id when grouped by app.
+             */
+            app_id?: string | null;
+            /** @description UTC time bucket start when grouped by time. */
+            bucket_start?: string | null;
+            /** @description Whether any included usage row was estimated. */
+            estimated: boolean;
+            /** @description Latest recorded-at timestamp in the group. */
+            latest_recorded_at?: string | null;
+            /**
+             * Format: double
+             * @description Net quantity including signed corrections.
+             */
+            quantity: number;
+            /**
+             * Format: uuid
+             * @description Recording id when grouped by recording.
+             */
+            recording_id?: string | null;
+            /** @description Usage dimension when grouped by resource type. */
+            resource_type?: string | null;
+            /**
+             * Format: uuid
+             * @description App-scoped internal user id when grouped by user.
+             */
+            user_id?: string | null;
+            /** @description App-scoped user reference when grouped by user (only for the owning app). */
+            user_reference?: string | null;
         };
         VerifiedWebhookEndpoint: {
             dns_challenge: {
@@ -2110,10 +3411,57 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    oauthAuthorizationServerMetadata: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthAuthorizationServerMetadata"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2152,7 +3500,10 @@ export interface operations {
     metrics: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2190,10 +3541,314 @@ export interface operations {
             };
         };
     };
+    oauthAuthorize: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browser redirect flows are refused with unsupported_response_type */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    registerOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthClientMetadataRequest"];
+            };
+        };
+        responses: {
+            /** @description Client registered */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientRegistrationResponse"];
+                };
+            };
+            /** @description Invalid client metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid or exhausted registration token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Registration limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getRegisteredOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered client metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientRegistrationResponse"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid registration access token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateRegisteredOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthClientMetadataRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated client metadata */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientRegistrationResponse"];
+                };
+            };
+            /** @description Invalid client metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid registration access token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteRegisteredOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Client revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid registration access token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    oauthToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": {
+                    /** @description Signed client assertion, trusted workload OIDC token, or AWS STS assertion JSON. */
+                    client_assertion?: string | null;
+                    /**
+                     * @description `urn:ietf:params:oauth:client-assertion-type:jwt-bearer` or
+                     *     `urn:sap:oauth:client-assertion-type:aws-sigv4-sts`.
+                     */
+                    client_assertion_type?: string | null;
+                    /** @description Client identifier for body-authenticated clients. */
+                    client_id?: string | null;
+                    /** @description Client secret for `client_secret_post`. */
+                    client_secret?: string | null;
+                    /** @description Only `client_credentials` is supported. */
+                    grant_type: string;
+                    /** @description Requested space-delimited scopes, bounded by the client's allowed scopes. */
+                    scope?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful token response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthTokenResponse"];
+                };
+            };
+            /** @description Invalid request, scope, or grant type */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid client authentication */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Failed attempts rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     openapiPublic: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2234,7 +3889,10 @@ export interface operations {
     ready: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2270,12 +3928,1220 @@ export interface operations {
             };
         };
     };
+    listApps: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedAppList"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createApp: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateManagedApp"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedAppInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getApp: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedAppInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    deleteApp: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteManagedApp"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedManagedApp"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Content changed during deletion */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateApp: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateManagedApp"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedAppInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAppDeletionImpact: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppDeletionImpact"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAppDestinations: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllowedNamePage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAppKeys: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedApiKeyList"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createAppKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAppKey"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedKey"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAppKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedApiKeyInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revokeAppKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedKey"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rotateAppKey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateKey"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedKey"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateAppLimit: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAppLimit"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitUpdated"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Limit conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    approveClientMetadataDocument: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveMetadataDocument"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAppOAuthClients: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientPage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createAppOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateManagedOAuthClient"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedOAuthClient"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getAppOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthClientInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revokeAppOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedOAuthClient"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    rotateAppOAuthClient: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateOAuthClient"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotatedOAuthClient"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listRegistrationTokens: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationTokenPage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createRegistrationToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRegistrationToken"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedRegistrationToken"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getRegistrationToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationTokenInfo"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    revokeRegistrationToken: {
+        parameters: {
+            query?: {
+                /** @description Also revoke OAuth clients created with this token. */
+                revoke_clients?: boolean;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokedRegistrationToken"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAppSpeakerSources: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                app_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AllowedNamePage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     uploadAudio: {
         parameters: {
             query?: {
                 destination?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2328,7 +5194,10 @@ export interface operations {
                 purpose?: string;
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2369,7 +5238,10 @@ export interface operations {
     clusterMetrics: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2410,6 +5282,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2455,7 +5329,10 @@ export interface operations {
     getConversation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
             };
@@ -2500,6 +5377,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2549,6 +5428,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2592,7 +5473,10 @@ export interface operations {
             query?: {
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
             };
@@ -2635,6 +5519,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 conversation_id: string;
@@ -2682,7 +5568,10 @@ export interface operations {
     uploadTurnAudio: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 conversation_id: string;
                 turn_id: string;
@@ -2723,11 +5612,90 @@ export interface operations {
             };
         };
     };
+    getCosts: {
+        parameters: {
+            query?: {
+                /** @description Inclusive lower bound on occurrence time (RFC 3339). */
+                from?: string;
+                /** @description Exclusive upper bound on occurrence time (RFC 3339). */
+                to?: string;
+                /** @description Inclusive lower bound on recorded time, useful for late adjustments (RFC 3339). */
+                recorded_from?: string;
+                /** @description Exclusive upper bound on recorded time (RFC 3339). */
+                recorded_to?: string;
+                /** @description Filter to one app id (app credentials are always bound to their own app). */
+                app_id?: string;
+                /** @description Filter to one app-scoped internal user id. */
+                user_id?: string;
+                /** @description Filter to one app-scoped user reference. */
+                user_reference?: string;
+                /** @description Filter to one recording id. */
+                recording_id?: string;
+                /** @description Filter to a usage dimension or cost category. */
+                resource_type?: string;
+                /** @description Filter to one metered operation. */
+                operation?: string;
+                /** @description Return only adjustments/corrections when true. */
+                adjustments_only?: boolean;
+                /** @description Time bucket step: hour, day or month (default day). */
+                step?: string;
+                /** @description Comma-separated grouping keys: time, app, user, recording, resource_type (default time). */
+                group_by?: string;
+                /** @description Maximum rows to return (1..=1000, default 100). */
+                limit?: number;
+                /** @description Opaque keyset cursor from a previous page. */
+                cursor?: string;
+                /** @description Response format: json (default) or csv. */
+                format?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cost report JSON or CSV */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostReportResponse"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     revokeGrant: {
         parameters: {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 grant_id: string;
@@ -2773,6 +5741,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2818,7 +5788,10 @@ export interface operations {
     getJob: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 job_id: string;
             };
@@ -2858,11 +5831,62 @@ export interface operations {
             };
         };
     };
+    getLimits: {
+        parameters: {
+            query?: {
+                /** @description Include an app's limits and current use. */
+                app_id?: string;
+                /** @description Include a user's limits and current use (requires `app_id`). */
+                user_ref?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitsView"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     createLiveTicket: {
         parameters: {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2905,10 +5929,62 @@ export interface operations {
             };
         };
     };
+    listManagementHistory: {
+        parameters: {
+            query?: {
+                /** @description Maximum items to return (1-100). */
+                limit?: number;
+                /** @description Cursor from the previous page's `next_cursor`. */
+                cursor?: number;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagementHistoryPage"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listModels: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2949,7 +6025,10 @@ export interface operations {
     getModelFile: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 model_id: string;
                 file_name: string;
@@ -2996,7 +6075,10 @@ export interface operations {
                 limit?: number;
                 cursor?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -3039,6 +6121,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3086,7 +6170,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3129,7 +6216,10 @@ export interface operations {
     deleteRecording: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3173,7 +6263,10 @@ export interface operations {
                 stream_id?: number;
                 channel_index?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3216,7 +6309,10 @@ export interface operations {
     uploadRecordingChunk: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3260,13 +6356,62 @@ export interface operations {
             };
         };
     };
+    getRecordingCost: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recording cost */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingCostResponse"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listRecordingEvents: {
         parameters: {
             query?: {
                 after?: number;
                 limit?: number;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3312,7 +6457,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3353,7 +6501,10 @@ export interface operations {
     finalizeRecording: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3402,6 +6553,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 recording_id: string;
@@ -3452,7 +6605,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3495,7 +6651,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3542,7 +6701,10 @@ export interface operations {
                 channel_index?: number;
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 recording_id: string;
             };
@@ -3587,6 +6749,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 recording_id: string;
@@ -3636,6 +6800,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3681,7 +6847,10 @@ export interface operations {
     getSession: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3727,7 +6896,10 @@ export interface operations {
                 after?: number;
                 ticket?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3770,7 +6942,10 @@ export interface operations {
             query?: {
                 include_echo?: boolean;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 session_id: string;
             };
@@ -3815,6 +6990,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -3860,7 +7037,10 @@ export interface operations {
     getSpeaker: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -3903,7 +7083,10 @@ export interface operations {
     deleteSpeaker: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -3946,6 +7129,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 speaker_id: string;
@@ -3995,7 +7180,10 @@ export interface operations {
             query?: {
                 destination?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
             };
@@ -4042,7 +7230,10 @@ export interface operations {
     deleteSpeakerSample: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 speaker_id: string;
                 sample_id: string;
@@ -4086,6 +7277,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -4133,6 +7326,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 request_id: string;
@@ -4180,7 +7375,10 @@ export interface operations {
     streamExistingTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 request_id: string;
             };
@@ -4227,7 +7425,10 @@ export interface operations {
     streamTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4272,7 +7473,10 @@ export interface operations {
     cancelTts: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 request_id: string;
             };
@@ -4310,12 +7514,92 @@ export interface operations {
             };
         };
     };
+    getUsage: {
+        parameters: {
+            query?: {
+                /** @description Inclusive lower bound on occurrence time (RFC 3339). */
+                from?: string;
+                /** @description Exclusive upper bound on occurrence time (RFC 3339). */
+                to?: string;
+                /** @description Inclusive lower bound on recorded time, useful for late adjustments (RFC 3339). */
+                recorded_from?: string;
+                /** @description Exclusive upper bound on recorded time (RFC 3339). */
+                recorded_to?: string;
+                /** @description Filter to one app id (app credentials are always bound to their own app). */
+                app_id?: string;
+                /** @description Filter to one app-scoped internal user id. */
+                user_id?: string;
+                /** @description Filter to one app-scoped user reference. */
+                user_reference?: string;
+                /** @description Filter to one recording id. */
+                recording_id?: string;
+                /** @description Filter to a usage dimension or cost category. */
+                resource_type?: string;
+                /** @description Filter to one metered operation. */
+                operation?: string;
+                /** @description Return only adjustments/corrections when true. */
+                adjustments_only?: boolean;
+                /** @description Time bucket step: hour, day or month (default day). */
+                step?: string;
+                /** @description Comma-separated grouping keys: time, app, user, recording, resource_type (default time). */
+                group_by?: string;
+                /** @description Maximum rows to return (1..=1000, default 100). */
+                limit?: number;
+                /** @description Opaque keyset cursor from a previous page. */
+                cursor?: string;
+                /** @description Response format: json (default) or csv. */
+                format?: string;
+            };
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Usage report JSON or CSV */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageReportResponse"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listWebhookDeliveries: {
         parameters: {
             query?: {
                 endpoint_id?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4358,6 +7642,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 delivery_id: string;
@@ -4401,7 +7687,10 @@ export interface operations {
     listWebhookEndpoints: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -4444,6 +7733,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path?: never;
             cookie?: never;
@@ -4489,7 +7780,10 @@ export interface operations {
     deleteWebhookEndpoint: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
+            };
             path: {
                 endpoint_id: string;
             };
@@ -4532,6 +7826,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 endpoint_id: string;
@@ -4577,6 +7873,8 @@ export interface operations {
             query?: never;
             header?: {
                 "Idempotency-Key"?: string;
+                /** @description Optional app-local end user reference for app credentials; ignored for delegated grants and never logged. */
+                "Sap-User-Reference"?: string;
             };
             path: {
                 endpoint_id: string;

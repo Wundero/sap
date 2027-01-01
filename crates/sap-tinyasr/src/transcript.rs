@@ -71,6 +71,7 @@ fn utterance_from_words(words: &[tinyasr::Word]) -> Option<Utterance> {
         flagged_for_review: false,
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
+        echo: None,
     })
 }
 

@@ -472,6 +472,43 @@ jobs:
       - run: bun run lint
         working-directory: packages/sap-client-sdk-react
 
+  panels:
+    name: Control panels (test + lint)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+      - name: Restore Bun packages
+        id: bun-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-bun-
+      - run: bun install --frozen-lockfile
+      - name: Admin SDK tests, typecheck and lint
+        run: |
+          bun run --cwd packages/sap-admin-sdk test
+          bun run --cwd packages/sap-admin-sdk typecheck
+          bun run --cwd packages/sap-admin-sdk lint
+      - name: Admin panel tests, typecheck and lint
+        run: |
+          bun run --cwd apps/admin test
+          bun run --cwd apps/admin typecheck
+          bun run --cwd apps/admin lint
+      - name: Tenant panel tests, typecheck and lint
+        run: |
+          if [ -d apps/tenant-panel ]; then
+            bun run --cwd apps/tenant-panel test
+            bun run --cwd apps/tenant-panel typecheck
+            bun run --cwd apps/tenant-panel lint
+          fi
+
   model-scout:
     name: Model scout scripts
     runs-on: ubuntu-24.04-arm

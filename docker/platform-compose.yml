@@ -52,6 +52,7 @@ services:
       SAP_OTEL_EXPORTER_OTLP_ENDPOINT: ${SAP_OTEL_EXPORTER_OTLP_ENDPOINT:-}
       SAP_TELEMETRY_PROMETHEUS_BIND: ${SAP_TELEMETRY_PROMETHEUS_BIND:-}
       SAP_EMAIL_BACKEND: ${SAP_EMAIL_BACKEND:-}
+      SAP_EMAIL_PANEL_URL: ${SAP_EMAIL_PANEL_URL:-}
       SAP_EMAIL_FROM: ${SAP_EMAIL_FROM:-}
       SAP_EMAIL_REPLY_TO: ${SAP_EMAIL_REPLY_TO:-}
       SAP_EMAIL_RATE_LIMIT_PER_SECOND: ${SAP_EMAIL_RATE_LIMIT_PER_SECOND:-}
@@ -301,8 +302,50 @@ services:
       admin-postgres:
         condition: service_healthy
 
+  # Opt-in tenant control panel (issue #121). Enable with --profile tenant;
+  # the panel and its separate database bind to loopback only.
+  tenant-postgres:
+    profiles: ["tenant"]
+    image: postgres:16
+    environment:
+      POSTGRES_DB: tenant
+      POSTGRES_USER: tenant
+      POSTGRES_PASSWORD: tenant
+    ports:
+      - "127.0.0.1:55435:5432"
+    volumes:
+      - tenant_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tenant -d tenant"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  tenant-panel:
+    profiles: ["tenant"]
+    build:
+      context: ..
+      dockerfile: apps/tenant-panel/Dockerfile
+    environment:
+      TENANT_DATABASE_URL: ${TENANT_DATABASE_URL:-postgres://tenant:tenant@tenant-postgres:5432/tenant}
+      TENANT_BASE_URL: ${TENANT_BASE_URL:-http://localhost:3002}
+      TENANT_BETTER_AUTH_SECRET: ${TENANT_BETTER_AUTH_SECRET:-local-tenant-dev-secret-change-me-32}
+      TENANT_ENCRYPTION_KEY: ${TENANT_ENCRYPTION_KEY:-local-tenant-dev-encryption-key-change-me}
+      TENANT_COOKIE_SECURE: ${TENANT_COOKIE_SECURE:-false}
+      SAP_BASE_URL: ${SAP_BASE_URL:-http://sap-server:8080}
+      TENANT_OIDC_ISSUER: ${TENANT_OIDC_ISSUER:-}
+      TENANT_OIDC_CLIENT_ID: ${TENANT_OIDC_CLIENT_ID:-}
+      TENANT_OIDC_CLIENT_SECRET: ${TENANT_OIDC_CLIENT_SECRET:-}
+      TENANT_OIDC_DISCOVERY_URL: ${TENANT_OIDC_DISCOVERY_URL:-}
+    ports:
+      - "127.0.0.1:3002:3000"
+    depends_on:
+      tenant-postgres:
+        condition: service_healthy
+
 volumes:
   platform_pg_data:
   platform_s3_data:
   platform_audio_data:
   admin_pg_data:
+  tenant_pg_data:

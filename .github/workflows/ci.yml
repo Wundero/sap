@@ -365,6 +365,7 @@ jobs:
         run: |
           scripts/check-helm-chart.sh
           scripts/check-admin-chart.sh
+          scripts/check-tenant-chart.sh
 
   python-services:
     name: Python model services (${{ matrix.service }})

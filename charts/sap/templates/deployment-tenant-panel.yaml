@@ -1,0 +1,132 @@
+{{- if .Values.tenantPanel.enabled }}
+{{- $secretName := required "tenantPanel.existingSecret is required when tenantPanel.enabled=true" .Values.tenantPanel.existingSecret }}
+{{- $keys := .Values.tenantPanel.secrets.keys }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sap.fullname" . }}-tenant-panel
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: tenant-panel
+spec:
+  replicas: {{ .Values.tenantPanel.replicaCount }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "sap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: tenant-panel
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: tenant-panel
+        {{- with .Values.tenantPanel.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if .Values.tenantPanel.podAnnotations }}
+      annotations:
+        {{- toYaml .Values.tenantPanel.podAnnotations | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.tenantPanel.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with .Values.tenantPanel.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tenantPanel.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tenantPanel.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tenantPanel.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tenantPanel.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tenantPanel.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: tenant-panel
+          image: {{ .Values.tenantPanel.image.repository }}:{{ .Values.tenantPanel.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.tenantPanel.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.tenantPanel.port }}
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: {{ .Values.tenantPanel.port | toString | quote }}
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: TENANT_BASE_URL
+              value: {{ .Values.tenantPanel.baseUrl | quote }}
+            - name: TENANT_COOKIE_SECURE
+              value: {{ .Values.tenantPanel.cookieSecure | toString | quote }}
+            - name: TENANT_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "databaseUrl" | quote }}
+            - name: TENANT_BETTER_AUTH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "betterAuthSecret" | quote }}
+            - name: TENANT_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: {{ index $keys "encryptionKey" | quote }}
+            {{- range $name := keys (.Values.tenantPanel.env | default dict) | sortAlpha }}
+            - name: {{ $name }}
+              value: {{ index $.Values.tenantPanel.env $name | toString | quote }}
+            {{- end }}
+            {{- with .Values.tenantPanel.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.tenantPanel.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tenantPanel.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tenantPanel.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.tenantPanel.resources | nindent 12 }}
+          {{- with .Values.tenantPanel.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tenantPanel.volumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.tenantPanel.volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

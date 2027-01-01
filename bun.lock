@@ -93,6 +93,37 @@
         "typescript": "catalog:",
       },
     },
+    "apps/tenant-panel": {
+      "name": "@sam-audio/tenant-panel",
+      "version": "0.1.0",
+      "dependencies": {
+        "@sam-audio/server-sdk": "workspace:*",
+        "@sam-audio/ui": "workspace:*",
+        "better-auth": "catalog:",
+        "cn": "^0.5.2",
+        "drizzle-orm": "^0.45.1",
+        "lucide-react": "catalog:",
+        "next": "catalog:",
+        "postgres": "^3.4.7",
+        "react": "catalog:",
+        "react-dom": "catalog:",
+        "server-only": "^0.0.1",
+        "shadcn": "^4.24.1",
+        "tw-animate-css": "^1.5.0",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@tailwindcss/postcss": "catalog:",
+        "@types/bun": "latest",
+        "@types/node": "^24",
+        "@types/react": "catalog:",
+        "@types/react-dom": "catalog:",
+        "drizzle-kit": "^0.31.5",
+        "oxlint": "^1.99.0",
+        "tailwindcss": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
     "packages/sap-admin-sdk": {
       "name": "@sam-audio/admin-sdk",
       "version": "0.1.0",
@@ -607,6 +638,8 @@
     "@sam-audio/onnx-whisper": ["@sam-audio/onnx-whisper@workspace:services/onnx-whisper"],
 
     "@sam-audio/server-sdk": ["@sam-audio/server-sdk@workspace:packages/sap-server-sdk"],
+
+    "@sam-audio/tenant-panel": ["@sam-audio/tenant-panel@workspace:apps/tenant-panel"],
 
     "@sam-audio/ui": ["@sam-audio/ui@workspace:packages/sap-ui"],
 

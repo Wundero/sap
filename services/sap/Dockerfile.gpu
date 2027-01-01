@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1
+# x86_64 Linux GPU speech-worker image. Builds the same sap binary with the
+# transcribe-cpp CUDA backend enabled; CPU API/worker images remain on
+# services/sap/Dockerfile. This image is not built or exercised on non-NVIDIA
+# machines.
+
+FROM nvidia/cuda:12.4.1-devel-ubuntu22.04 AS builder
+
+# Build tooling for Rust native dependencies and transcribe-cpp's CMake build.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    cmake \
+    curl \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+RUN curl -fsSL https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain 1.99.1
+
+WORKDIR /app
+
+ENV RUSTC_WRAPPER=""
+ENV TRANSCRIBE_CMAKE_ARGS="-DTRANSCRIBE_CUDA=ON"
+
+COPY . .
+RUN cargo build --release --package sap-server --bin sap --features gpu-transcribe
+
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04 AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd --system --gid 10001 sap \
+    && useradd --system --uid 10001 --gid sap --home-dir /nonexistent --shell /usr/sbin/nologin sap \
+    && mkdir -p /app /var/lib/sap/audio /var/lib/sap/models \
+    && chown -R sap:sap /app /var/lib/sap
+
+WORKDIR /app
+
+COPY --from=builder /app/target/release/sap /usr/local/bin/sap
+
+ENV SAP_AUDIO_DIR=/var/lib/sap/audio
+ENV SAP_ROLES=worker
+ENV SAP_HEALTH_BIND=0.0.0.0:8081
+EXPOSE 8081
+
+USER sap
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
+    CMD curl -fsS http://127.0.0.1:8081/health >/dev/null || exit 1
+
+ENTRYPOINT ["sap"]

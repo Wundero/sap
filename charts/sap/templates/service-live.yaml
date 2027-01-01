@@ -1,0 +1,23 @@
+{{- if .Values.live.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sap.fullname" . }}-live
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: live
+  {{- with .Values.live.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.live.service.type }}
+  selector:
+    {{- include "sap.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: live
+  ports:
+    - name: http
+      port: {{ .Values.live.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

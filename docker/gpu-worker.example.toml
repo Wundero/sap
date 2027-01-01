@@ -1,0 +1,25 @@
+# Minimal valid fallback for `docker compose --profile gpu-worker`.
+# It keeps the worker alive without a GPU pipeline; replace with transcribe_cpp
+# GGUF manifests and [pipeline] for real GPU speech recognition. See
+# docs/model-registry.md and docs/platform-deployment.md.
+[worker]
+asr_url = "http://onnx-whisper:8080"
+
+# [models]
+# manifest_dir = "/models/manifests"
+# cache_dir = "/var/lib/sap/models"
+#
+# [models.s3]
+# endpoint = "http://s3:8333"
+# bucket = "sap-models"
+# region = "us-east-1"
+# access_key_id = "admin"
+# secret_access_key = "secret"
+#
+# [pipeline]
+# asr = [{ model = "qwen3-asr", weight = 1.0 }]
+#
+# [gpu_worker]
+# backend = "cuda"
+# isolation = "shared"
+# gpu_memory_mb = 24576

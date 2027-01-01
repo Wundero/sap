@@ -273,6 +273,40 @@ pub struct SpeechDisagreementRange {
     pub end_ms: u64,
 }
 
+/// Model evidence from a restricted `expected_languages` run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct LanguageEvidence {
+    /// Share of the model's language probability inside the expected list, in `[0, 1]`,
+    /// when the model reports one.
+    #[schema(required = true)]
+    pub allowed_mass: Option<f32>,
+    /// Whether the model used a fallback language.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub fallback_used: bool,
+    /// Whether the in-list score fell below the review threshold, suggesting an unlisted language.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub low_score: bool,
+}
+
+impl LanguageEvidence {
+    /// Combines evidence from two windows or hypotheses conservatively.
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        let allowed_mass = match (self.allowed_mass, other.allowed_mass) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (Some(mass), None) | (None, Some(mass)) => Some(mass),
+            (None, None) => None,
+        };
+        Self {
+            allowed_mass,
+            fallback_used: self.fallback_used || other.fallback_used,
+            low_score: self.low_score || other.low_score,
+        }
+    }
+}
+
 /// A complete transcript for an audio object or session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Transcript {
@@ -285,6 +319,10 @@ pub struct Transcript {
     /// Every language found, ordered by spoken time descending.
     #[serde(default)]
     pub languages: Vec<String>,
+    /// Model evidence for an `expected_languages` restriction; absent without a list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub language_evidence: Option<LanguageEvidence>,
     /// Ordered spoken units.
     pub utterances: Vec<Utterance>,
     /// Models that produced, failed, or were skipped for this result.
@@ -404,6 +442,7 @@ mod tests {
             text_similarity: 0.95,
         });
         let transcript = Transcript {
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![kept.clone(), marked.clone()],
@@ -436,6 +475,51 @@ mod tests {
         }))
         .unwrap();
         assert!(transcript.model_provenance.is_empty());
+        assert_eq!(transcript.language_evidence, None);
+    }
+
+    #[test]
+    fn transcript_without_language_evidence_omits_the_field() {
+        let transcript = Transcript {
+            language_evidence: None,
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            languages: Vec::new(),
+            utterances: Vec::new(),
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
+        };
+        let value = serde_json::to_value(&transcript).unwrap();
+        assert!(value.get("language_evidence").is_none());
+    }
+
+    #[test]
+    fn language_evidence_merges_worst_score_and_flags() {
+        let merged = LanguageEvidence {
+            allowed_mass: Some(0.95),
+            fallback_used: false,
+            low_score: false,
+        }
+        .merge(LanguageEvidence {
+            allowed_mass: Some(0.4),
+            fallback_used: true,
+            low_score: true,
+        });
+        assert_eq!(merged.allowed_mass, Some(0.4));
+        assert!(merged.fallback_used);
+        assert!(merged.low_score);
+        let script_only = LanguageEvidence::default().merge(LanguageEvidence {
+            allowed_mass: None,
+            fallback_used: false,
+            low_score: false,
+        });
+        assert_eq!(script_only.allowed_mass, None);
+        assert!(!script_only.low_score);
     }
 
     #[test]
@@ -466,6 +550,7 @@ mod tests {
             invented_text_removed: Default::default(),
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            language_evidence: None,
             languages: Vec::new(),
             utterances: Vec::new(),
             model_provenance: Vec::new(),
@@ -524,6 +609,7 @@ mod tests {
             invented_text_removed: Default::default(),
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            language_evidence: None,
             languages: Vec::new(),
             utterances: Vec::new(),
             model_provenance: Vec::new(),
@@ -644,6 +730,7 @@ mod tests {
             second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            language_evidence: None,
             languages: Vec::new(),
             utterances: vec![
                 utterance(Some("en"), 0, 1_000),
@@ -665,6 +752,7 @@ mod tests {
             second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("fr".into()),
+            language_evidence: None,
             languages: Vec::new(),
             utterances: vec![
                 utterance(Some("en"), 0, 2_000),
@@ -686,6 +774,7 @@ mod tests {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Provisional,
             language: Some("en".into()),
             languages: Vec::new(),

@@ -89,6 +89,33 @@ fn state_with(
     }
 }
 
+const DEFAULT_LIMITS: &[(&str, i64)] = &[
+    ("concurrent_jobs", 64),
+    ("concurrent_live_sessions", 64),
+    ("uploaded_bytes_month", 107_374_182_400),
+    ("processed_audio_seconds_month", 1_000_000),
+    ("llm_tokens_month", 100_000_000),
+    ("tts_characters_month", 100_000_000),
+    ("stored_bytes", 214_748_364_800),
+    ("ws_connections", 256),
+    ("requests_per_minute", 6000),
+];
+
+async fn reset_default_limits(store: &Store) {
+    sqlx::query("DELETE FROM tenant_default_limits")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for (dimension, value) in DEFAULT_LIMITS {
+        sqlx::query("INSERT INTO tenant_default_limits (dimension, limit_value) VALUES ($1, $2)")
+            .bind(dimension)
+            .bind(value)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+}
+
 async fn setup(lock_id: i64, config: TestConfig) -> TestServer {
     setup_with_pipeline(lock_id, config, None).await
 }
@@ -114,6 +141,7 @@ async fn setup_with_pipeline(
     .execute(&mut *db_lock)
     .await
     .unwrap();
+    reset_default_limits(&store).await;
     let root = std::env::temp_dir().join(format!("sap-settings-test-{}", uuid::Uuid::new_v4()));
     let pipeline = match pipeline_config {
         Some(config) => Some(Arc::new(
@@ -213,6 +241,7 @@ impl TestServer {
     }
 
     async fn cleanup(self) {
+        reset_default_limits(&self.store).await;
         self.server.abort();
         let _ = tokio::fs::remove_dir_all(self.root).await;
     }

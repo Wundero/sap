@@ -220,7 +220,9 @@ pub struct GpuHealthSnapshot {
 impl GpuHealthSnapshot {
     /// Returns whether any GPU models are configured.
     #[must_use]
-    pub const fn has_models(&self) -> bool {
+    // `BTreeMap::is_empty` is only const from Rust 1.101, and the GPU image pins an older one.
+    #[allow(clippy::missing_const_for_fn)]
+    pub fn has_models(&self) -> bool {
         !self.models.is_empty()
     }
 

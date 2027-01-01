@@ -282,7 +282,7 @@ fn parse_args() -> ChildArgs {
     }
 }
 
-#[allow(clippy::bufreader_stdin)]
+#[allow(unknown_lints, clippy::bufreader_stdin)]
 fn main() {
     let args = parse_args();
     if let Some(parent) = Path::new(&args.log).parent() {

@@ -28,5 +28,15 @@ transcribe-cpp = { version = "0.6.0", default-features = false, optional = true 
 [dev-dependencies]
 tempfile = "3"
 
-[lints]
-workspace = true
+# Mirrors [workspace.lints] without clippy's `cargo` group. That group checks metadata and
+# duplicate versions across the whole dependency graph, not just this crate, so CI's
+# `-Dwarnings` fails on packages this crate does not control.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_crate_dependencies = "warn"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+nursery = "warn"

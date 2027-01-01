@@ -455,7 +455,7 @@ mod native {
             clip: &Clip,
             cancel: &CancelHandle,
         ) -> Result<Transcript, String> {
-            if clip.audio.len() % 4 != 0 {
+            if !clip.audio.len().is_multiple_of(4) {
                 return Err("clip PCM byte length is not a multiple of 4".into());
             }
             let pcm: Vec<f32> = clip

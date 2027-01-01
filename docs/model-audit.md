@@ -8,7 +8,8 @@ processed. If the audit write fails, the session or job does not start.
 
 Each record stores:
 
-- model id, immutable version, and weight SHA-256 checksum;
+- model id, immutable version, weight SHA-256 checksum, and manifest precision label
+  (recorded in `parameters.precision`);
 - purpose/stage (`asr`, `alignment`, `diarization`, `segmentation`, `speaker_embedding`,
   `clustering`, `shadow`, or legacy `embeddings`);
 - effective compliance level, zero-retention and foreign-residency settings, whether

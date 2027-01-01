@@ -29,6 +29,8 @@ use sap_store::Store;
 use serde_json::{Value, json};
 use sha2::Sha256;
 
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn setup() -> (Store, String, ResourceOwner, String) {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_sdk_test".into());
@@ -363,6 +365,7 @@ async fn drain_until_requests(
 
 #[tokio::test]
 async fn endpoints_require_public_https_and_events_fan_out_to_active_destinations() {
+    let _guard = TEST_LOCK.lock().await;
     let (store, secret, owner, base) = setup().await;
     let client = reqwest::Client::new();
     let public_doc: Value = client
@@ -530,6 +533,7 @@ async fn endpoints_require_public_https_and_events_fan_out_to_active_destination
 
 #[tokio::test]
 async fn worker_delivers_signed_retries_and_updates_delivery_state() {
+    let _guard = TEST_LOCK.lock().await;
     let (store, secret, owner, base) = setup().await;
     let (receiver_url, receiver) = spawn_https_receiver().await;
     let endpoint_id = uuid::Uuid::new_v4();
@@ -670,6 +674,7 @@ async fn worker_delivers_signed_retries_and_updates_delivery_state() {
 
 #[tokio::test]
 async fn session_assembly_and_retranscription_jobs_emit_job_created_events() {
+    let _guard = TEST_LOCK.lock().await;
     let (store, _secret, owner, _base) = setup().await;
     let session = store
         .create_session(owner, "local", DraftMode::Server, "audio/wav", json!({}))
@@ -744,6 +749,7 @@ async fn session_assembly_and_retranscription_jobs_emit_job_created_events() {
 
 #[tokio::test]
 async fn canceled_job_events_are_not_advertised() {
+    let _guard = TEST_LOCK.lock().await;
     let (_store, secret, _owner, _base) = setup().await;
     let response = reqwest::Client::new()
         .post(format!("{_base}/v1/webhook-endpoints"))
@@ -760,6 +766,7 @@ async fn canceled_job_events_are_not_advertised() {
 
 #[tokio::test]
 async fn webhook_retry_window_is_time_based_and_retry_after_is_clamped() {
+    let _guard = TEST_LOCK.lock().await;
     let (store, _secret, owner, _base) = setup().await;
     let endpoint_id = uuid::Uuid::new_v4();
     let webhook_secret = format!("sapwhsec_{}", uuid::Uuid::new_v4().simple());
@@ -838,6 +845,7 @@ async fn webhook_retry_window_is_time_based_and_retry_after_is_clamped() {
 
 #[tokio::test]
 async fn webhook_history_prune_keeps_recent_and_pending_deliveries() {
+    let _guard = TEST_LOCK.lock().await;
     let (store, _secret, owner, _base) = setup().await;
     let endpoint_id = uuid::Uuid::new_v4();
     let webhook_secret = format!("sapwhsec_{}", uuid::Uuid::new_v4().simple());

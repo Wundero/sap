@@ -63,3 +63,75 @@ fast transcript has words, stable word IDs plus indices. Provisional transcript 
 never mutated by corrections, and a correction window is skipped if a final transcript
 already exists. Clients apply spans to the provisional transcript in event order; reconnect
 replays the durable event stream.
+
+
+## Two-track echo removal
+
+When a caller explicitly declares which track is the local microphone and which is the clean
+remote track, final post-transcription can mark remote voice picked up by the local
+microphone as echo. Declared on recording or session creation as:
+
+```json
+{
+  "track_relationships": [
+    {
+      "local": { "stream_id": 0, "channel_index": 0 },
+      "remote": { "stream_id": 0, "channel_index": 1 }
+    }
+  ]
+}
+```
+
+Each pair must reference two distinct tracks, a track may appear in at most one pair, and at
+most eight pairs are accepted. sap never guesses track roles: recordings with one track, no
+`track_relationships`, or stereo/room tracks left undeclared are unchanged. Responses for
+recordings and sessions echo the declared relationships.
+
+After both tracks in a pair have current final transcripts, the worker decodes both tracks
+and aligns 20 ms loudness envelopes with a bounded delay. A local utterance is marked only
+when **both** evidence checks agree:
+
+- **Audio:** delayed remote audio explains most local energy (default residual ratio
+  `<= 0.25`), the local track is clearly quieter (default `<= -10 dB` versus remote), the
+  centered log-envelope correlation is at least `0.7`, the delay is within `500 ms`, and at
+  least 100 ms of aligned audio exists. Shorter or truncated windows are kept when unsure.
+- **Text:** normalized local and remote tokens overlap within `1000 ms` of the aligned
+  timestamps with similarity `>= 0.8`.
+
+Silence gating is measured in dBFS against normalized audio (`-60 dBFS` default floor).
+Delay search only considers offsets fitting inside the utterance window, so an utterance
+timestamped at `t = 0` can only match at zero delay; delayed echo at the very start of a
+track is kept when unsure.
+
+This favours keeping words when unsure: headphones with matching words, both people talking
+at once, simultaneous short replies such as "yeah", and one person repeating the other's
+words stay in the transcript. Clear delayed, attenuated speaker echo is marked. Marked
+utterances keep their speaker fields, words, and timings and carry an `echo` object with a
+human-readable `reason` plus `delay_ms`, `level_db`, `residual_ratio`, and
+`text_similarity`. They are excluded from default transcript responses and recording events,
+but remain stored and reviewable:
+
+```
+GET /v1/recordings/{id}/transcript?include_echo=true
+GET /v1/recordings/{id}/transcript/revisions?include_echo=true
+GET /v1/sessions/{id}/transcript?include_echo=true
+GET /v1/recordings/{id}?include_echo=true
+```
+
+The echo pass runs as a separate `track_echo` job after final transcription. Recording
+snapshots, list summaries, and transcript status stay `processing` while that job is queued
+or running. Local-track final transcript events and `transcript.ready` webhooks are deferred
+only while the remote track's current job is viable (not failed); if remote transcription or
+`track_echo` fails terminally, the current stored local transcript is flushed once as a
+default filtered `transcript` event plus `transcript.ready`, even without an echo pass
+running. Failure flushes lock the session row so they serialize with local completion and
+cannot miss a transcript that is still being committed. When echo does apply, event replay and webhook consumers likewise see one post-echo
+filtered transcript event instead of a pre-echo full transcript. The stage is not billed as
+processed audio, does not change speaker matching, and does not create extra transcript
+revisions; the final transcript row is updated in place. Retrying transcription while echo
+post-processing runs returns a clear conflict, and a fresh pass is scheduled only after both
+current track jobs have final transcripts again. `GET /v1/jobs/{id}` transcript results filter
+echo-marked utterances by default. Thresholds are manual defaults configurable with
+`SAP_ECHO_*` / `[worker].echo_*` settings (see
+[platform configuration](platform-configuration.md)). Live provisional/streaming echo is
+deferred; this stage currently applies only to post-transcription recordings.

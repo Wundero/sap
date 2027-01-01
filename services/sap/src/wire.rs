@@ -7,8 +7,21 @@ use uuid::Uuid;
 
 use sap_domain::{
     ConversationState, DraftAnnotation, DraftMode, JobStatus, RecordingPartStatus, RecordingSource,
-    RecordingStatus, SessionStatus, Transcript,
+    RecordingStatus, SessionStatus, TrackRelationship, Transcript,
 };
+
+/// Removes echo-marked utterances from a serialized transcript unless review is requested.
+pub(crate) fn filter_echo_json(transcript: &mut Value, include_echo: bool) {
+    if include_echo {
+        return;
+    }
+    if let Some(utterances) = transcript
+        .get_mut("utterances")
+        .and_then(Value::as_array_mut)
+    {
+        utterances.retain(|utterance| utterance.get("echo").is_none_or(Value::is_null));
+    }
+}
 
 pub(crate) fn free_form_object() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
     use utoipa::openapi::schema::AdditionalProperties;
@@ -421,6 +434,8 @@ pub(crate) struct CreatedSession {
     pub recording_id: Uuid,
     pub stream_url: String,
     pub session_stream_url: String,
+    #[schema(inline)]
+    pub track_relationships: Vec<TrackRelationship>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -704,6 +719,8 @@ pub(crate) struct Recording {
     #[schema(value_type = crate::wire::Policy)]
     pub policy: Value,
     #[schema(inline)]
+    pub track_relationships: Vec<TrackRelationship>,
+    #[schema(inline)]
     pub draft_mode: DraftMode,
     #[schema(required = true)]
     pub expected_size_bytes: Option<i64>,
@@ -737,6 +754,8 @@ pub(crate) struct CreatedRecording {
     pub media_type: String,
     #[schema(value_type = crate::wire::Policy)]
     pub policy: Value,
+    #[schema(inline)]
+    pub track_relationships: Vec<TrackRelationship>,
     #[schema(inline)]
     pub draft_mode: DraftMode,
     #[schema(required = true)]
@@ -823,6 +842,8 @@ pub(crate) struct Session {
     pub policy: Value,
     #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>, required = true)]
     pub rolling_correction: Option<Value>,
+    #[schema(inline)]
+    pub track_relationships: Vec<TrackRelationship>,
 }
 
 #[derive(Serialize, ToSchema)]

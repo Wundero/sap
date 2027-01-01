@@ -87,12 +87,25 @@ export interface RollingCorrectionConfig {
   turn_count?: number | null;
 }
 
+export interface TrackRef {
+  stream_id: number;
+  channel_index: number;
+}
+
+export interface TrackRelationship {
+  /** Track that may pick up the other person's speaker echo. */
+  local: TrackRef;
+  /** Track providing the clean remote voice. */
+  remote: TrackRef;
+}
+
 export interface CreateSessionInput {
   destination?: string;
   draft_mode?: "server" | "client";
   media_type?: string;
   policy?: TranscribePolicy;
   rolling_correction?: RollingCorrectionConfig | null;
+  track_relationships?: TrackRelationship[];
 }
 
 export interface CreatedSession {
@@ -100,6 +113,7 @@ export interface CreatedSession {
   recording_id: string;
   stream_url: string;
   session_stream_url: string;
+  track_relationships: TrackRelationship[];
 }
 
 export type ComplianceLevel = "local" | "private" | "baa" | "open";
@@ -132,6 +146,7 @@ export interface Session {
     [key: string]: unknown;
   };
   rolling_correction?: RollingCorrectionConfig | null;
+  track_relationships?: TrackRelationship[];
 }
 
 export interface CreateSpeakerInput {
@@ -226,6 +241,15 @@ export interface TranscriptContestedSpan {
   margin: number;
 }
 
+export interface TranscriptEchoInfo {
+  /** Human-readable reason shown during review. */
+  reason: string;
+  delay_ms: number;
+  level_db: number;
+  residual_ratio: number;
+  text_similarity: number;
+}
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -237,6 +261,8 @@ export interface TranscriptUtterance {
   flagged_for_review: boolean;
   contested_spans: TranscriptContestedSpan[];
   keyterms?: KeytermMatch[];
+  /** Present when post-processing marked this utterance as remote microphone echo. */
+  echo?: TranscriptEchoInfo | null;
 }
 
 export interface Transcript {
@@ -271,6 +297,7 @@ export interface Recording {
   destination?: string;
   media_type?: string;
   policy?: TranscribePolicy;
+  track_relationships?: TrackRelationship[];
   draft_mode?: string;
   expected_size_bytes?: number | null;
   checksum_sha256?: string | null;
@@ -295,6 +322,7 @@ export interface CreateRecordingInput {
   draft_mode?: "server" | "client";
   expected_size_bytes?: number | null;
   checksum_sha256?: string | null;
+  track_relationships?: TrackRelationship[];
   grant?: CreateRecordingGrantInput | null;
 }
 

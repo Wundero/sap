@@ -20,6 +20,14 @@ export interface TranscriptWord {
   confidence?: number | null;
 }
 
+export interface TranscriptEchoInfo {
+  reason: string;
+  delay_ms: number;
+  level_db: number;
+  residual_ratio: number;
+  text_similarity: number;
+}
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -27,6 +35,7 @@ export interface TranscriptUtterance {
   text: string;
   speaker?: Record<string, unknown> | null;
   words?: TranscriptWord[];
+  echo?: TranscriptEchoInfo | null;
 }
 
 export interface Transcript {

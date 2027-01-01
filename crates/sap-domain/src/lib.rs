@@ -21,7 +21,8 @@ pub use keyterms::{
     MAX_PROMPT_CHARS, PREMADE_MODES, validate_find_replace, validate_keyterms, validate_prompt,
 };
 pub use recording::{
-    RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
+    MAX_TRACK_RELATIONSHIPS, RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus,
+    TrackRef, TrackRelationship, derive_recording_status, validate_track_relationships,
 };
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
 pub use speakers::{
@@ -30,7 +31,7 @@ pub use speakers::{
     MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
 };
 pub use transcript::{
-    ContestedSpan, ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript,
+    ContestedSpan, EchoInfo, ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript,
     TranscriptStatus, Utterance, Word,
 };
 
@@ -107,6 +108,8 @@ pub enum WorkKind {
     Transcribe,
     /// Assemble a closed session's chunks into one audio object.
     AssembleSession,
+    /// Mark remote-track echo in final transcripts of a declared two-track recording.
+    TrackEcho,
 }
 
 impl WorkKind {
@@ -116,6 +119,7 @@ impl WorkKind {
         match self {
             Self::Transcribe => "transcribe",
             Self::AssembleSession => "assemble_session",
+            Self::TrackEcho => "track_echo",
         }
     }
 }

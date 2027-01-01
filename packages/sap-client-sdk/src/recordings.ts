@@ -16,7 +16,12 @@ import {
   type Transcript,
 } from "./transcript";
 
-export type { ModelProvenance, ModelPurpose, ModelStatus } from "./transcript";
+export type {
+  ModelProvenance,
+  ModelPurpose,
+  ModelStatus,
+  TranscriptEchoInfo,
+} from "./transcript";
 
 import type { components } from "./api-types";
 
@@ -32,6 +37,8 @@ export type RecordingSource = Schemas["Recording"]["source"];
 export type RecordingStatus = Schemas["Recording"]["status"];
 export type RecordingPartStatus = Schemas["RecordingPart"]["status"];
 export type RecordingPart = Schemas["RecordingPart"];
+export type TrackRef = Schemas["TrackRef"];
+export type TrackRelationship = Schemas["TrackRelationship"];
 export type ClientDraft = Omit<Schemas["DraftAnnotation"], "draft_id" | "revision"> & {
   draft_id?: string | null;
   revision?: number | null;
@@ -111,8 +118,16 @@ export class RecordingsClient {
     }
   }
 
-  public async transcript(id: string): Promise<unknown> {
-    return this.transport.json(`/v1/recordings/${encodeURIComponent(id)}/transcript`);
+  public async transcript(
+    id: string,
+    options: { includeEcho?: boolean } = {},
+  ): Promise<unknown> {
+    const params = new URLSearchParams();
+    if (options.includeEcho) params.set("include_echo", "true");
+    const query = params.toString();
+    return this.transport.json(
+      `/v1/recordings/${encodeURIComponent(id)}/transcript${query ? `?${query}` : ""}`,
+    );
   }
 
   public async revisions(
@@ -202,6 +217,7 @@ export class RecordingsClient {
       draft_mode: options.draftMode,
       expected_size_bytes: bytes.byteLength,
       checksum_sha256: checksum,
+      track_relationships: options.trackRelationships,
       grant: options.grant,
     });
     const uploader = this.createUploader(snapshot.id, {
@@ -467,6 +483,7 @@ export interface RecordingUploadOptions {
   mediaType?: string;
   policy?: TranscribePolicy;
   draftMode?: "server" | "client";
+  trackRelationships?: TrackRelationship[];
   grant?: DelegatedGrantRequest;
   checksumSha256?: string;
   chunkSizeBytes?: number;

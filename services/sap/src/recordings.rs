@@ -9,7 +9,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
     DraftMode, JobId, RecordingId, RecordingPartStatus, RecordingSource, ResourceKind,
-    ResourceOwner, SessionId, SessionStatus, derive_recording_status,
+    ResourceOwner, SessionId, SessionStatus, TrackRelationship, derive_recording_status,
+    validate_track_relationships,
 };
 use sap_store::{RecordingRecord, SessionRecord};
 use serde::Deserialize;
@@ -44,6 +45,9 @@ pub(crate) struct CreateRecording {
     #[serde(default)]
     #[schema(inline, nullable = false)]
     draft_mode: Option<DraftMode>,
+    #[serde(default)]
+    #[schema(inline)]
+    track_relationships: Vec<TrackRelationship>,
     #[serde(default)]
     #[schema(minimum = 0)]
     expected_size_bytes: Option<i64>,
@@ -84,6 +88,7 @@ pub(crate) async fn create_recording(
     .await?;
     let request: CreateRecording = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
+    validate_track_relationships(&request.track_relationships).map_err(ApiError::BadRequest)?;
     caller.require(match request.source {
         RecordingSource::Upload => Action::AudioWrite,
         RecordingSource::Live => Action::LiveUse,
@@ -177,7 +182,14 @@ pub(crate) async fn create_recording(
         };
         let session_id = match state
             .store
-            .create_session(owner, &destination, draft_mode, &media_type, policy)
+            .create_session_with_relationships(
+                owner,
+                &destination,
+                draft_mode,
+                &media_type,
+                policy,
+                &request.track_relationships,
+            )
             .await
         {
             Ok(session_id) => session_id,
@@ -259,6 +271,7 @@ pub(crate) async fn create_recording(
     let title = request.title;
     let expected_size_bytes = request.expected_size_bytes;
     let checksum_sha256 = request.checksum_sha256;
+    let track_relationships = request.track_relationships;
     let live_reservation_id = (source == RecordingSource::Live).then(Uuid::now_v7);
     for record in &mut audit_records {
         record.session_id = Some(session_id);
@@ -270,6 +283,7 @@ pub(crate) async fn create_recording(
             let destination = destination.clone();
             let media_type = media_type.clone();
             let policy = policy.clone();
+            let track_relationships = track_relationships.clone();
             let audit_records = audit_records.clone();
             let sinks = sinks.clone();
             Box::pin(async move {
@@ -295,6 +309,7 @@ pub(crate) async fn create_recording(
                     draft_mode,
                     &media_type,
                     policy.clone(),
+                    &track_relationships,
                 )
                 .await?;
                 sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
@@ -360,6 +375,7 @@ pub(crate) async fn create_recording(
                     "destination": destination,
                     "media_type": media_type,
                     "policy": policy,
+                    "track_relationships": track_relationships,
                     "draft_mode": draft_mode,
                     "expected_size_bytes": expected_size_bytes,
                     "checksum_sha256": checksum_sha256,
@@ -558,18 +574,21 @@ pub(crate) async fn list_recordings(
     operation_id = "getRecording",
     tag = "recordings",
     summary = "Get a recording",
-    params(("recording_id" = Uuid, Path)),
+    params(("recording_id" = Uuid, Path), EchoQuery),
     responses((status = 200, description = "Successful response", body = crate::wire::Recording))
 )]
 pub(crate) async fn get_recording(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
+    Query(query): Query<EchoQuery>,
 ) -> Result<Json<Value>, ApiError> {
     caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
     let owner = caller.owner()?;
     let record = require_recording(&state, owner, RecordingId(id)).await?;
-    Ok(Json(snapshot(&state, owner, &record).await?))
+    Ok(Json(
+        snapshot_with_echo(&state, owner, &record, query.include_echo.unwrap_or(false)).await?,
+    ))
 }
 
 #[utoipa::path(
@@ -610,18 +629,20 @@ pub(crate) async fn delete_recording(
     operation_id = "getRecordingTranscript",
     tag = "transcripts",
     summary = "Get a canonical transcript",
-    params(("recording_id" = Uuid, Path)),
+    params(("recording_id" = Uuid, Path), EchoQuery),
     responses((status = 200, description = "Successful response", body = crate::wire::RecordingTranscript))
 )]
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
+    Query(query): Query<EchoQuery>,
 ) -> Result<Json<Value>, ApiError> {
     caller.require_resource(Action::TranscriptRead, ResourceKind::Recording, id)?;
     let owner = caller.owner()?;
     let record = require_recording(&state, owner, RecordingId(id)).await?;
-    let snapshot = snapshot(&state, owner, &record).await?;
+    let snapshot =
+        snapshot_with_echo(&state, owner, &record, query.include_echo.unwrap_or(false)).await?;
     Ok(Json(json!({
         "recording_id": record.id,
         "status": snapshot["status"],
@@ -673,12 +694,14 @@ pub(crate) async fn get_revisions(
             continue;
         }
         for entry in entries {
+            let mut transcript = entry.transcript;
+            crate::wire::filter_echo_json(&mut transcript, query.include_echo.unwrap_or(false));
             revisions.push(json!({
                 "stream_id": stream,
                 "channel_index": channel,
                 "revision": entry.revision,
                 "status": entry.status,
-                "transcript": entry.transcript,
+                "transcript": transcript,
                 "created_at": entry.created_at,
             }));
         }
@@ -693,6 +716,15 @@ pub(crate) struct RevisionQuery {
     pub stream_id: Option<u16>,
     #[serde(default)]
     pub channel_index: Option<u16>,
+    #[serde(default)]
+    pub include_echo: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct EchoQuery {
+    #[serde(default)]
+    pub include_echo: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -1242,11 +1274,21 @@ fn final_revisions(history: Vec<FinalHistoryRow>) -> BTreeMap<(u16, u16), Vec<Pa
     grouped
 }
 
-/// Builds the full recording state snapshot shared by REST and WebSocket clients.
+/// Builds the default recording snapshot with echo utterances hidden.
 pub(crate) async fn snapshot(
     state: &AppState,
     owner: ResourceOwner,
     record: &RecordingRecord,
+) -> Result<Value, ApiError> {
+    snapshot_with_echo(state, owner, record, false).await
+}
+
+/// Builds the full recording state snapshot shared by REST and WebSocket clients.
+pub(crate) async fn snapshot_with_echo(
+    state: &AppState,
+    owner: ResourceOwner,
+    record: &RecordingRecord,
+    include_echo: bool,
 ) -> Result<Value, ApiError> {
     let session = require_session(state, owner, record.session_id).await?;
     let progress = state
@@ -1327,6 +1369,10 @@ pub(crate) async fn snapshot(
         };
         part_statuses.push(status);
         let progress = progress_map.get(&key).copied();
+        let mut transcript = final_entry.map(|entry| entry.transcript.clone());
+        if let Some(transcript) = &mut transcript {
+            crate::wire::filter_echo_json(transcript, include_echo);
+        }
         parts.push(json!({
             "stream_id": key.0,
             "channel_index": key.1,
@@ -1338,8 +1384,24 @@ pub(crate) async fn snapshot(
             "next_sequence": progress.map_or(0, |part| part.next_sequence),
             "bytes_acked": progress.map_or(0, |part| part.bytes_acked),
             "revision": revisions.map_or(0, Vec::len),
-            "transcript": final_entry.map(|entry| &entry.transcript),
+            "transcript": transcript,
         }));
+    }
+    let echo_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM jobs j JOIN work_items w ON w.job_id = j.id \
+             WHERE j.session_id = $1 AND j.tenant_id = $2 AND j.app_id = $3 \
+               AND w.kind = 'track_echo' AND w.status IN ('pending', 'leased') \
+         )",
+    )
+    .bind(record.session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(state.store.pool())
+    .await
+    .map_err(sap_store::StoreError::Database)?;
+    if echo_active {
+        processing = true;
     }
     let status = derive_recording_status(input_open, record.source, &part_statuses, processing);
     let provisional = state
@@ -1361,6 +1423,7 @@ pub(crate) async fn snapshot(
         "destination": session.destination,
         "media_type": session.media_type,
         "policy": session.policy,
+        "track_relationships": session.track_relationships,
         "draft_mode": session.draft_mode,
         "expected_size_bytes": record.expected_size_bytes,
         "checksum_sha256": record.checksum_sha256,

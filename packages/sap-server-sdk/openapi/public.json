@@ -575,6 +575,28 @@
               "string",
               "null"
             ]
+          },
+          "track_relationships": {
+            "items": {
+              "additionalProperties": false,
+              "description": "Caller-declared relationship between a local microphone track and a remote track.",
+              "properties": {
+                "local": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track that may pick up the other person's speaker echo."
+                },
+                "remote": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track providing the clean remote voice."
+                }
+              },
+              "required": [
+                "local",
+                "remote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -611,6 +633,28 @@
                 "$ref": "#/components/schemas/RollingCorrectionConfig"
               }
             ]
+          },
+          "track_relationships": {
+            "items": {
+              "additionalProperties": false,
+              "description": "Caller-declared relationship between a local microphone track and a remote track.",
+              "properties": {
+                "local": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track that may pick up the other person's speaker echo."
+                },
+                "remote": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track providing the clean remote voice."
+                }
+              },
+              "required": [
+                "local",
+                "remote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -889,6 +933,28 @@
               "null"
             ]
           },
+          "track_relationships": {
+            "items": {
+              "additionalProperties": false,
+              "description": "Caller-declared relationship between a local microphone track and a remote track.",
+              "properties": {
+                "local": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track that may pick up the other person's speaker echo."
+                },
+                "remote": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track providing the clean remote voice."
+                }
+              },
+              "required": [
+                "local",
+                "remote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "uploaded_bytes": {
             "format": "int64",
             "type": "integer"
@@ -904,6 +970,7 @@
           "destination",
           "media_type",
           "policy",
+          "track_relationships",
           "draft_mode",
           "expected_size_bytes",
           "checksum_sha256",
@@ -934,13 +1001,36 @@
           },
           "stream_url": {
             "type": "string"
+          },
+          "track_relationships": {
+            "items": {
+              "additionalProperties": false,
+              "description": "Caller-declared relationship between a local microphone track and a remote track.",
+              "properties": {
+                "local": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track that may pick up the other person's speaker echo."
+                },
+                "remote": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track providing the clean remote voice."
+                }
+              },
+              "required": [
+                "local",
+                "remote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
           "id",
           "recording_id",
           "stream_url",
-          "session_stream_url"
+          "session_stream_url",
+          "track_relationships"
         ],
         "type": "object"
       },
@@ -2041,6 +2131,28 @@
               "null"
             ]
           },
+          "track_relationships": {
+            "items": {
+              "additionalProperties": false,
+              "description": "Caller-declared relationship between a local microphone track and a remote track.",
+              "properties": {
+                "local": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track that may pick up the other person's speaker echo."
+                },
+                "remote": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track providing the clean remote voice."
+                }
+              },
+              "required": [
+                "local",
+                "remote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "uploaded_bytes": {
             "format": "int64",
             "type": "integer"
@@ -2056,6 +2168,7 @@
           "destination",
           "media_type",
           "policy",
+          "track_relationships",
           "draft_mode",
           "expected_size_bytes",
           "checksum_sha256",
@@ -2529,6 +2642,28 @@
               "closed"
             ],
             "type": "string"
+          },
+          "track_relationships": {
+            "items": {
+              "additionalProperties": false,
+              "description": "Caller-declared relationship between a local microphone track and a remote track.",
+              "properties": {
+                "local": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track that may pick up the other person's speaker echo."
+                },
+                "remote": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track providing the clean remote voice."
+                }
+              },
+              "required": [
+                "local",
+                "remote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -2538,7 +2673,8 @@
           "status",
           "final_job_id",
           "policy",
-          "rolling_correction"
+          "rolling_correction",
+          "track_relationships"
         ],
         "type": "object"
       },
@@ -2719,6 +2855,47 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "TrackRef": {
+        "description": "Identifies one stream/channel track in a recording.",
+        "properties": {
+          "channel_index": {
+            "description": "Channel identifier.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stream_id": {
+            "description": "Stream identifier.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stream_id",
+          "channel_index"
+        ],
+        "type": "object"
+      },
+      "TrackRelationship": {
+        "additionalProperties": false,
+        "description": "Caller-declared relationship between a local microphone track and a remote track.",
+        "properties": {
+          "local": {
+            "$ref": "#/components/schemas/TrackRef",
+            "description": "Track that may pick up the other person's speaker echo."
+          },
+          "remote": {
+            "$ref": "#/components/schemas/TrackRef",
+            "description": "Track providing the clean remote voice."
+          }
+        },
+        "required": [
+          "local",
+          "remote"
         ],
         "type": "object"
       },
@@ -2972,6 +3149,43 @@
         ],
         "type": "object"
       },
+      "TranscriptEchoInfo": {
+        "description": "Evidence explaining why an utterance is considered microphone echo.",
+        "properties": {
+          "delay_ms": {
+            "description": "Delay from the remote track to the local microphone, in milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "level_db": {
+            "description": "Local minus remote loudness over the aligned utterance, in dB.",
+            "format": "float",
+            "type": "number"
+          },
+          "reason": {
+            "description": "Human-readable reason shown during review.",
+            "type": "string"
+          },
+          "residual_ratio": {
+            "description": "Fraction of local envelope energy unexplained by delayed remote audio.",
+            "format": "float",
+            "type": "number"
+          },
+          "text_similarity": {
+            "description": "Transcript token similarity to the overlapping remote utterance.",
+            "format": "float",
+            "type": "number"
+          }
+        },
+        "required": [
+          "reason",
+          "delay_ms",
+          "level_db",
+          "residual_ratio",
+          "text_similarity"
+        ],
+        "type": "object"
+      },
       "TranscriptReadyEventData": {
         "additionalProperties": false,
         "properties": {
@@ -3091,6 +3305,17 @@
               "$ref": "#/components/schemas/TranscriptContestedSpan"
             },
             "type": "array"
+          },
+          "echo": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TranscriptEchoInfo",
+                "description": "Set when post-processing marked this utterance as remote microphone echo."
+              }
+            ]
           },
           "end_ms": {
             "description": "End offset in milliseconds.",
@@ -4417,6 +4642,14 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "include_echo",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -4846,6 +5079,14 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "include_echo",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -4906,6 +5147,14 @@
               "format": "int32",
               "minimum": 0,
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_echo",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -5151,6 +5400,14 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_echo",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

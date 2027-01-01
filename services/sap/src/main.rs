@@ -830,6 +830,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let worker_id = format!("{}-{index}", config.worker_id);
             let queues = config.worker_queues.clone();
             let worker_shutdown = shutdown.clone();
+            let echo_store = store.clone();
+            let echo_destinations = audio_stores.clone();
             let assembly_store = store.clone();
             let assembly_destinations = audio_stores.clone();
             let worker_runtime = model_runtime_for_worker.clone();
@@ -861,6 +863,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     assembly_queues,
                     format!("assembly-{index}"),
                     assembly_shutdown,
+                )
+                .await;
+            });
+            let echo_queues = config.worker_queues.clone();
+            let echo_config = config.echo;
+            let echo_shutdown = shutdown.clone();
+            drain_tasks.spawn(async move {
+                worker::run_track_echo(
+                    echo_store,
+                    echo_destinations,
+                    echo_queues,
+                    format!("echo-{index}"),
+                    echo_config,
+                    echo_shutdown,
                 )
                 .await;
             });

@@ -28,6 +28,7 @@ pub struct Config {
     pub asr_tertiary_weight: f32,
     pub asr_window_ms: u64,
     pub qa_flag_threshold: f64,
+    pub echo: sap_processing::EchoConfig,
     pub diarization: Option<DiarizationBackendConfig>,
     pub embedding_url: Option<String>,
     pub embedding_model: Option<String>,
@@ -387,6 +388,12 @@ struct WorkerConfig {
     asr_tertiary_weight: Option<f32>,
     asr_window_ms: Option<u64>,
     qa_flag_threshold: Option<f64>,
+    echo_max_delay_ms: Option<u64>,
+    echo_max_level_db: Option<f32>,
+    echo_max_residual_ratio: Option<f32>,
+    echo_min_envelope_correlation: Option<f32>,
+    echo_min_text_similarity: Option<f32>,
+    echo_text_window_ms: Option<u64>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
@@ -539,6 +546,28 @@ impl Config {
                 "SAP_QA_FLAG_THRESHOLD/worker.qa_flag_threshold must be between 0 and 1".into(),
             );
         }
+        let echo_defaults = sap_processing::EchoConfig::default();
+        let echo = sap_processing::EchoConfig {
+            max_delay_ms: env_parse("SAP_ECHO_MAX_DELAY_MS")?
+                .or(file.worker.echo_max_delay_ms)
+                .unwrap_or(echo_defaults.max_delay_ms),
+            max_level_db: env_parse("SAP_ECHO_MAX_LEVEL_DB")?
+                .or(file.worker.echo_max_level_db)
+                .unwrap_or(echo_defaults.max_level_db),
+            max_residual_ratio: env_parse("SAP_ECHO_MAX_RESIDUAL_RATIO")?
+                .or(file.worker.echo_max_residual_ratio)
+                .unwrap_or(echo_defaults.max_residual_ratio),
+            min_envelope_correlation: env_parse("SAP_ECHO_MIN_ENVELOPE_CORRELATION")?
+                .or(file.worker.echo_min_envelope_correlation)
+                .unwrap_or(echo_defaults.min_envelope_correlation),
+            min_text_similarity: env_parse("SAP_ECHO_MIN_TEXT_SIMILARITY")?
+                .or(file.worker.echo_min_text_similarity)
+                .unwrap_or(echo_defaults.min_text_similarity),
+            text_window_ms: env_parse("SAP_ECHO_TEXT_WINDOW_MS")?
+                .or(file.worker.echo_text_window_ms)
+                .unwrap_or(echo_defaults.text_window_ms),
+        };
+        echo.validate()?;
         let diarization_backend = env_nonempty("SAP_DIARIZATION_BACKEND")
             .or(file.diarization.backend)
             .unwrap_or_else(|| "http".into());
@@ -638,6 +667,7 @@ impl Config {
             asr_tertiary_weight,
             asr_window_ms,
             qa_flag_threshold,
+            echo,
             diarization,
             embedding_url,
             embedding_model,
@@ -1706,6 +1736,28 @@ sha256 = "{}"
         )
         .unwrap();
         assert_eq!(config.worker.qa_flag_threshold, Some(0.55));
+    }
+
+    #[test]
+    fn parses_worker_echo_thresholds() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            echo_max_delay_ms = 300
+            echo_max_level_db = -12.0
+            echo_max_residual_ratio = 0.2
+            echo_min_envelope_correlation = 0.75
+            echo_min_text_similarity = 0.85
+            echo_text_window_ms = 800
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.worker.echo_max_delay_ms, Some(300));
+        assert_eq!(config.worker.echo_max_level_db, Some(-12.0));
+        assert_eq!(config.worker.echo_max_residual_ratio, Some(0.2));
+        assert_eq!(config.worker.echo_min_envelope_correlation, Some(0.75));
+        assert_eq!(config.worker.echo_min_text_similarity, Some(0.85));
+        assert_eq!(config.worker.echo_text_window_ms, Some(800));
     }
 
     #[test]

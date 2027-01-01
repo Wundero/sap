@@ -49,6 +49,54 @@ impl RecordingSource {
     }
 }
 
+/// Maximum number of caller-declared track relationship pairs on one session.
+pub const MAX_TRACK_RELATIONSHIPS: usize = 8;
+
+/// Identifies one stream/channel track in a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct TrackRef {
+    /// Stream identifier.
+    pub stream_id: u16,
+    /// Channel identifier.
+    pub channel_index: u16,
+}
+
+/// Caller-declared relationship between a local microphone track and a remote track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrackRelationship {
+    /// Track that may pick up the other person's speaker echo.
+    pub local: TrackRef,
+    /// Track providing the clean remote voice.
+    pub remote: TrackRef,
+}
+
+/// Validates declared track relationships without guessing any track roles.
+///
+/// # Errors
+///
+/// Returns a generic message when a relationship pair is not disjoint, repeats a
+/// track, or exceeds [`MAX_TRACK_RELATIONSHIPS`].
+pub fn validate_track_relationships(relationships: &[TrackRelationship]) -> Result<(), String> {
+    if relationships.len() > MAX_TRACK_RELATIONSHIPS {
+        return Err(format!(
+            "track_relationships must contain at most {MAX_TRACK_RELATIONSHIPS} pairs"
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for relationship in relationships {
+        if relationship.local == relationship.remote {
+            return Err("track relationship must reference two distinct tracks".into());
+        }
+        for track in [relationship.local, relationship.remote] {
+            if !seen.insert(track) {
+                return Err("each track may appear in at most one relationship".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Overall recording lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -156,6 +204,49 @@ pub fn derive_recording_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_relationships_validate_distinct_disjoint_pairs() {
+        let local = TrackRef {
+            stream_id: 0,
+            channel_index: 0,
+        };
+        let remote = TrackRef {
+            stream_id: 0,
+            channel_index: 1,
+        };
+        assert!(validate_track_relationships(&[TrackRelationship { local, remote }]).is_ok());
+        assert!(
+            validate_track_relationships(&[TrackRelationship {
+                local,
+                remote: local,
+            }])
+            .is_err()
+        );
+        assert!(
+            validate_track_relationships(&[
+                TrackRelationship { local, remote },
+                TrackRelationship {
+                    local: remote,
+                    remote: local,
+                },
+            ])
+            .is_err()
+        );
+        let many: Vec<_> = (0..=MAX_TRACK_RELATIONSHIPS as u16)
+            .map(|index| TrackRelationship {
+                local: TrackRef {
+                    stream_id: index,
+                    channel_index: 0,
+                },
+                remote: TrackRef {
+                    stream_id: index,
+                    channel_index: 1,
+                },
+            })
+            .collect();
+        assert!(validate_track_relationships(&many).is_err());
+    }
 
     #[test]
     fn overall_status_reflects_input_and_parts() {

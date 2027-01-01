@@ -82,6 +82,22 @@ pub struct ContestedSpan {
     pub margin: f64,
 }
 
+/// Evidence explaining why an utterance is considered microphone echo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = TranscriptEchoInfo)]
+pub struct EchoInfo {
+    /// Human-readable reason shown during review.
+    pub reason: String,
+    /// Delay from the remote track to the local microphone, in milliseconds.
+    pub delay_ms: i64,
+    /// Local minus remote loudness over the aligned utterance, in dB.
+    pub level_db: f32,
+    /// Fraction of local envelope energy unexplained by delayed remote audio.
+    pub residual_ratio: f32,
+    /// Transcript token similarity to the overlapping remote utterance.
+    pub text_similarity: f32,
+}
+
 /// One contiguous spoken unit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = TranscriptUtterance)]
@@ -115,6 +131,10 @@ pub struct Utterance {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     pub keyterms: Vec<KeytermMatch>,
+    /// Set when post-processing marked this utterance as remote microphone echo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub echo: Option<EchoInfo>,
 }
 
 /// The processing stage a model contributed to.
@@ -185,9 +205,67 @@ pub struct Transcript {
     pub warnings: Vec<String>,
 }
 
+impl Transcript {
+    /// Returns a copy with echo-marked utterances omitted unless review is requested.
+    #[must_use]
+    pub fn view(&self, include_echo: bool) -> Self {
+        let mut transcript = self.clone();
+        if !include_echo {
+            transcript
+                .utterances
+                .retain(|utterance| utterance.echo.is_none());
+        }
+        transcript
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn echo_utterances_are_available_only_in_review_view() {
+        let kept = Utterance {
+            id: Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 100,
+            text: "real words".into(),
+            speaker: None,
+            words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
+            echo: None,
+        };
+        let mut marked = kept.clone();
+        marked.id = Uuid::new_v4();
+        marked.text = "echo words".into();
+        marked.echo = Some(EchoInfo {
+            reason: "audio and text match remote track".into(),
+            delay_ms: 80,
+            level_db: -12.0,
+            residual_ratio: 0.05,
+            text_similarity: 0.95,
+        });
+        let transcript = Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![kept.clone(), marked.clone()],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        assert_eq!(transcript.view(false).utterances, vec![kept.clone()]);
+        let review = transcript.view(true);
+        assert_eq!(review.utterances.len(), 2);
+        assert_eq!(review.utterances[1].echo.as_ref().unwrap().delay_ms, 80);
+        let legacy: Utterance = serde_json::from_str(
+            r#"{"id":"00000000-0000-0000-0000-000000000000","start_ms":0,"end_ms":1,"text":"hi","speaker":null,"words":[]}"#,
+        )
+        .unwrap();
+        assert!(legacy.echo.is_none());
+    }
 
     #[test]
     fn legacy_transcript_without_provenance_deserializes() {

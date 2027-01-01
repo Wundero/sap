@@ -127,6 +127,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
+            echo: None,
         }
     }
 

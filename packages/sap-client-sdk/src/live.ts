@@ -8,7 +8,13 @@ import {
   type LocalTranscriptUpdate,
 } from "./local";
 import { PcmAudioCapture } from "./pcm-capture";
-import type { ClientDraft, RecordingsClient, RecordingSnapshot, TranscribePolicy } from "./recordings";
+import type {
+  ClientDraft,
+  RecordingsClient,
+  RecordingSnapshot,
+  TrackRelationship,
+  TranscribePolicy,
+} from "./recordings";
 import type { AudioCodec } from "./types";
 import {
   applyCorrection,
@@ -26,6 +32,7 @@ export interface LiveRecordingOptions {
   mediaType?: string;
   policy?: TranscribePolicy;
   draftMode?: "server" | "client";
+  trackRelationships?: TrackRelationship[];
   codec?: AudioCodec;
   channels?: number;
   timesliceMs?: number;
@@ -112,6 +119,7 @@ export class LiveRecordingController {
       media_type: this.options.mediaType,
       policy: this.options.policy,
       draft_mode: draftMode,
+      track_relationships: this.options.trackRelationships,
     });
     this.update({
       recordingId: recording.id,

@@ -252,6 +252,7 @@ pub(crate) async fn create_conversation(
                     DraftMode::Server,
                     &media_type,
                     policy,
+                    &[],
                 )
                 .await?;
                 sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;

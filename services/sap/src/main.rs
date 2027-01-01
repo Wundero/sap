@@ -17,7 +17,7 @@ use sap_server::config::{Config, DiarizationBackendConfig};
 use sap_server::retention;
 use sap_server::shutdown::{Shutdown, wait_for_drain};
 use sap_server::tts::TtsService;
-use sap_server::{audit, webhooks as webhook, worker};
+use sap_server::{audit, health, webhooks as webhook, worker};
 use sap_store::{AuditQuery, Store};
 
 fn init_tracing(filter: Option<&str>, format: Option<&str>) {
@@ -371,6 +371,27 @@ fn migrate_on_start() -> Result<bool, String> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("gpu-child") {
+        init_tracing(Some("warn"), None);
+        #[cfg(feature = "gpu-transcribe")]
+        {
+            let engine = sap_gpu_worker::TranscribeCppEngine::new();
+            // `run_child_loop` reads on its own thread to accept cancellations, and a
+            // `StdinLock` can't move between threads.
+            let mut reader = std::io::BufReader::new(std::io::stdin());
+            let stdout = std::io::stdout();
+            let mut writer = stdout.lock();
+            sap_gpu_worker::run_child_loop(&engine, &mut reader, &mut writer)?;
+            return Ok(());
+        }
+        #[cfg(not(feature = "gpu-transcribe"))]
+        {
+            return Err(
+                "this sap binary was built without the gpu-transcribe feature required for GPU models"
+                    .into(),
+            );
+        }
+    }
     if std::env::args().nth(1).as_deref() == Some("models") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         match run_models_command(&args).await {
@@ -624,6 +645,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model_load = Arc::new(AtomicU32::new(0));
     if let Some(handle) = &cluster_handle {
         sap_server::cluster::spawn_load_reporter(handle.clone(), model_load.clone());
+        if let Some(runtime) = &model_runtime {
+            sap_server::cluster::spawn_gpu_health_reporter(handle.clone(), runtime.clone());
+        }
     }
     if let Some(runtime) = model_runtime.clone()
         && config.audit.retention_seconds > 0
@@ -742,6 +766,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             filter_invented_text: config.filter_invented_text,
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),
+        });
+    }
+    if let Some(health_bind) = config.health_bind {
+        let health_shutdown = shutdown.clone();
+        let health_pipeline = model_runtime.clone();
+        drain_tasks.spawn(async move {
+            let app = health::router(health_pipeline, health_shutdown.clone());
+            let listener = tokio::net::TcpListener::bind(health_bind)
+                .await
+                .expect("bind health listener");
+            tracing::info!(%health_bind, "health and metrics listener started");
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let mut receiver = health_shutdown.subscribe();
+                    wait_for_drain(&mut receiver).await;
+                })
+                .await
+                .expect("health server failed");
         });
     }
     if config.api {
@@ -985,6 +1027,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(?grace, "shutdown signal received; draining");
     let hard_deadline = deadline + std::time::Duration::from_secs(5);
     drain_and_leave(cluster_handle.as_ref(), &mut drain_tasks, hard_deadline).await;
+    if let Some(runtime) = model_runtime {
+        runtime.shutdown_gpu().await;
+    }
     Ok(())
 }
 

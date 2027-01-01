@@ -15,6 +15,7 @@ pub mod correction;
 pub mod docs;
 pub mod forward;
 pub mod grants;
+pub mod health;
 pub mod idempotency;
 pub mod lid;
 pub mod model_lifecycle;

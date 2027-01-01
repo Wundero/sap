@@ -104,6 +104,8 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 confidence: Default::default(),
                 speech_second_check: Default::default(),
                 filter_invented_text: true,
+                gpu_worker: sap_server::config::GpuWorkerConfig::default(),
+                worker_role: false,
             },
             None,
             sap_processing::DeploymentCompliance::default(),

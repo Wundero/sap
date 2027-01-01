@@ -138,6 +138,24 @@ impl Transcriber for BoundAsr {
         Ok(transcript)
     }
 
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        self.inner.transcribe_tracked(audio, policy, stages).await
+    }
+
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<crate::TranscriptionOutput, TranscribeError> {
+        self.inner.transcribe_output(audio, policy, stages).await
+    }
+
     fn supports_source(&self) -> bool {
         self.inner.supports_source()
     }

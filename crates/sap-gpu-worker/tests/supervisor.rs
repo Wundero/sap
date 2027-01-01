@@ -91,6 +91,18 @@ async fn normal_batch_returns_transcripts() {
     assert!(health.healthy);
     assert_eq!(health.crashes_total, 0);
     assert_eq!(health.requests_total, 1);
+    let metrics = health.prometheus_text();
+    assert!(metrics.contains("sap_gpu_healthy 1"), "{metrics}");
+    assert!(
+        metrics.contains(
+            "sap_gpu_model_ready{model=\"asr\",version=\"1.0.0\",precision=\"q4_k_m\",backend=\"fake\"} 1"
+        ),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("sap_gpu_child_crashes_total 0"),
+        "{metrics}"
+    );
     supervisor.shutdown().await;
 }
 
@@ -245,6 +257,20 @@ async fn repeated_crashes_open_circuit_and_stop_spawning() {
     assert_eq!(health.crashes_total, 2);
     assert_eq!(health.restarts_total, 1);
     assert_eq!(started_pids(&log).len(), 2);
+    let metrics = health.prometheus_text();
+    assert!(metrics.contains("sap_gpu_healthy 0"), "{metrics}");
+    assert!(
+        metrics.contains("sap_gpu_child_crashes_total 2"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("sap_gpu_child_restarts_total 1"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("sap_gpu_model_ready{model=\"asr\",version=\"1.0.0\",precision=\"q4_k_m\",backend=\"fake\"} 0"),
+        "{metrics}"
+    );
     let error = supervisor
         .transcribe_batch("asr", vec![clip(b"another")])
         .await

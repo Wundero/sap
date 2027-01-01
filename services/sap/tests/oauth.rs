@@ -7,7 +7,7 @@ use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_server::api;
-use sap_server::auth::{AuthMode, AuthService, all_scopes, hash_credential};
+use sap_server::auth::{AuthMode, AuthService, all_scopes, app_scopes, hash_credential};
 use sap_server::oauth::{
     AWS_STS_GET_CALLER_IDENTITY_BODY, CLIENT_ASSERTION_TYPE_AWS_STS, JwksFetcher, OAuthConfig,
 };
@@ -909,7 +909,7 @@ async fn secret_clients_scopes_rotation_revocation_isolation_and_admin_denial() 
                 "app_id": app_a,
                 "name": "admin-denial",
                 "client_type": "secret",
-                "allowed_scopes": all_scopes().into_iter().filter(|scope| scope != "apps:manage" && scope != "clients:manage" && scope != "usage:read" && scope != "limits:manage").collect::<Vec<_>>()
+                "allowed_scopes": app_scopes().into_iter().collect::<Vec<_>>()
             }),
         )
         .await;

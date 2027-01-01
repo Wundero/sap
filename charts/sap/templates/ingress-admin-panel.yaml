@@ -1,0 +1,36 @@
+{{- if and .Values.adminPanel.enabled .Values.adminPanel.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "sap.fullname" . }}-admin-panel
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: admin-panel
+  {{- with .Values.adminPanel.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.adminPanel.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.adminPanel.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.adminPanel.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path | quote }}
+            pathType: {{ .pathType | default "Prefix" }}
+            backend:
+              service:
+                name: {{ include "sap.fullname" $ }}-admin-panel
+                port:
+                  name: http
+          {{- end }}
+    {{- end }}
+{{- end }}

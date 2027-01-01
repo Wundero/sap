@@ -1,0 +1,21 @@
+{
+  "name": "@sam-audio/admin-test-idp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run server.ts",
+    "generate:fixtures": "bun run scripts/generate-dev-fixtures.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint server.ts scripts"
+  },
+  "dependencies": {
+    "samlify": "^2.15.1"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^24",
+    "oxlint": "^1.99.0",
+    "typescript": "catalog:"
+  }
+}

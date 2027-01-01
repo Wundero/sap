@@ -136,7 +136,6 @@ export default async function TenantsPage({
                   <NativeSelect id="tenant-create-state" name="state" defaultValue="active">
                     <option value="active">active</option>
                     <option value="pending">pending</option>
-                    <option value="suspended">suspended</option>
                   </NativeSelect>
                 </FilterField>
               </div>
@@ -287,7 +286,7 @@ export default async function TenantsPage({
                             }}
                           />
                         ) : null}
-                        {tenant.state === "suspended" || tenant.state === "rejected" ? (
+                        {tenant.state === "suspended" ? (
                           <MutationForm
                             action={activateTenantAction}
                             submitLabel="Activate"

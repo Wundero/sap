@@ -55,9 +55,17 @@ export type { LiveRecordingOptions, LiveRecordingState, LocalTranscriptionMode }
 export { LinearResampler, PcmAudioCapture } from "./pcm-capture";
 export type { PcmCaptureOptions } from "./pcm-capture";
 export type {
+  ChannelSpeakers,
   ClientDraft,
   CreateRecordingRequest,
   DelegatedGrantRequest,
+  FindReplaceEntry,
+  KeytermEntry,
+  KeytermMatch,
+  ModelProvenance,
+  ModelPurpose,
+  ModelStatus,
+  TranscribePolicy,
   RecordingEvent,
   RecordingList,
   RecordingMessage,
@@ -70,6 +78,7 @@ export type {
   RecordingUploadState,
   RecordingUploaderOptions,
   RecordingsClientOptions,
+  TranscriptSpeaker,
 } from "./recordings";
 export {
   encodeUploadFrame,

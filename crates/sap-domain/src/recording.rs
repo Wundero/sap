@@ -29,7 +29,7 @@ impl std::fmt::Display for RecordingId {
 }
 
 /// Where a recording's audio came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingSource {
     /// Captured interactively through a live session.
@@ -50,7 +50,7 @@ impl RecordingSource {
 }
 
 /// Overall recording lifecycle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingStatus {
     /// A live recording is accepting audio.
@@ -83,7 +83,7 @@ impl RecordingStatus {
 }
 
 /// Lifecycle of one recording stream/channel part.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingPartStatus {
     /// No audio or work exists for the part yet.

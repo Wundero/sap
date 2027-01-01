@@ -90,6 +90,8 @@ export interface BuiltInLoaderOptions {
   runtime?: unknown;
   /** Parakeet backend override; defaults to WebGPU when available. */
   backend?: "webgpu" | "wasm";
+  /** Optional ONNX Runtime Web WASM asset directory for self-hosted Parakeet. */
+  wasmPaths?: string;
   /** Override WebGPU capability detection (test seam). */
   hasWebGpu?: boolean;
   /** Disable pinned checksum checks (test seam). Defaults to true. */
@@ -1507,7 +1509,8 @@ export async function loadParakeetModel(
       decoderUrl,
       tokenizerUrl,
       preprocessorBackend: "js",
-      backend: requestedBackend,
+      backend: requestedBackend === "webgpu" ? "webgpu-hybrid" : "wasm",
+      ...(options.wasmPaths === undefined ? {} : { wasmPaths: options.wasmPaths }),
     };
     try {
       model = await runtime.fromUrls(config);

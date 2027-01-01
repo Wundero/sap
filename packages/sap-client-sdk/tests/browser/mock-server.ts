@@ -9,7 +9,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -20,9 +20,41 @@ const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(here, "..", "..");
 const repositoryRoot = resolve(packageRoot, "..", "..");
 
-function whistleModelPath(): string | null {
-  const configured = process.env.SAP_WHISTLE_MODEL_PATH;
+function modelDir(env: string): string | null {
+  const configured = process.env[env];
   return configured !== undefined && configured.length > 0 ? configured : null;
+}
+
+function whistleModelPath(): string | null {
+  return modelDir("SAP_WHISTLE_MODEL_PATH");
+}
+
+function onDeviceModelDir(modelId: string): string | null {
+  switch (modelId) {
+    case "moonshine-tiny":
+      return modelDir("SAP_MOONSHINE_TINY_DIR");
+    case "moonshine-small":
+      return modelDir("SAP_MOONSHINE_SMALL_DIR");
+    case "parakeet-v3":
+      return modelDir("SAP_PARAKEET_DIR");
+    default:
+      return null;
+  }
+}
+
+function serveOnDeviceModel(modelId: string, file: string): Response | null {
+  const dir = onDeviceModelDir(modelId);
+  if (dir === null || file.length === 0 || file.includes("/") || file.includes("..")) return null;
+  const path = resolve(dir, file);
+  if (!existsSync(path)) return null;
+  const body = Bun.file(path);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(body.size),
+    },
+  });
 }
 
 function runBun(args: string[], cwd = packageRoot): void {
@@ -152,6 +184,16 @@ function transcriptValue(text: string, status: "provisional" | "final"): Record<
         text,
         speaker: null,
         words: [],
+      },
+    ],
+    model_provenance: [
+      {
+        model: "mock-asr",
+        version: "1",
+        purpose: "asr",
+        status: "succeeded",
+        error: null,
+        manifest_id: null,
       },
     ],
   };
@@ -516,18 +558,28 @@ async function handleApi(request: Request, path: string, url: URL, legacyChunkIn
       ],
     });
   }
-  if (path === "/v1/models/cactus-whistle/files/whistle.cact" && request.method === "GET") {
-    const modelPath = whistleModelPath();
-    if (modelPath === null || !existsSync(modelPath)) {
-      return new Response("real Whistle model unavailable", { status: 404 });
+  if (path.startsWith("/v1/models/") && request.method === "GET") {
+    const parts = path.split("/");
+    const modelId = decodeURIComponent(parts[3] ?? "");
+    const file = decodeURIComponent(parts.slice(5).join("/"));
+    if (parts[4] === "files") {
+      if (modelId === "cactus-whistle" && file === "whistle.cact") {
+        const modelPath = whistleModelPath();
+        if (modelPath === null || !existsSync(modelPath)) {
+          return new Response("real Whistle model unavailable", { status: 404 });
+        }
+        const body = Bun.file(modelPath);
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(body.size),
+          },
+        });
+      }
+      const served = serveOnDeviceModel(modelId, file);
+      if (served !== null) return served;
     }
-    return new Response(Bun.file(modelPath), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "Content-Length": String(Bun.file(modelPath).size),
-      },
-    });
   }
   if (path.startsWith("/v1/models/") && request.method === "GET") {
     const [, , , , ,] = path.split("/");
@@ -689,23 +741,38 @@ async function handleApi(request: Request, path: string, url: URL, legacyChunkIn
 }
 
 function staticContentType(path: string): string {
-  if (path.endsWith(".js")) return "text/javascript; charset=utf-8";
+  if (path.endsWith(".js") || path.endsWith(".mjs")) return "text/javascript; charset=utf-8";
   if (path.endsWith(".wasm")) return "application/wasm";
   if (path.endsWith(".json")) return "application/json; charset=utf-8";
   if (path.endsWith(".wav")) return "audio/wav";
   return "application/octet-stream";
 }
 
+function resolveNodeModule(relative: string): string | null {
+  for (const root of [packageRoot, repositoryRoot]) {
+    const candidate = resolve(root, "node_modules", relative);
+    if (existsSync(candidate)) return candidate;
+  }
+  const bunDir = resolve(repositoryRoot, "node_modules", ".bun");
+  if (relative.startsWith("onnxruntime-web/") && existsSync(bunDir)) {
+    const rest = relative.slice("onnxruntime-web/".length);
+    for (const entry of readdirSync(bunDir)) {
+      if (!entry.startsWith("onnxruntime-web@")) continue;
+      const candidate = resolve(bunDir, entry, "node_modules", "onnxruntime-web", rest);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 function serveNodeModule(urlPath: string): Response | null {
   const relative = urlPath.slice("/node_modules/".length);
   if (relative.length === 0 || relative.startsWith("/") || relative.includes("..")) return null;
-  for (const root of [packageRoot, repositoryRoot]) {
-    const candidate = resolve(root, "node_modules", relative);
-    if (existsSync(candidate)) {
-      return new Response(Bun.file(candidate), {
-        headers: { "Content-Type": staticContentType(candidate) },
-      });
-    }
+  const candidate = resolveNodeModule(relative);
+  if (candidate !== null) {
+    return new Response(Bun.file(candidate), {
+      headers: { "Content-Type": staticContentType(candidate) },
+    });
   }
   return null;
 }
@@ -734,39 +801,67 @@ function serveStatic(urlPath: string): Response {
   });
 }
 
+function withIsolation(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  headers.set("Cross-Origin-Embedder-Policy", "require-corp");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function routeRequest(request: Request, server: any): Promise<Response | undefined> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (path === "/__health") return new Response("ok");
+  if (path === "/__model-available") {
+    const modelPath = whistleModelPath();
+    return Response.json({
+      cactusWhistle: modelPath !== null && existsSync(modelPath),
+      moonshineTiny: (() => {
+        const dir = onDeviceModelDir("moonshine-tiny");
+        return dir !== null && existsSync(resolve(dir, "streaming_config.json"));
+      })(),
+      moonshineSmall: (() => {
+        const dir = onDeviceModelDir("moonshine-small");
+        return dir !== null && existsSync(resolve(dir, "streaming_config.json"));
+      })(),
+      parakeetV3: (() => {
+        const dir = onDeviceModelDir("parakeet-v3");
+        return dir !== null && existsSync(resolve(dir, "vocab.txt"));
+      })(),
+    });
+  }
+
+  if (path.startsWith("/v1/recordings/") && path.endsWith("/events/stream")) {
+    const id = path.slice("/v1/recordings/".length, -"/events/stream".length);
+    if (server.upgrade(request, { data: { kind: "events", id } })) return undefined;
+    return new Response("upgrade failed", { status: 400 });
+  }
+  if (path.startsWith("/v1/recordings/") && path.endsWith("/stream")) {
+    const id = path.slice("/v1/recordings/".length, -"/stream".length);
+    getRecording(id);
+    if (server.upgrade(request, { data: { kind: "stream", id } })) return undefined;
+    return new Response("upgrade failed", { status: 400 });
+  }
+
+  const api = await handleApi(
+    request,
+    path,
+    url,
+    path.startsWith("/v1/recordings/") && path.endsWith("/chunks"),
+  );
+  if (api !== null) return api;
+  return serveStatic(path);
+}
+
 const server = Bun.serve({
   port: PORT,
   async fetch(request, server) {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    if (path === "/__health") return new Response("ok");
-    if (path === "/__model-available") {
-      const modelPath = whistleModelPath();
-      return Response.json({
-        cactusWhistle: modelPath !== null && existsSync(modelPath),
-      });
-    }
-
-    if (path.startsWith("/v1/recordings/") && path.endsWith("/events/stream")) {
-      const id = path.slice("/v1/recordings/".length, -"/events/stream".length);
-      if (server.upgrade(request, { data: { kind: "events", id } })) return undefined;
-      return new Response("upgrade failed", { status: 400 });
-    }
-    if (path.startsWith("/v1/recordings/") && path.endsWith("/stream")) {
-      const id = path.slice("/v1/recordings/".length, -"/stream".length);
-      getRecording(id);
-      if (server.upgrade(request, { data: { kind: "stream", id } })) return undefined;
-      return new Response("upgrade failed", { status: 400 });
-    }
-
-    const api = await handleApi(
-      request,
-      path,
-      url,
-      path.startsWith("/v1/recordings/") && path.endsWith("/chunks"),
-    );
-    if (api !== null) return api;
-    return serveStatic(path);
+    const response = await routeRequest(request, server);
+    return response === undefined ? undefined : withIsolation(response);
   },
   websocket: {
     open(ws) {

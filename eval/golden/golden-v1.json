@@ -1,0 +1,411 @@
+{
+  "schema": 2,
+  "version": "golden-v1",
+  "sources": {
+    "fleurs": {
+      "allowed_uses": [
+        "evaluation"
+      ]
+    },
+    "ami": {
+      "allowed_uses": [
+        "evaluation"
+      ]
+    },
+    "primock57": {
+      "allowed_uses": [
+        "evaluation"
+      ]
+    }
+  },
+  "items": [
+    {
+      "id": "golden-fleurs-en-01",
+      "domain": "misc",
+      "session": "fleurs-en-12741024238657315067",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "read"
+          ],
+          "gender": [
+            "male"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/golden-fleurs-en-01.wav",
+        "sha256": "c993768529415e07f8f07ca6d3b4dfdc85fef4d67dd3e1a1a518915b0a1f74cc"
+      },
+      "source": {
+        "description": "google/fleurs en_us test archive member 12741024238657315067.wav; sentence id 1980; gender male; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd; FLEURS publishes no speaker IDs so the session is this recording",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "Unfortunately, studying traffic flow is difficult because driver behavior cannot be predicted with one-hundred percent certainty."
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-fleurs-en-02",
+      "domain": "misc",
+      "session": "fleurs-en-621925716775998155",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "read"
+          ],
+          "gender": [
+            "female"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/golden-fleurs-en-02.wav",
+        "sha256": "1a2402c2b58fbda4499af9c3dd78d10ff5498b65800879c0cb9aa93397b8c926"
+      },
+      "source": {
+        "description": "google/fleurs en_us test archive member 621925716775998155.wav; sentence id 1914; gender female; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd; FLEURS publishes no speaker IDs so the session is this recording",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "Twentieth century research has shown that there are two pools of genetic variation: hidden and expressed."
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-fleurs-fr-01",
+      "domain": "misc",
+      "session": "fleurs-fr-7105431834829365765",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "read"
+          ],
+          "gender": [
+            "female"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/golden-fleurs-fr-01.wav",
+        "sha256": "674e08f1a56f8caedd6e07945f0e8db8f5cdc221c37e70946f0bcaded17c625f"
+      },
+      "source": {
+        "description": "google/fleurs fr_fr test archive member 7105431834829365765.wav; sentence id 1829; gender female; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd; FLEURS publishes no speaker IDs so the session is this recording",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Les voyageurs à destination de pays où les taxes sont élevées peuvent parfois faire des économies considérables, en particulier sur des produits comme les boissons alcoolisées ou le tabac."
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-fleurs-fr-02",
+      "domain": "misc",
+      "session": "fleurs-fr-17999210160761730950",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "read"
+          ],
+          "gender": [
+            "male"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/golden-fleurs-fr-02.wav",
+        "sha256": "53e6c6dab7f1ff20f292adc8bd5eec15a6219a92e5f6dee8dc355fd89f124582"
+      },
+      "source": {
+        "description": "google/fleurs fr_fr test archive member 17999210160761730950.wav; sentence id 1679; gender male; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd; FLEURS publishes no speaker IDs so the session is this recording",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Le groupe Aerosmith a annulé les derniers concerts de sa tournée."
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-fleurs-es-01",
+      "domain": "misc",
+      "session": "fleurs-es-7285658688146080595",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "read"
+          ],
+          "gender": [
+            "female"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/golden-fleurs-es-01.wav",
+        "sha256": "e506846b36f3041e6ea9b2d025468c617c83b1f06532ccf01fe235c4f2044ae0"
+      },
+      "source": {
+        "description": "google/fleurs es_419 test archive member 7285658688146080595.wav; sentence id 1770; gender female; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd; FLEURS publishes no speaker IDs so the session is this recording",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "Esto parece tener sentido, ya que en la Tierra no se percibe su movimiento, ¿cierto?"
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-fleurs-es-02",
+      "domain": "misc",
+      "session": "fleurs-es-4963359825952343829",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "read"
+          ],
+          "gender": [
+            "male"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/golden-fleurs-es-02.wav",
+        "sha256": "0b3b8a72392c43ebbcbeb59d1780a39fdd462a18eb3b79c66f068815b0fede4d"
+      },
+      "source": {
+        "description": "google/fleurs es_419 test archive member 4963359825952343829.wav; sentence id 1942; gender male; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd; FLEURS publishes no speaker IDs so the session is this recording",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "Construimos nuestras casas a partir de las plantas y con ellas también fabricamos ropa. La mayoría de los alimentos que ingerimos son plantas. Sin ellas, los animales no sobrevivirían."
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-ami-en-01",
+      "domain": "meetings",
+      "session": "ami-EN2002a",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "ami",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
+      },
+      "audio": {
+        "path": "audio/golden-ami-en-01.wav",
+        "sha256": "685216d9f6ef0d0c7111d2d207f64a85e49a2143ea6985b2938914959d6c4236"
+      },
+      "source": {
+        "description": "edinburghcstr/ami ihm test row 3; meeting EN2002a; speaker FEO072; transcoded to mono PCM16; revision 46f28f2503e2ec48f8867a84eef356c70476beab",
+        "url": "https://huggingface.co/datasets/edinburghcstr/ami"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "I MEAN WE'RE NOT EVEN THERE YET"
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-ami-en-02",
+      "domain": "meetings",
+      "session": "ami-EN2002a",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "ami",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
+      },
+      "audio": {
+        "path": "audio/golden-ami-en-02.wav",
+        "sha256": "a9800fe2b1baf4e2a5ae59dd0ef8ac577c6a9269efba75b1a57671efb0a468ba"
+      },
+      "source": {
+        "description": "edinburghcstr/ami ihm test row 10; meeting EN2002a; speaker MEE071; transcoded to mono PCM16; revision 46f28f2503e2ec48f8867a84eef356c70476beab",
+        "url": "https://huggingface.co/datasets/edinburghcstr/ami"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "YEAH THAT'S WHAT WE NEED YEAH"
+          }
+        ]
+      }
+    },
+    {
+      "id": "golden-primock-en-01",
+      "domain": "clinical",
+      "session": "primock57-day1_consultation03",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "source_id": "primock57",
+      "speaker_count": 2,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "conversation"
+          ],
+          "clinical": [
+            "true"
+          ],
+          "recording_source": [
+            "acted_mock"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/golden-primock-en-01.wav",
+        "sha256": "f4e591bc3281ceb08712159ad50d61792742cc0d9c7842ea4f5aa440351a1cad"
+      },
+      "source": {
+        "description": "PriMock57 day1_consultation03 mock primary-care consultation; doctor and patient tracks mixed; duration 544.3s; manual TextGrid transcripts; revision cd2ac707ad03cb4d2531f4ec6b90c659bf4357c5; transcoded to mono PCM16",
+        "url": "https://github.com/savkov/primock57"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://github.com/savkov/primock57/blob/cd2ac707ad03cb4d2531f4ec6b90c659bf4357c5/LICENSE.md",
+        "attribution": "PriMock57 mock primary-care consultations (Korfiatis et al., 2022), CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "file": {
+          "path": "references/golden-primock-en-01.json",
+          "sha256": "f4d5c79e8e165cb353b1bd58018409f595a2bc4074038dcb96403010993a166f"
+        }
+      }
+    }
+  ],
+  "subsets": {
+    "quick": [
+      "golden-fleurs-en-01",
+      "golden-ami-en-01",
+      "golden-primock-en-01"
+    ]
+  }
+}

@@ -8,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 import wave
 import zipfile
 from pathlib import Path
@@ -856,6 +857,7 @@ class VerificationTest(unittest.TestCase):
             '  xmin = 0 xmax = 1 text = ""\n'
             'intervals [2]:\n'
             '  xmin = 1.0 xmax = 2.5 text = "<UNSURE>Hello</UNSURE> <UNIN/> there"\n'
+            '  xmin = 2.5 xmax = 3.0 text = "<INAUDIBLE_SPEECH/>"\n'
         ).encode()
         segments = acquire_pilot.parse_textgrid(content, "Doctor")
         self.assertEqual(len(segments), 1)
@@ -863,6 +865,50 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual(segments[0]["speaker"], "Doctor")
         self.assertEqual(segments[0]["start_ms"], 1000)
         self.assertEqual(segments[0]["end_ms"], 2500)
+
+    def test_composed_short_item_omits_empty_duration_tag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            audio = synthetic_wav(frames=1600, rate=16000)
+            item = {
+                "id": "short",
+                "domain": "meetings",
+                "session": "s1",
+                "split": "test",
+                "source_id": "example",
+                "speaker_count": 1,
+                "tags": {"length": "short", "noise": "clean"},
+                "audio": {"path": "audio/short.wav"},
+                "source": {"description": "synthetic", "url": "https://example.test"},
+                "license": {
+                    "spdx": "CC-BY-4.0",
+                    "url": "https://example.test/terms",
+                    "attribution": "Example",
+                },
+                "reference": {
+                    "kind": "human_verified",
+                    "segments": [{"language": "en", "text": "hello"}],
+                },
+            }
+            source_item = acquire_pilot.write_item(data_dir, audio, item)
+            source = {
+                "id": "example",
+                "allowed_uses": ["evaluation"],
+                "license": item["license"],
+                "url": "https://example.test",
+            }
+            composed = {
+                "id": "mixed",
+                "session": "mixed",
+                "source_id": "example",
+                "item_ids": ["short"],
+                "domain": "mixed",
+                "tags": {"length": "short", "noise": "clean"},
+            }
+            result = acquire_pilot.acquire_composed(
+                composed, [source_item], source, data_dir
+            )
+            self.assertNotIn("duration", result.get("tags", {}).get("extra", {}))
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
     def test_mixes_speaker_tracks(self):
@@ -1104,6 +1150,390 @@ class Aishell4Test(unittest.TestCase):
         self.assertGreater(len(audio), 44)
         first = struct.unpack_from("<h", pcm, 0)[0]
         self.assertGreater(first, 10000)
+
+
+class AccuracyCorpusTest(unittest.TestCase):
+    def source_item(self, data_dir, item_id="fleurs-en-test-03", split="test"):
+        item = {
+            "id": item_id,
+            "domain": "misc",
+            "session": "fleurs-en-source",
+            "split": split,
+            "source_id": "fleurs",
+            "speaker_count": 1,
+            "tags": {"length": "short", "noise": "clean", "extra": {"speech": ["read"]}},
+            "audio": {"path": f"audio/{item_id}.wav"},
+            "source": {"description": "synthetic source", "url": "https://example.test"},
+            "license": {
+                "spdx": "CC-BY-4.0",
+                "url": "https://example.test/terms",
+                "attribution": "Example",
+            },
+            "reference": {
+                "kind": "human_verified",
+                "segments": [{"language": "en", "text": "hello world"}],
+            },
+        }
+        return acquire_pilot.write_item(data_dir, synthetic_wav(), item)
+
+    def test_derived_noisy_and_speakerphone_keep_source_session_and_provenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            source_item = self.source_item(data_dir)
+            source = {
+                "id": "fleurs",
+                "allowed_uses": ["evaluation"],
+                "license": source_item["license"],
+                "url": "https://example.test",
+            }
+            spec = {
+                "id": "en-noisy-derived-01",
+                "source_id": "fleurs",
+                "item_id": "fleurs-en-test-03",
+                "transform": "noisy",
+                "domain": "misc",
+                "corpus_split": "test",
+                "tags": {"length": "short", "noise": "noisy"},
+            }
+            with mock.patch.object(
+                acquire_pilot,
+                "transform_audio",
+                return_value=synthetic_wav(),
+            ) as transform:
+                result = acquire_pilot.acquire_derived(
+                    spec, [source_item], source, data_dir
+                )
+            transform.assert_called_once()
+            self.assertEqual(result["session"], source_item["session"])
+            self.assertEqual(result["origin"], "composed")
+            self.assertEqual(result["tags"]["noise"], "noisy")
+            self.assertIn("synthetic_noise", result["tags"]["extra"]["derivation"])
+            self.assertIn("fleurs-en-test-03", result["tags"]["extra"]["derived_from"])
+            self.assertEqual(result["reference"]["segments"], source_item["reference"]["segments"])
+            self.assertIn("synthetic pink room-noise", result["source"]["description"])
+
+            speaker = {
+                **spec,
+                "id": "en-speakerphone-derived-01",
+                "transform": "speakerphone",
+                "tags": {"length": "short", "noise": "speakerphone"},
+            }
+            with mock.patch.object(
+                acquire_pilot,
+                "transform_audio",
+                return_value=synthetic_wav(),
+            ):
+                result = acquire_pilot.acquire_derived(
+                    speaker, [source_item], source, data_dir
+                )
+            self.assertEqual(result["tags"]["noise"], "speakerphone")
+            self.assertIn("simulated_speakerphone", result["tags"]["extra"]["microphone"])
+            self.assertIn("speakerphone_simulated", result["tags"]["extra"]["derivation"])
+
+            crossing = {**spec, "id": "bad", "corpus_split": "dev"}
+            with self.assertRaisesRegex(RuntimeError, "across dev and test"):
+                acquire_pilot.acquire_derived(
+                    crossing, [source_item], source, data_dir
+                )
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
+    def test_transforms_produce_mono_pcm16_wavs(self):
+        for name in ("noisy", "speakerphone"):
+            result = acquire_pilot.transform_audio(synthetic_wav(), name)
+            with wave.open(io.BytesIO(result), "rb") as wav:
+                self.assertEqual(wav.getnchannels(), 1)
+                self.assertEqual(wav.getframerate(), 16000)
+                self.assertEqual(wav.getsampwidth(), 2)
+                self.assertGreater(wav.getnframes(), 0)
+
+    def test_composed_items_cannot_cross_splits_and_reuse_session_for_single_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            source_item = self.source_item(data_dir)
+            source = {
+                "id": "fleurs",
+                "allowed_uses": ["evaluation"],
+                "license": source_item["license"],
+                "url": "https://example.test",
+            }
+            long_item = {
+                "id": "repeat",
+                "session": "must-not-be-independent",
+                "source_id": "fleurs",
+                "item_ids": ["fleurs-en-test-03"],
+                "repeat": 1,
+                "domain": "long",
+                "speaker_count": 1,
+                "tags": {"length": "short", "noise": "clean"},
+            }
+            result = acquire_pilot.acquire_composed(
+                long_item, [source_item], source, data_dir
+            )
+            self.assertEqual(result["session"], source_item["session"])
+            crossing = {**long_item, "id": "cross", "corpus_split": "dev"}
+            with self.assertRaisesRegex(RuntimeError, "crosses dev and test"):
+                acquire_pilot.acquire_composed(
+                    crossing, [source_item], source, data_dir
+                )
+
+    def test_therapy_style_audio_requires_synthetic_acted_or_permitted_source(self):
+        base = {
+            "id": "therapy-one",
+            "session": "s1",
+            "split": "test",
+            "origin": "natural",
+            "speaker_count": 1,
+            "domain": "therapy",
+            "tags": {"extra": {}},
+            "reference": {
+                "kind": "human_verified",
+                "segments": [{"language": "en", "text": "hello"}],
+            },
+        }
+        with self.assertRaisesRegex(RuntimeError, "synthetic, acted, or explicitly permitted"):
+            acquire_pilot.validate_generated_manifest({"items": [base]})
+        acted = {
+            **base,
+            "tags": {"extra": {"recording_source": ["acted_mock"]}},
+        }
+        acquire_pilot.validate_generated_manifest({"items": [acted]})
+        permitted = {
+            **base,
+            "tags": {"extra": {"consent": ["explicit_permission"]}},
+        }
+        acquire_pilot.validate_generated_manifest({"items": [permitted]})
+
+    def test_offset_selects_different_fleurs_sentences(self):
+        rows = [
+            {"sentence_id": str(index), "filename": f"{index}.wav", "text": "x"}
+            for index in range(5)
+        ]
+        self.assertEqual(
+            [row["sentence_id"] for row in acquire_pilot.select_fleurs_rows(rows, 2, offset=2)],
+            ["2", "3"],
+        )
+
+    def test_speakerphone_and_noisy_derived_items_meet_targets(self):
+        items = [
+            {
+                "id": "noisy",
+                "domain": "misc",
+                "session": "s",
+                "split": "test",
+                "origin": "composed",
+                "speaker_count": 1,
+                "tags": {"noise": "noisy", "extra": {"derivation": ["synthetic_noise"]}},
+                "reference": {
+                    "kind": "human_verified",
+                    "segments": [{"language": "en", "text": "hello"}],
+                },
+            },
+            {
+                "id": "speakerphone",
+                "domain": "misc",
+                "session": "s",
+                "split": "test",
+                "origin": "composed",
+                "speaker_count": 1,
+                "tags": {
+                    "noise": "speakerphone",
+                    "extra": {"microphone": ["simulated_speakerphone"]},
+                },
+                "reference": {
+                    "kind": "human_verified",
+                    "segments": [{"language": "en", "text": "hello"}],
+                },
+            },
+        ]
+        report = acquire_pilot.compute_coverage(
+            items,
+            [
+                {"language": "en", "category": "noisy", "target": 1},
+                {"language": "en", "category": "speakerphone", "target": 1},
+            ],
+        )
+        self.assertEqual(report["gaps"], [])
+
+    def test_corpus_spec_has_independent_mixed_clips_and_derived_coverage(self):
+        path = Path(__file__).resolve().parents[1] / "acquisition/corpus-v1.json"
+        spec = json.loads(path.read_text())
+        fleurs = next(source for source in spec["sources"] if source["id"] == "fleurs")
+        mixed_ids = {f"fleurs-{lang}-mixed-01" for lang in ("en", "fr", "es")}
+        mixed_configs = [
+            config
+            for config in fleurs["items"]
+            if config.get("id_prefix", "").endswith("-mixed")
+        ]
+        self.assertEqual({config["id_prefix"] for config in mixed_configs}, {
+            "fleurs-en-mixed", "fleurs-fr-mixed", "fleurs-es-mixed"
+        })
+        for config in mixed_configs:
+            self.assertGreaterEqual(config.get("offset", 0), 12)
+        mixed = next(
+            item for item in spec["composed"] if item["id"] == "mixed-en-fr-es-v1-001"
+        )
+        self.assertEqual(set(mixed["item_ids"]), mixed_ids)
+        transforms = {item["transform"] for item in spec.get("derived", [])}
+        self.assertEqual(transforms, {"noisy", "speakerphone"})
+        targets = {
+            (entry["language"], entry["category"])
+            for entry in spec["targets"]
+        }
+        for language in ("en", "fr", "es"):
+            self.assertIn((language, "noisy"), targets)
+            self.assertIn((language, "speakerphone"), targets)
+        primock = next(source for source in spec["sources"] if source["id"] == "primock57")
+        for item in primock["items"]:
+            self.assertEqual(item.get("domain"), "therapy")
+
+
+class FetchRetryTest(unittest.TestCase):
+    def test_retries_transient_503_and_eventually_succeeds(self):
+        attempts = 0
+        original_urlopen = acquire_pilot.urllib.request.urlopen
+        original_sleep = acquire_pilot.time.sleep
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        def fake_urlopen(request, timeout=120):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise urllib.error.HTTPError(
+                    request.full_url, 503, "Service Unavailable", {}, None
+                )
+            return Response(b"ok")
+
+        acquire_pilot.urllib.request.urlopen = fake_urlopen
+        acquire_pilot.time.sleep = lambda _: None
+        try:
+            self.assertEqual(
+                acquire_pilot.fetch_bytes("https://example.test/file"), b"ok"
+            )
+        finally:
+            acquire_pilot.urllib.request.urlopen = original_urlopen
+            acquire_pilot.time.sleep = original_sleep
+        self.assertEqual(attempts, 3)
+
+    def test_does_not_retry_non_transient_http_errors(self):
+        attempts = 0
+        original_urlopen = acquire_pilot.urllib.request.urlopen
+
+        def fake_urlopen(request, timeout=120):
+            nonlocal attempts
+            attempts += 1
+            raise urllib.error.HTTPError(
+                request.full_url, 404, "Not Found", {}, None
+            )
+
+        acquire_pilot.urllib.request.urlopen = fake_urlopen
+        try:
+            with self.assertRaises(urllib.error.HTTPError):
+                acquire_pilot.fetch_bytes("https://example.test/file")
+        finally:
+            acquire_pilot.urllib.request.urlopen = original_urlopen
+        self.assertEqual(attempts, 1)
+
+
+class CheckpointResumeTest(unittest.TestCase):
+    def test_build_manifest_checkpoints_completed_items_and_resumes(self):
+        def item(item_id):
+            return {
+                "id": item_id,
+                "domain": "misc",
+                "session": f"session-{item_id}",
+                "split": "test",
+                "source_id": "custom",
+                "allowed_uses": ["evaluation"],
+                "tags": {"length": "short"},
+                "audio": {"path": f"audio/{item_id}.wav"},
+                "source": {"description": "custom", "url": "https://example.test"},
+                "license": {
+                    "spdx": "CC-BY-4.0",
+                    "url": "https://example.test/terms",
+                    "attribution": "Example",
+                },
+                "reference": {
+                    "kind": "human_verified",
+                    "segments": [{"language": "de", "text": "hallo"}],
+                },
+            }
+
+        fail_once = {"pending": True}
+
+        def adapter(source, data_dir):
+            items = []
+            for item_id in ("custom-1", "custom-2"):
+                cached = acquire_pilot.cached_item(
+                    item_id,
+                    data_dir,
+                    source_id="custom",
+                    description_parts=("custom",),
+                )
+                if cached is not None:
+                    items.append(cached)
+                    continue
+                if item_id == "custom-2" and fail_once["pending"]:
+                    fail_once["pending"] = False
+                    raise RuntimeError("transient source failure")
+                items.append(
+                    acquire_pilot.write_item(data_dir, synthetic_wav(), item(item_id))
+                )
+            return items
+
+        spec = {
+            "corpus_version": "test-checkpoint-1",
+            "sources": [source_spec(id="custom", adapter="custom")],
+        }
+        original = acquire_pilot.ADAPTERS.get("custom")
+        acquire_pilot.ADAPTERS["custom"] = adapter
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                data_dir = Path(directory) / "data"
+                data_dir.mkdir()
+                checkpoint = Path(directory) / "checkpoint.json"
+                with self.assertRaisesRegex(RuntimeError, "transient source failure"):
+                    acquire_pilot.build_manifest(
+                        spec, data_dir, checkpoint_path=checkpoint
+                    )
+                saved = json.loads(checkpoint.read_text())
+                self.assertEqual([entry["id"] for entry in saved["items"]], ["custom-1"])
+                manifest = acquire_pilot.build_manifest(
+                    spec,
+                    data_dir,
+                    existing_manifest=saved,
+                    checkpoint_path=checkpoint,
+                )
+                self.assertEqual(
+                    [entry["id"] for entry in manifest["items"]],
+                    ["custom-1", "custom-2"],
+                )
+        finally:
+            if original is None:
+                acquire_pilot.ADAPTERS.pop("custom", None)
+            else:
+                acquire_pilot.ADAPTERS["custom"] = original
+
+
+class ArchiveMirrorTest(unittest.TestCase):
+    def test_read_tar_members_extracts_only_wanted_members(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            for name, payload in (
+                ("a/one.wav", b"one"),
+                ("b/two.wav", b"two"),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+        buffer.seek(0)
+        found = acquire_pilot.read_tar_members(buffer, {"b/two.wav"})
+        self.assertEqual(found, {"b/two.wav": b"two"})
 
 
 if __name__ == "__main__":

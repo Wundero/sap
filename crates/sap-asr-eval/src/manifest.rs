@@ -61,6 +61,115 @@ pub enum AllowedUse {
     SpeakerIdentification,
 }
 
+impl AllowedUse {
+    /// Lower-case name used in errors, reports, and command output.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Evaluation => "evaluation",
+            Self::Tuning => "tuning",
+            Self::Training => "training",
+            Self::SpeakerIdentification => "speaker_identification",
+        }
+    }
+}
+
+/// Returns whether recorded allowed uses permit a purpose.
+///
+/// Missing recorded uses permit nothing, so older run files are refused for
+/// tuning and training instead of being assumed usable.
+#[must_use]
+pub fn allows_use(uses: Option<&[AllowedUse]>, purpose: AllowedUse) -> bool {
+    uses.is_some_and(|uses| uses.contains(&purpose))
+}
+
+/// Items excluded by an allowed-use check, grouped by corpus source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludedItems {
+    /// Purpose the check applied.
+    pub purpose: AllowedUse,
+    /// Number of items left out.
+    pub items: usize,
+    /// Left-out item counts keyed by source identifier.
+    pub sources: BTreeMap<String, usize>,
+}
+
+impl ExcludedItems {
+    fn new(purpose: AllowedUse) -> Self {
+        Self {
+            purpose,
+            items: 0,
+            sources: BTreeMap::new(),
+        }
+    }
+
+    fn add(&mut self, source: Option<&str>) {
+        self.items += 1;
+        *self
+            .sources
+            .entry(source.unwrap_or("(unknown source)").to_owned())
+            .or_default() += 1;
+    }
+
+    /// Returns whether no items were excluded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items == 0
+    }
+
+    /// Renders source counts as `source=count` pairs.
+    #[must_use]
+    pub fn sources_text(&self) -> String {
+        self.sources
+            .iter()
+            .map(|(source, count)| format!("{source}={count}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Renders a one-line human-readable summary.
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!(
+            "excluded {} item(s) not allowed for {} use from source(s): {}",
+            self.items,
+            self.purpose.as_str(),
+            self.sources_text()
+        )
+    }
+}
+
+/// Failure while filtering items by allowed use.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum AllowedUseError {
+    /// Strict mode refused items whose uses do not include the purpose.
+    #[error("strict allowed-use check failed: {}", .0.message())]
+    Excluded(ExcludedItems),
+    /// No item permitted for the purpose remains.
+    #[error(
+        "no items remain allowed for {} use{}",
+        .purpose.as_str(),
+        .excluded.as_ref().map_or_else(String::new, |excluded| format!("; {}", excluded.message()))
+    )]
+    Empty {
+        /// Purpose requested.
+        purpose: AllowedUse,
+        /// Items left out before the check, when any.
+        excluded: Option<ExcludedItems>,
+    },
+}
+
+/// Allowed uses recorded for one item in a saved run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedUses {
+    /// Source identifier the item declared, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+    /// Effective allowed uses for the item when the run was recorded.
+    #[serde(default)]
+    pub allowed_uses: Vec<AllowedUse>,
+}
+
 /// One recording and its reference text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -327,10 +436,95 @@ pub enum ManifestError {
 impl Corpus {
     /// Loads and validates a manifest.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ManifestError> {
+        Self::load_with_commit(path).map(|(corpus, _)| corpus)
+    }
+
+    /// Loads and validates a manifest, returning its content commit digest.
+    ///
+    /// The commit is the SHA-256 of the exact manifest bytes. Saved runs record
+    /// it so evaluation gates can require both sides to use the same immutable
+    /// golden-set commit even if the manifest version is reused accidentally.
+    pub fn load_with_commit(path: impl AsRef<Path>) -> Result<(Self, String), ManifestError> {
         let bytes = std::fs::read(path)?;
+        let commit = sha256_hex(&bytes);
         let corpus: Self = serde_json::from_slice(&bytes)?;
         corpus.validate()?;
-        Ok(corpus)
+        Ok((corpus, commit))
+    }
+
+    /// Validates that this manifest is a golden evaluation set.
+    ///
+    /// Golden sets may contain only permissively licensed or clearly synthetic
+    /// audio. Every item must name its provenance and attribution, must be
+    /// allowed for evaluation, and clinical/therapy items must be synthetic or
+    /// acted rather than real patient recordings.
+    pub fn validate_golden(&self) -> Result<(), ManifestError> {
+        self.validate()?;
+        if self.schema != SCHEMA_VERSION {
+            return Err(invalid(format!(
+                "golden set manifest must use schema {SCHEMA_VERSION}"
+            )));
+        }
+        for item in &self.items {
+            if !self.item_allows(item, AllowedUse::Evaluation) {
+                return Err(invalid(format!(
+                    "golden item {:?} must allow evaluation use",
+                    item.id
+                )));
+            }
+            let synthetic = synthetic_item(item);
+            if !is_permissive_license(&item.license.spdx) {
+                return Err(invalid(format!(
+                    "golden item {:?} must use a permissive license or synthetic audio, got {:?}",
+                    item.id, item.license.spdx
+                )));
+            }
+            if item.license.attribution.trim().is_empty() {
+                return Err(invalid(format!(
+                    "golden item {:?} must include attribution",
+                    item.id
+                )));
+            }
+            if !synthetic && item.license.url.trim().is_empty() {
+                return Err(invalid(format!(
+                    "golden item {:?} must include a license URL",
+                    item.id
+                )));
+            }
+            let source = item.source.as_ref().ok_or_else(|| {
+                invalid(format!(
+                    "golden item {:?} must include a source record",
+                    item.id
+                ))
+            })?;
+            if source.description.trim().is_empty() {
+                return Err(invalid(format!(
+                    "golden item {:?} source description must not be empty",
+                    item.id
+                )));
+            }
+            if !synthetic && source.url.trim().is_empty() && item.audio.url.is_none() {
+                return Err(invalid(format!(
+                    "golden item {:?} must include a source URL",
+                    item.id
+                )));
+            }
+            if matches!(item.domain.as_str(), "therapy" | "clinical" | "medical")
+                && !acted_or_synthetic_item(item)
+            {
+                return Err(invalid(format!(
+                    "golden item {:?} clinical audio must be synthetic or acted, never real patient data",
+                    item.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the manifest content commit digest for this in-memory corpus.
+    pub fn commit_hex(&self) -> Result<String, ManifestError> {
+        let bytes = serde_json::to_vec(self)?;
+        Ok(sha256_hex(&bytes))
     }
 
     /// Loads fetchable reference files into their items.
@@ -383,7 +577,46 @@ impl Corpus {
     /// Returns whether an item is permitted for a purpose.
     #[must_use]
     pub fn item_allows(&self, item: &Item, purpose: AllowedUse) -> bool {
-        self.allowed_uses(item).contains(&purpose)
+        allows_use(Some(self.allowed_uses(item)), purpose)
+    }
+
+    /// Captures effective allowed uses for every item in the corpus.
+    #[must_use]
+    pub fn recorded_uses(&self) -> BTreeMap<String, RecordedUses> {
+        self.items
+            .iter()
+            .map(|item| {
+                (
+                    item.id.clone(),
+                    RecordedUses {
+                        source_id: item.source_id.clone(),
+                        allowed_uses: self.allowed_uses(item).to_vec(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Returns a copy containing only items permitted for a purpose.
+    ///
+    /// Excluded items are summarized by source. In strict mode any excluded
+    /// item fails; always fails when no item remains.
+    pub fn filter_allowed(
+        &self,
+        purpose: AllowedUse,
+        strict: bool,
+    ) -> Result<(Self, Option<ExcludedItems>), AllowedUseError> {
+        let (items, excluded) =
+            filter_items(self.items.iter().cloned(), purpose, strict, |item| {
+                (self.item_allows(item, purpose), item.source_id.clone())
+            })?;
+        Ok((
+            Self {
+                items,
+                ..self.clone()
+            },
+            excluded,
+        ))
     }
 
     /// Returns a filtered copy of the corpus.
@@ -727,8 +960,81 @@ impl Item {
             validate_segment_timing(&self.id, segment)?;
         }
         validate_tags(&self.id, &self.tags)?;
+        if matches!(self.domain.as_str(), "therapy" | "clinical" | "medical")
+            && !therapy_source_permitted(&self.tags)
+        {
+            return Err(invalid(format!(
+                "item {:?} therapy-style audio must be synthetic, acted, or explicitly permitted",
+                self.id
+            )));
+        }
         Ok(())
     }
+}
+
+fn therapy_source_permitted(tags: &Tags) -> bool {
+    const ALLOWED: &[&str] = &[
+        "synthetic",
+        "acted",
+        "acted_mock",
+        "permitted",
+        "explicit_permission",
+    ];
+    ["recording_source", "audio_origin", "consent"]
+        .iter()
+        .any(|key| {
+            tags.extra
+                .get(*key)
+                .is_some_and(|values| values.iter().any(|value| ALLOWED.contains(&value.as_str())))
+        })
+}
+
+/// Permissive content/data licenses accepted for golden-set audio.
+pub const PERMISSIVE_GOLDEN_LICENSES: &[&str] = &[
+    "CC0-1.0",
+    "CC-BY-3.0",
+    "CC-BY-4.0",
+    "CC-BY-SA-4.0",
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "LicenseRef-synthetic",
+];
+
+/// Returns whether an SPDX identifier is accepted for golden-set audio.
+#[must_use]
+pub fn is_permissive_license(spdx: &str) -> bool {
+    let trimmed = spdx.trim();
+    PERMISSIVE_GOLDEN_LICENSES.contains(&trimmed) || trimmed.starts_with("LicenseRef-synthetic-")
+}
+
+fn synthetic_item(item: &Item) -> bool {
+    item.license.spdx.trim().starts_with("LicenseRef-synthetic")
+        || item
+            .tags
+            .extra
+            .get("synthetic")
+            .is_some_and(|values| !values.is_empty())
+        || acted_or_synthetic_item(item)
+}
+
+fn acted_or_synthetic_item(item: &Item) -> bool {
+    const ALLOWED: &[&str] = &["synthetic", "acted", "acted_mock"];
+    ["recording_source", "audio_origin", "consent"]
+        .iter()
+        .any(|key| {
+            item.tags
+                .extra
+                .get(*key)
+                .is_some_and(|values| values.iter().any(|value| ALLOWED.contains(&value.as_str())))
+        })
+        || item
+            .tags
+            .extra
+            .get("synthetic")
+            .is_some_and(|values| !values.is_empty())
 }
 
 impl ItemFilter {
@@ -895,6 +1201,34 @@ fn sha256_hex(bytes: &[u8]) -> String {
         let _ = write!(encoded, "{byte:02x}");
     }
     encoded
+}
+
+pub(crate) fn filter_items<T>(
+    items: impl Iterator<Item = T>,
+    purpose: AllowedUse,
+    strict: bool,
+    mut classify: impl FnMut(&T) -> (bool, Option<String>),
+) -> Result<(Vec<T>, Option<ExcludedItems>), AllowedUseError> {
+    let mut excluded = ExcludedItems::new(purpose);
+    let mut kept = Vec::new();
+    for item in items {
+        let (allowed, source) = classify(&item);
+        if allowed {
+            kept.push(item);
+        } else {
+            excluded.add(source.as_deref());
+        }
+    }
+    if strict && !excluded.is_empty() {
+        return Err(AllowedUseError::Excluded(excluded));
+    }
+    if kept.is_empty() {
+        return Err(AllowedUseError::Empty {
+            purpose,
+            excluded: (!excluded.is_empty()).then_some(excluded),
+        });
+    }
+    Ok((kept, (!excluded.is_empty()).then_some(excluded)))
 }
 
 fn invalid(message: impl Into<String>) -> ManifestError {
@@ -1135,6 +1469,133 @@ mod tests {
     }
 
     #[test]
+    fn allowed_use_check_covers_every_purpose_and_missing_values() {
+        let all = [
+            AllowedUse::Evaluation,
+            AllowedUse::Tuning,
+            AllowedUse::Training,
+            AllowedUse::SpeakerIdentification,
+        ];
+        for purpose in all {
+            assert!(allows_use(Some(&all), purpose));
+            assert_eq!(
+                allows_use(Some(&[AllowedUse::Evaluation]), purpose),
+                purpose == AllowedUse::Evaluation
+            );
+            assert!(!allows_use(None, purpose));
+            assert!(!allows_use(Some(&[]), purpose));
+        }
+        let mut corpus = sourced_corpus(vec![sourced_item()]);
+        corpus.sources.get_mut("fleurs").unwrap().allowed_uses = all.to_vec();
+        let recorded = corpus.recorded_uses();
+        assert_eq!(recorded["one"].allowed_uses, all);
+    }
+
+    #[test]
+    fn filtering_allowed_uses_counts_sources_supports_strict_and_refuses_empty_results() {
+        let mut open = sourced_item();
+        open.id = "open".into();
+        open.session = "s1".into();
+        let mut eval_only = sourced_item();
+        eval_only.id = "eval-only".into();
+        eval_only.session = "s2".into();
+        let mut tuning_only = sourced_item();
+        tuning_only.id = "tuning-only".into();
+        tuning_only.session = "s3".into();
+        let mut narrowed = sourced_item();
+        narrowed.id = "narrowed".into();
+        narrowed.session = "s4".into();
+        narrowed.allowed_uses = Some(Vec::new());
+        let mut corpus = sourced_corpus(vec![open, eval_only, tuning_only, narrowed]);
+        corpus.sources.get_mut("fleurs").unwrap().allowed_uses = vec![
+            AllowedUse::Evaluation,
+            AllowedUse::Tuning,
+            AllowedUse::Training,
+            AllowedUse::SpeakerIdentification,
+        ];
+        corpus.sources.insert(
+            "eval_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Evaluation],
+            },
+        );
+        corpus.sources.insert(
+            "tuning_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Tuning],
+            },
+        );
+        corpus.items[1].source_id = Some("eval_only".into());
+        corpus.items[2].source_id = Some("tuning_only".into());
+        corpus.validate().unwrap();
+
+        let (evaluation, excluded) = corpus
+            .filter_allowed(AllowedUse::Evaluation, false)
+            .unwrap();
+        assert_eq!(
+            evaluation
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["open", "eval-only"]
+        );
+        let excluded = excluded.unwrap();
+        assert_eq!(excluded.purpose, AllowedUse::Evaluation);
+        assert_eq!(excluded.items, 2);
+        assert_eq!(excluded.sources["tuning_only"], 1);
+        assert_eq!(excluded.sources["fleurs"], 1);
+        assert!(excluded.message().contains("tuning_only=1"));
+
+        let error = corpus
+            .filter_allowed(AllowedUse::Evaluation, true)
+            .unwrap_err();
+        assert!(matches!(error, AllowedUseError::Excluded(_)));
+        assert!(error.to_string().contains("strict"));
+        assert!(error.to_string().contains("tuning_only"));
+
+        for (purpose, expected) in [
+            (AllowedUse::Tuning, vec!["open", "tuning-only"]),
+            (AllowedUse::Training, vec!["open"]),
+            (AllowedUse::SpeakerIdentification, vec!["open"]),
+        ] {
+            let (filtered, _) = corpus.filter_allowed(purpose, false).unwrap();
+            assert_eq!(
+                filtered
+                    .items
+                    .iter()
+                    .map(|item| item.id.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{}",
+                purpose.as_str()
+            );
+        }
+
+        let mut only_tuning = sourced_corpus(vec![sourced_item()]);
+        only_tuning.sources.get_mut("fleurs").unwrap().allowed_uses = vec![AllowedUse::Tuning];
+        let error = only_tuning
+            .filter_allowed(AllowedUse::Evaluation, false)
+            .unwrap_err();
+        assert!(matches!(error, AllowedUseError::Empty { .. }));
+        assert!(error.to_string().contains("evaluation"));
+        assert!(error.to_string().contains("fleurs"));
+    }
+
+    #[test]
+    fn legacy_manifests_allow_evaluation_only() {
+        let corpus = corpus(vec![item()]);
+        let (filtered, excluded) = corpus.filter_allowed(AllowedUse::Evaluation, true).unwrap();
+        assert_eq!(filtered.items.len(), 1);
+        assert!(excluded.is_none());
+        let error = corpus
+            .filter_allowed(AllowedUse::Tuning, false)
+            .unwrap_err();
+        assert!(matches!(error, AllowedUseError::Empty { .. }));
+        assert!(error.to_string().contains("tuning"));
+    }
+
+    #[test]
     fn schema_two_requires_a_source_reference() {
         let mut item = item();
         item.source_id = None;
@@ -1338,5 +1799,16 @@ mod tests {
         let mut mismatch = corpus;
         mismatch.items[0].reference.file.as_mut().unwrap().sha256 = "0".repeat(64);
         assert!(mismatch.resolve_references(directory.path()).is_err());
+    }
+
+    #[test]
+    fn therapy_style_items_require_acted_synthetic_or_permitted_provenance() {
+        let mut item = sourced_item();
+        item.domain = "therapy".into();
+        assert!(sourced_corpus(vec![item.clone()]).validate().is_err());
+        item.tags
+            .extra
+            .insert("recording_source".into(), vec!["acted_mock".into()]);
+        sourced_corpus(vec![item]).validate().unwrap();
     }
 }

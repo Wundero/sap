@@ -3,12 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::e2e::{E2eConfig, E2eMargins, run_e2e};
 use crate::fetch::fetch_corpus;
-use crate::manifest::{Corpus, ItemFilter, Split};
-use crate::report::{compare_runs, report_split};
+use crate::live::{LiveBenchmark, run_live_benchmark, validate_audio_path};
+use crate::manifest::{AllowedUse, Corpus, ExcludedItems, ItemFilter, Split};
+use crate::report::{compare_runs_strict, report_split_strict};
 use crate::runner::{
     EvaluationMode, HttpModelProvider, LanguageMode, ModelStage, RunHooks, RunRecord, RunnerConfig,
-    default_gpu_memory_probe, rescore_with_config, run_corpus_resumable,
+    default_gpu_memory_probe, rescore_with_config_strict, run_corpus_resumable,
 };
 
 const USAGE: &str = "\
@@ -18,16 +20,33 @@ Usage:
   sap-asr-eval run      --corpus <manifest.json> --data-dir <directory> \
 --models <models.json> --output <run.json> [--model <name>] \
 [--mode consensus|single] [--task asr|diarization] [--language-mode given|auto] \
-[--overwrite] [filters]
+[--hardware <description>] [--overwrite] [--strict] [filters]
+  sap-asr-eval e2e      --corpus <manifest.json> --data-dir <directory> \
+--models <models.json> --output <run.json> --server-url <url> --database-url <url> \
+[--api-key <token>] [--report-output <e2e-report.json>] \
+[--model <name>] [--mode consensus|single] [--task asr|diarization] \
+[--language-mode given|auto] [--hardware <description>] \
+[--diarization-url <url>] [--embedding-url <url>] \
+[--max-wer <fraction>] [--speaker-count-margin <n>] [--timing-margin-ms <ms>] \
+[--turn-overlap <fraction>] [--speaker-threshold <fraction>] \
+[--poll-interval-ms <ms>] [--timeout-seconds <s>] [--chunk-bytes <n>] \
+[--no-live] [--no-webm] [--no-speaker-match] [--json] [--overwrite] [--strict] [filters]
   sap-asr-eval report   --corpus <manifest.json> --run <run.json> \
 [--data-dir <directory>] [--baseline <run.json>] [--models <models.json>] \
-[--split test|dev|all] [--tolerance <fraction>] [--json] [filters]
+[--split test|dev|all] [--tolerance <fraction>] [--json] [--strict] [filters]
   sap-asr-eval compare  --corpus <manifest.json> --run <run.json> --run <run.json> ... \
-[--data-dir <directory>] [--system <name>] [--split test|dev|all] [--json] [filters]
-  sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json>
+[--data-dir <directory>] [--system <name>] [--split test|dev|all] [--json] [--strict] [filters]
+  sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json> [--strict]
+  sap-asr-eval live-bench --audio <file.wav> --url <ws://model/stream> \
+[--language <code>] [--chunk-ms <ms>] [--token <token>] [--realtime] \
+[--output <report.json>] [--json]
 Filters:
   --language <tag> --length <label> --speaker-count <n> --noise <label>
   --format <label> --subset <name> --quick";
+
+fn filtered_line(excluded: &ExcludedItems) -> String {
+    format!("Filtered data: {}\n", excluded.message())
+}
 
 /// Runs one CLI command and returns text to print on success.
 #[tracing::instrument(level = "debug", skip_all, fields(command = args.first().map(String::as_str)))]
@@ -40,9 +59,11 @@ pub async fn execute(args: &[String]) -> Result<String, String> {
         "validate" => validate_command(rest).await,
         "fetch" => fetch_command(rest).await,
         "run" => run_command(rest).await,
+        "e2e" => e2e_command(rest).await,
         "report" => report_command(rest),
         "compare" => compare_command(rest),
         "rescore" => rescore_command(rest),
+        "live-bench" => live_bench_command(rest).await,
         "help" | "--help" | "-h" => Ok(USAGE.into()),
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
     }
@@ -234,12 +255,21 @@ async fn run_command(args: &[String]) -> Result<String, String> {
         "--mode",
         "--task",
         "--language-mode",
+        "--hardware",
     ];
     value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
-    let parsed = parse(args, &value_options, &["--quick", "--overwrite"])?;
-    let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    let parsed = parse(
+        args,
+        &value_options,
+        &["--quick", "--overwrite", "--strict"],
+    )?;
+    let (corpus, corpus_commit) = Corpus::load_with_commit(parsed.required("--corpus")?)
+        .map_err(|error| error.to_string())?;
     let corpus = corpus
         .filtered(&parse_filter(&parsed)?)
+        .map_err(|error| error.to_string())?;
+    let (corpus, excluded) = corpus
+        .filter_allowed(AllowedUse::Evaluation, parsed.has_flag("--strict"))
         .map_err(|error| error.to_string())?;
     let mut config =
         RunnerConfig::load(parsed.required("--models")?).map_err(|error| error.to_string())?;
@@ -276,6 +306,7 @@ async fn run_command(args: &[String]) -> Result<String, String> {
                 "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
             )
         })?;
+        validate_resume_commit(output, &run, &corpus_commit)?;
         Some(run)
     };
     let progress_output = output.to_owned();
@@ -286,8 +317,9 @@ async fn run_command(args: &[String]) -> Result<String, String> {
     let hooks = RunHooks {
         memory_probe: Some(default_gpu_memory_probe()),
         on_progress: Some(&mut on_progress),
+        corpus_commit: Some(corpus_commit),
     };
-    let record = run_corpus_resumable(
+    let mut record = run_corpus_resumable(
         &corpus,
         parsed.required("--data-dir")?,
         &config,
@@ -297,34 +329,320 @@ async fn run_command(args: &[String]) -> Result<String, String> {
     )
     .await
     .map_err(|error| error.to_string())?;
+    record
+        .excluded_by_allowed_uses
+        .retain(|entry| entry.purpose != AllowedUse::Evaluation);
+    if let Some(excluded) = &excluded {
+        record.excluded_by_allowed_uses.push(excluded.clone());
+    }
+    if let Some(hardware) = parsed.optional("--hardware") {
+        record.hardware = Some(hardware.to_owned());
+    }
     let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
     write_atomic(output_path, &bytes)?;
     let systems = record.systems.len() + record.diarization.len();
+    let filtered = excluded.as_ref().map_or_else(String::new, filtered_line);
     Ok(format!(
-        "wrote {} item(s) for {} system(s) to {}\n",
+        "{filtered}wrote {} item(s) for {} system(s) to {}\n",
         corpus.items.len(),
         systems,
         output
     ))
 }
 
+fn validate_resume_commit(
+    output: &str,
+    run: &RunRecord,
+    corpus_commit: &str,
+) -> Result<(), String> {
+    match run.corpus_commit.as_deref() {
+        Some(commit) if commit == corpus_commit => Ok(()),
+        Some(commit) => Err(format!(
+            "existing run {output:?} was recorded against golden-set commit {commit}, but the corpus manifest is now {corpus_commit} (pass --overwrite to replace it)"
+        )),
+        None => Err(format!(
+            "existing run {output:?} has no recorded corpus commit, so it cannot be resumed safely against the current corpus manifest (pass --overwrite to replace it)"
+        )),
+    }
+}
+
+fn parse_number<T: std::str::FromStr>(parsed: &Parsed, name: &str) -> Result<Option<T>, String> {
+    parsed
+        .optional(name)
+        .map(|value| {
+            value
+                .parse::<T>()
+                .map_err(|_| format!("invalid {name} value {value:?}"))
+        })
+        .transpose()
+}
+
+#[allow(clippy::too_many_lines)]
+async fn e2e_command(args: &[String]) -> Result<String, String> {
+    let mut value_options = vec![
+        "--corpus",
+        "--data-dir",
+        "--models",
+        "--output",
+        "--model",
+        "--mode",
+        "--task",
+        "--language-mode",
+        "--hardware",
+        "--server-url",
+        "--database-url",
+        "--api-key",
+        "--diarization-url",
+        "--embedding-url",
+        "--report-output",
+        "--max-wer",
+        "--speaker-count-margin",
+        "--timing-margin-ms",
+        "--turn-overlap",
+        "--speaker-threshold",
+        "--poll-interval-ms",
+        "--timeout-seconds",
+        "--chunk-bytes",
+    ];
+    value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
+    let parsed = parse(
+        args,
+        &value_options,
+        &[
+            "--quick",
+            "--overwrite",
+            "--json",
+            "--strict",
+            "--no-live",
+            "--no-webm",
+            "--no-speaker-match",
+        ],
+    )?;
+    let (corpus, corpus_commit) = Corpus::load_with_commit(parsed.required("--corpus")?)
+        .map_err(|error| error.to_string())?;
+    let corpus = corpus
+        .filtered(&parse_filter(&parsed)?)
+        .map_err(|error| error.to_string())?;
+    let mut config =
+        RunnerConfig::load(parsed.required("--models")?).map_err(|error| error.to_string())?;
+    if let Some(mode) = parsed.optional("--mode") {
+        config.mode = parse_mode(mode)?;
+    }
+    if let Some(task) = parsed.optional("--task") {
+        config.stage = parse_stage(task)?;
+    }
+    if let Some(language_mode) = parsed.optional("--language-mode") {
+        config.language_mode = parse_language_mode(language_mode)?;
+    }
+    if let Some(model) = parsed.optional("--model") {
+        let selected = config
+            .models
+            .iter()
+            .find(|candidate| candidate.name == model)
+            .cloned()
+            .ok_or_else(|| format!("model {model:?} is not in the models file"))?;
+        config.models = vec![selected];
+        config.mode = EvaluationMode::Single;
+    }
+    config.validate().map_err(|error| error.to_string())?;
+    let server_url = parsed
+        .optional("--server-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_E2E_SERVER_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:8080".into());
+    let database_url = parsed
+        .optional("--database-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .unwrap_or_default();
+    let api_key = parsed
+        .optional("--api-key")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_API_KEY").ok());
+    let diarization_url = parsed
+        .optional("--diarization-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_DIARIZATION_URL").ok());
+    let embedding_url = parsed
+        .optional("--embedding-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_EMBEDDING_URL").ok());
+    let defaults = E2eMargins::default();
+    let margins = E2eMargins {
+        max_wer: parse_number::<f64>(&parsed, "--max-wer")?.unwrap_or(defaults.max_wer),
+        speaker_count_margin: parse_number::<u32>(&parsed, "--speaker-count-margin")?
+            .unwrap_or(defaults.speaker_count_margin),
+        timing_margin_ms: parse_number::<u64>(&parsed, "--timing-margin-ms")?
+            .unwrap_or(defaults.timing_margin_ms),
+        turn_overlap: parse_number::<f64>(&parsed, "--turn-overlap")?
+            .unwrap_or(defaults.turn_overlap),
+    };
+    let e2e_config = E2eConfig {
+        server_url,
+        database_url,
+        api_key,
+        diarization_url,
+        embedding_url,
+        margins,
+        poll_interval: std::time::Duration::from_millis(
+            parse_number::<u64>(&parsed, "--poll-interval-ms")?
+                .unwrap_or(crate::e2e::DEFAULT_POLL_INTERVAL_MS),
+        ),
+        timeout: std::time::Duration::from_secs(
+            parse_number::<u64>(&parsed, "--timeout-seconds")?
+                .unwrap_or(crate::e2e::DEFAULT_TIMEOUT_SECONDS),
+        ),
+        chunk_bytes: parse_number::<usize>(&parsed, "--chunk-bytes")?
+            .unwrap_or(crate::e2e::DEFAULT_CHUNK_BYTES),
+        live_sessions: !parsed.has_flag("--no-live"),
+        webm_opus: !parsed.has_flag("--no-webm"),
+        speaker_matching: !parsed.has_flag("--no-speaker-match"),
+        speaker_match_threshold: parse_number::<f32>(&parsed, "--speaker-threshold")?,
+        strict_allowed_uses: parsed.has_flag("--strict"),
+    };
+    let output = parsed.required("--output")?;
+    let output_path = Path::new(output);
+    let existing = if parsed.has_flag("--overwrite") || !output_path.exists() {
+        None
+    } else {
+        let bytes = std::fs::read(output_path).map_err(|error| {
+            format!("cannot read existing run {output:?} (pass --overwrite to replace it): {error}")
+        })?;
+        let run: RunRecord = serde_json::from_slice(&bytes).map_err(|error| {
+            format!(
+                "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
+            )
+        })?;
+        validate_resume_commit(output, &run, &corpus_commit)?;
+        Some(run)
+    };
+    let progress_output = output.to_owned();
+    let progress_commit = corpus_commit.clone();
+    let mut on_progress = move |record: &RunRecord| -> Result<(), String> {
+        let mut record = record.clone();
+        record.corpus_commit = Some(progress_commit.clone());
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
+        write_atomic(Path::new(&progress_output), &bytes)
+    };
+    let mut outcome = run_e2e(
+        &corpus,
+        parsed.required("--data-dir")?,
+        &config,
+        &e2e_config,
+        existing,
+        &mut on_progress,
+    )
+    .await?;
+    outcome.run.corpus_commit = Some(corpus_commit);
+    if let Some(hardware) = parsed.optional("--hardware") {
+        outcome.run.hardware = Some(hardware.to_owned());
+    }
+    let bytes = serde_json::to_vec_pretty(&outcome.run).map_err(|error| error.to_string())?;
+    write_atomic(output_path, &bytes)?;
+    if let Some(report_output) = parsed.optional("--report-output") {
+        let bytes =
+            serde_json::to_vec_pretty(&outcome.report).map_err(|error| error.to_string())?;
+        write_atomic(Path::new(report_output), &bytes)?;
+    }
+    let rendered = if parsed.has_flag("--json") {
+        serde_json::to_string_pretty(&outcome.report)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|error| error.to_string())?
+    } else {
+        outcome.report.render_text()
+    };
+    if outcome.report.failures().is_empty() {
+        Ok(rendered)
+    } else {
+        Err(rendered)
+    }
+}
+
 fn rescore_command(args: &[String]) -> Result<String, String> {
-    let parsed = parse(args, &["--run", "--models", "--output"], &[])?;
+    let parsed = parse(args, &["--run", "--models", "--output"], &["--strict"])?;
     let run: RunRecord = read_json(parsed.required("--run")?)?;
     let config =
         RunnerConfig::load(parsed.required("--models")?).map_err(|error| error.to_string())?;
-    let rescored = rescore_with_config(&run, &config).map_err(|error| error.to_string())?;
+    let (rescored, excluded) =
+        rescore_with_config_strict(&run, &config, parsed.has_flag("--strict"))
+            .map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec_pretty(&rescored).map_err(|error| error.to_string())?;
     let output = parsed.required("--output")?;
     write_atomic(Path::new(output), &bytes)?;
+    let filtered = excluded.as_ref().map_or_else(String::new, filtered_line);
     Ok(format!(
-        "rescored {} item(s) with {} model(s) to {output}\n",
+        "{filtered}rescored {} item(s) with {} model(s) to {output}\n",
         rescored
             .systems
             .get("consensus")
             .map_or(0, |items| items.len()),
         rescored.models.len()
     ))
+}
+
+async fn live_bench_command(args: &[String]) -> Result<String, String> {
+    let parsed = parse(
+        args,
+        &[
+            "--audio",
+            "--url",
+            "--language",
+            "--chunk-ms",
+            "--token",
+            "--output",
+        ],
+        &["--realtime", "--json"],
+    )?;
+    let audio = Path::new(parsed.required("--audio")?).to_path_buf();
+    validate_audio_path(&audio)?;
+    let chunk_ms = parsed
+        .optional("--chunk-ms")
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|error| format!("invalid --chunk-ms: {error}"))?
+        .unwrap_or(100);
+    if chunk_ms < 20 {
+        return Err("--chunk-ms must be at least 20".into());
+    }
+    let benchmark = LiveBenchmark {
+        audio,
+        url: parsed.required("--url")?.to_owned(),
+        language: parsed.optional("--language").map(str::to_owned),
+        chunk_ms,
+        realtime: parsed.flags.contains("--realtime"),
+        token: parsed
+            .optional("--token")
+            .map(str::to_owned)
+            .or_else(|| std::env::var("SAP_INTERNAL_TOKEN").ok()),
+    };
+    let report = run_live_benchmark(&benchmark).await?;
+    let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
+    if let Some(output) = parsed.optional("--output") {
+        write_atomic(Path::new(output), format!("{json}\n").as_bytes())?;
+    }
+    if !report.meets_ceiling || !report.meets_target {
+        return Err(format!(
+            "live latency targets not met (target {} ms, ceiling {} ms): {json}",
+            report.target_ms, report.ceiling_ms
+        ));
+    }
+    if parsed.flags.contains("--json") {
+        Ok(format!("{json}\n"))
+    } else {
+        Ok(format!(
+            "live latency: p50 {} ms, p95 {} ms, max {} ms over {} chunk(s), {} text event(s) (target {} ms, ceiling {} ms)\n",
+            report.p50_ms,
+            report.p95_ms,
+            report.max_ms,
+            report.chunks,
+            report.text_events,
+            report.target_ms,
+            report.ceiling_ms
+        ))
+    }
 }
 
 fn report_command(args: &[String]) -> Result<String, String> {
@@ -338,7 +656,7 @@ fn report_command(args: &[String]) -> Result<String, String> {
         "--tolerance",
     ];
     value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
-    let parsed = parse(args, &value_options, &["--json", "--quick"])?;
+    let parsed = parse(args, &value_options, &["--json", "--quick", "--strict"])?;
     let mut corpus =
         Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
     if let Some(data_dir) = parsed.optional("--data-dir") {
@@ -362,9 +680,11 @@ fn report_command(args: &[String]) -> Result<String, String> {
     let mut run: RunRecord = read_json(parsed.required("--run")?)?;
     if let Some(models) = parsed.optional("--models") {
         let config = RunnerConfig::load(models).map_err(|error| error.to_string())?;
-        run = rescore_with_config(&run, &config).map_err(|error| error.to_string())?;
+        let (rescored, _) = rescore_with_config_strict(&run, &config, parsed.has_flag("--strict"))
+            .map_err(|error| error.to_string())?;
+        run = rescored;
     }
-    let baseline = parsed.optional("--baseline").map(read_json).transpose()?;
+    let baseline: Option<RunRecord> = parsed.optional("--baseline").map(read_json).transpose()?;
     let tolerance = parsed
         .optional("--tolerance")
         .map(str::parse::<f64>)
@@ -372,8 +692,15 @@ fn report_command(args: &[String]) -> Result<String, String> {
         .map_err(|error| format!("invalid --tolerance: {error}"))?
         .unwrap_or(0.0);
     let split = parse_split(parsed.optional("--split").unwrap_or("test"))?;
-    let report = report_split(&corpus, &run, baseline.as_ref(), tolerance, split)
-        .map_err(|error| error.to_string())?;
+    let report = report_split_strict(
+        &corpus,
+        &run,
+        baseline.as_ref(),
+        tolerance,
+        split,
+        parsed.has_flag("--strict"),
+    )
+    .map_err(|error| error.to_string())?;
     if parsed.flags.contains("--json") {
         serde_json::to_string_pretty(&report)
             .map(|mut text| {
@@ -389,7 +716,7 @@ fn report_command(args: &[String]) -> Result<String, String> {
 fn compare_command(args: &[String]) -> Result<String, String> {
     let mut value_options = vec!["--corpus", "--data-dir", "--run", "--system", "--split"];
     value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
-    let parsed = parse(args, &value_options, &["--json", "--quick"])?;
+    let parsed = parse(args, &value_options, &["--json", "--quick", "--strict"])?;
     let run_paths = parsed.all("--run");
     if run_paths.len() < 2 {
         return Err("compare requires at least two --run files".into());
@@ -428,12 +755,13 @@ fn compare_command(args: &[String]) -> Result<String, String> {
         .iter()
         .map(|(label, run)| (label.clone(), run))
         .collect();
-    let report = compare_runs(
+    let report = compare_runs_strict(
         &corpus,
         &references,
         parsed.optional("--system"),
         0.0,
         split,
+        parsed.has_flag("--strict"),
     )
     .map_err(|error| error.to_string())?;
     if parsed.has_flag("--json") {
@@ -453,7 +781,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -480,17 +808,30 @@ mod tests {
     use super::*;
     use crate::capture::{CapturedTranscript, SystemResult};
     use crate::manifest::{
-        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split, Tags,
+        Access, AudioSource, Item, License, Origin, RecordedUses, Reference, ReferenceKind,
+        Segment, Source, Split, Tags,
     };
     use crate::runner::{ModelConfig, ModelKind, ModelSpec};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    const ALL_USES: [AllowedUse; 4] = [
+        AllowedUse::Evaluation,
+        AllowedUse::Tuning,
+        AllowedUse::Training,
+        AllowedUse::SpeakerIdentification,
+    ];
+
     fn corpus() -> Corpus {
         Corpus {
-            schema: 1,
+            schema: 2,
             version: "v1".into(),
-            sources: BTreeMap::new(),
+            sources: BTreeMap::from([(
+                "test".into(),
+                Source {
+                    allowed_uses: ALL_USES.to_vec(),
+                },
+            )]),
             items: vec![Item {
                 id: "one".into(),
                 domain: "meetings".into(),
@@ -498,7 +839,7 @@ mod tests {
                 split: Split::Test,
                 access: Access::Restricted,
                 origin: Origin::Natural,
-                source_id: None,
+                source_id: Some("test".into()),
                 allowed_uses: None,
                 speaker_count: None,
                 tags: Tags::default(),
@@ -535,12 +876,14 @@ mod tests {
     fn run_record() -> RunRecord {
         RunRecord {
             corpus_version: "v1".into(),
+            corpus_commit: None,
             item_ids: vec!["one".into()],
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: vec![ModelSpec {
                 name: "one".into(),
@@ -551,6 +894,14 @@ mod tests {
                 languages: None,
                 manifest: None,
             }],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: Some("test".into()),
+                    allowed_uses: ALL_USES.to_vec(),
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
             systems: BTreeMap::from([(
                 "consensus".into(),
                 BTreeMap::from([(
@@ -564,6 +915,7 @@ mod tests {
                     },
                 )]),
             )]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }
@@ -586,6 +938,7 @@ mod tests {
             language: Some("en".into()),
             text: text.into(),
             words,
+            qa_utterances: Vec::new(),
         }
     }
 
@@ -622,6 +975,7 @@ mod tests {
     fn two_model_run() -> RunRecord {
         let mut corpus = corpus();
         corpus.items[0].reference.segments[0].text = "hello".into();
+        let allowed_uses = corpus.recorded_uses();
         let result = |text: &str| {
             BTreeMap::from([(
                 "one".into(),
@@ -636,12 +990,14 @@ mod tests {
         };
         RunRecord {
             corpus_version: corpus.version.clone(),
+            corpus_commit: None,
             item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: weights_config(1.0, 1.0)
                 .models
@@ -656,13 +1012,320 @@ mod tests {
                     manifest: model.manifest.clone(),
                 })
                 .collect(),
+            allowed_uses,
+            excluded_by_allowed_uses: Vec::new(),
             systems: BTreeMap::from([
                 ("one".into(), result("hello")),
                 ("two".into(), result("world")),
                 ("consensus".into(), result("hello")),
             ]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
+    }
+
+    fn tuning_corpus_with_eval_only_item() -> Corpus {
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments[0].text = "hello".into();
+        corpus.sources.insert(
+            "eval_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Evaluation],
+            },
+        );
+        let mut second = corpus.items[0].clone();
+        second.id = "two".into();
+        second.session = "s2".into();
+        second.audio.path = "audio/two.wav".into();
+        second.source_id = Some("eval_only".into());
+        corpus.items.push(second);
+        corpus
+    }
+
+    fn two_item_run() -> RunRecord {
+        let mut run = two_model_run();
+        run.allowed_uses.insert(
+            "two".into(),
+            RecordedUses {
+                source_id: Some("eval_only".into()),
+                allowed_uses: vec![AllowedUse::Evaluation],
+            },
+        );
+        for items in run.systems.values_mut() {
+            let result = items["one"].clone();
+            items.insert("two".into(), result);
+        }
+        run
+    }
+
+    #[tokio::test]
+    async fn run_command_filters_evaluation_uses_and_supports_strict() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let models_path = directory.path().join("models.json");
+        let output_path = directory.path().join("run.json");
+        std::fs::create_dir_all(directory.path().join("audio")).unwrap();
+        write_audio(&directory.path().join("audio/one.wav"));
+        let mut corpus = corpus();
+        corpus.sources.insert(
+            "tuning_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Tuning],
+            },
+        );
+        let mut second = corpus.items[0].clone();
+        second.id = "two".into();
+        second.session = "s2".into();
+        second.audio.path = "audio/two.wav".into();
+        second.source_id = Some("tuning_only".into());
+        corpus.items.push(second);
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "hello world",
+                "tokens": [],
+                "language": "en"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        std::fs::write(
+            &models_path,
+            serde_json::to_vec(&models_file(&server.uri(), "onnx_asr")).unwrap(),
+        )
+        .unwrap();
+        let args = vec![
+            "run".to_owned(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--data-dir".into(),
+            directory.path().display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--output".into(),
+            output_path.display().to_string(),
+            "--model".into(),
+            "only".into(),
+            "--hardware".into(),
+            "test-fixture-hardware".into(),
+        ];
+        let message = execute(&args).await.unwrap();
+        assert!(message.contains("Filtered data:"));
+        assert!(message.contains("evaluation"));
+        assert!(message.contains("tuning_only=1"));
+        let record: RunRecord =
+            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
+        assert_eq!(
+            record.systems["only"].keys().collect::<Vec<_>>(),
+            vec!["one"]
+        );
+        assert_eq!(record.hardware.as_deref(), Some("test-fixture-hardware"));
+        assert!(record.allowed_uses.contains_key("one"));
+        assert!(!record.allowed_uses.contains_key("two"));
+        assert_eq!(
+            record.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Evaluation,
+                items: 1,
+                sources: BTreeMap::from([("tuning_only".into(), 1)]),
+            }]
+        );
+
+        let mut strict_args = args.clone();
+        strict_args.push("--strict".into());
+        let error = execute(&strict_args).await.unwrap_err();
+        assert!(error.contains("strict"));
+        assert!(error.contains("tuning_only"));
+
+        let mut only_disallowed = corpus;
+        only_disallowed.items.retain(|item| item.id == "two");
+        std::fs::write(&corpus_path, serde_json::to_vec(&only_disallowed).unwrap()).unwrap();
+        let error = execute(&args).await.unwrap_err();
+        assert!(error.contains("no items remain allowed for evaluation"));
+        assert!(error.contains("tuning_only"));
+    }
+
+    #[tokio::test]
+    async fn rescore_and_report_models_filter_tuning_uses() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        let models_path = directory.path().join("models.json");
+        let output_path = directory.path().join("runs/rescored.json");
+        let corpus = tuning_corpus_with_eval_only_item();
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+        std::fs::write(&run_path, serde_json::to_vec(&two_item_run()).unwrap()).unwrap();
+        std::fs::write(
+            &models_path,
+            serde_json::to_vec(&weights_config(1.0, 2.0)).unwrap(),
+        )
+        .unwrap();
+
+        let message = execute(&[
+            "rescore".into(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--output".into(),
+            output_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(message.contains("Filtered data:"));
+        assert!(message.contains("tuning"));
+        assert!(message.contains("eval_only=1"));
+        let rescored: RunRecord =
+            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one"]
+        );
+        assert!(rescored.allowed_uses.contains_key("one"));
+        assert!(!rescored.allowed_uses.contains_key("two"));
+        assert_eq!(
+            rescored.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Tuning,
+                items: 1,
+                sources: BTreeMap::from([("eval_only".into(), 1)]),
+            }]
+        );
+
+        let error = execute(&[
+            "rescore".into(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--output".into(),
+            output_path.display().to_string(),
+            "--strict".into(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("strict"));
+        assert!(error.contains("eval_only"));
+
+        let mut missing_uses = two_item_run();
+        missing_uses.allowed_uses.clear();
+        std::fs::write(&run_path, serde_json::to_vec(&missing_uses).unwrap()).unwrap();
+        let error = execute(&[
+            "rescore".into(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--output".into(),
+            output_path.display().to_string(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("no items remain allowed for tuning"));
+
+        std::fs::write(&run_path, serde_json::to_vec(&two_item_run()).unwrap()).unwrap();
+        let rendered = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("Filtered data:"));
+        assert!(rendered.contains("tuning"));
+        assert!(rendered.contains("eval_only=1"));
+        let json = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--json".into(),
+        ])
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["excluded_by_allowed_uses"][0]["purpose"], "tuning");
+        assert_eq!(value["excluded_by_allowed_uses"][0]["items"], 1);
+        assert_eq!(
+            value["excluded_by_allowed_uses"][0]["sources"]["eval_only"],
+            1
+        );
+        assert_eq!(value["systems"][1]["groups"][0]["sessions"], 1);
+        assert_eq!(value["systems"][1]["missing_items"], 0);
+
+        let error = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--strict".into(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("strict"));
+        assert!(error.contains("eval_only"));
+
+        let rendered = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            output_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("Filtered data:"));
+        assert!(rendered.contains("eval_only=1"));
+
+        let rendered = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            output_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("Filtered data:"));
+        assert!(rendered.contains("tuning"));
+        assert!(rendered.contains("eval_only=1"));
+        let json = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            output_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--json".into(),
+        ])
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["excluded_by_allowed_uses"][0]["purpose"], "tuning");
+        assert_eq!(value["excluded_by_allowed_uses"][0]["items"], 1);
+        assert!(
+            value["systems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|system| system["missing_items"] == 0)
+        );
     }
 
     #[tokio::test]
@@ -816,6 +1479,9 @@ mod tests {
             rescored.systems["consensus"]["one"].transcript.as_deref(),
             Some("world")
         );
+        let qa = &rescored.systems["consensus"]["one"].chunks[0].qa_utterances;
+        assert_eq!(qa.len(), 1);
+        assert!(qa[0].agreement_score.is_some());
 
         let rendered = execute(&[
             "report".into(),
@@ -839,8 +1505,15 @@ mod tests {
             sample_format: hound::SampleFormat::Int,
         };
         let mut writer = hound::WavWriter::create(path, spec).unwrap();
-        for _ in 0..32_000 {
-            writer.write_sample(0_i16).unwrap();
+        for index in 0..32_000 {
+            let t = (index % 16_000) as f32 / 16_000.0;
+            let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            let sample = (tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX);
+            writer.write_sample(sample as i16).unwrap();
         }
         writer.finalize().unwrap();
     }
@@ -919,6 +1592,7 @@ mod tests {
             record.systems.keys().cloned().collect::<Vec<_>>(),
             vec!["only".to_string()]
         );
+        assert!(record.corpus_commit.is_some());
         let result = &record.systems["only"]["one"];
         assert_eq!(result.transcript.as_deref(), Some("hello world"));
         assert_eq!(result.detected_language(), Some("fr"));
@@ -926,6 +1600,17 @@ mod tests {
         assert_eq!(result.audio_ms, Some(2_000));
 
         execute(&args).await.unwrap();
+
+        std::fs::write(&corpus_path, serde_json::to_vec_pretty(&corpus()).unwrap()).unwrap();
+        let mismatch = execute(&args).await.unwrap_err();
+        assert!(mismatch.contains("corpus manifest is now"), "{mismatch}");
+
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("corpus_commit");
+        std::fs::write(&output_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let missing = execute(&args).await.unwrap_err();
+        assert!(missing.contains("no recorded corpus commit"), "{missing}");
         server.verify().await;
     }
 
@@ -974,6 +1659,61 @@ mod tests {
         assert_eq!(record.stage, ModelStage::Diarization);
         assert_eq!(record.diarization["only"]["one"].turns.len(), 1);
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn compare_command_filters_evaluation_uses_and_supports_strict() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let first_path = directory.path().join("first.json");
+        let second_path = directory.path().join("second.json");
+        let mut corpus = corpus();
+        corpus.sources.insert(
+            "tuning_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Tuning],
+            },
+        );
+        let mut second = corpus.items[0].clone();
+        second.id = "two".into();
+        second.session = "s2".into();
+        second.audio.path = "audio/two.wav".into();
+        second.source_id = Some("tuning_only".into());
+        corpus.items.push(second);
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+        let run = run_record();
+        std::fs::write(&first_path, serde_json::to_vec(&run).unwrap()).unwrap();
+        std::fs::write(&second_path, serde_json::to_vec(&run).unwrap()).unwrap();
+
+        let rendered = execute(&[
+            "compare".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            first_path.display().to_string(),
+            "--run".into(),
+            second_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("Filtered data:"));
+        assert!(rendered.contains("evaluation"));
+        assert!(rendered.contains("tuning_only=1"));
+
+        let error = execute(&[
+            "compare".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            first_path.display().to_string(),
+            "--run".into(),
+            second_path.display().to_string(),
+            "--strict".into(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("strict"));
+        assert!(error.contains("tuning_only"));
     }
 
     #[tokio::test]

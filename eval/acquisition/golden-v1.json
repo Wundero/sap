@@ -1,0 +1,114 @@
+{
+  "corpus_version": "golden-v1",
+  "manifest_path": "eval/golden/golden-v1.json",
+  "require_reviewed_licenses": true,
+  "sources": [
+    {
+      "id": "fleurs",
+      "adapter": "fleurs",
+      "url": "https://huggingface.co/datasets/google/fleurs",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://huggingface.co/datasets/google/fleurs",
+        "notes": "Dataset card declares CC BY 4.0; golden set uses only openly licensed read speech."
+      },
+      "allowed_uses": ["evaluation"],
+      "tags": {"length": "short", "noise": "clean"},
+      "speaker_count": 1,
+      "items": [
+        {
+          "language": "en",
+          "config": "en_us",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "golden-fleurs-en",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 2
+        },
+        {
+          "language": "fr",
+          "config": "fr_fr",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "golden-fleurs-fr",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 2
+        },
+        {
+          "language": "es",
+          "config": "es_419",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "golden-fleurs-es",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "ami",
+      "adapter": "ami",
+      "url": "https://huggingface.co/datasets/edinburghcstr/ami",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://groups.inf.ed.ac.uk/ami/corpus/license.shtml",
+        "notes": "AMI corpus and annotations are CC BY 4.0; golden set uses short manual-annotation rows."
+      },
+      "allowed_uses": ["evaluation"],
+      "tags": {"length": "short", "noise": "clean"},
+      "speaker_count": 1,
+      "dataset": "edinburghcstr/ami",
+      "revision": "46f28f2503e2ec48f8867a84eef356c70476beab",
+      "config": "ihm",
+      "split": "test",
+      "items": [
+        {"id": "golden-ami-en-01", "offset": 3},
+        {"id": "golden-ami-en-02", "offset": 10}
+      ]
+    },
+    {
+      "id": "primock57",
+      "adapter": "primock",
+      "url": "https://github.com/savkov/primock57",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://github.com/savkov/primock57/blob/cd2ac707ad03cb4d2531f4ec6b90c659bf4357c5/LICENSE.md",
+        "attribution": "PriMock57 mock primary-care consultations (Korfiatis et al., 2022), CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://github.com/savkov/primock57/blob/main/LICENSE.md",
+        "notes": "LICENSE.md is CC BY 4.0; mock consultations are acted by Babylon employees as patients, so no real patient audio is included."
+      },
+      "allowed_uses": ["evaluation"],
+      "tags": {"noise": "clean"},
+      "revision": "cd2ac707ad03cb4d2531f4ec6b90c659bf4357c5",
+      "reference_external": true,
+      "items": [
+        {
+          "id": "golden-primock-en-01",
+          "consultation": "day1_consultation03",
+          "corpus_split": "test",
+          "domain": "clinical"
+        }
+      ]
+    }
+  ],
+  "subsets": {
+    "quick": [
+      "golden-fleurs-en-01",
+      "golden-ami-en-01",
+      "golden-primock-en-01"
+    ]
+  }
+}

@@ -2,8 +2,10 @@
 
 mod correction;
 mod identity;
+mod keyterms;
 mod recording;
 mod session;
+mod speakers;
 mod transcript;
 
 pub use correction::{
@@ -12,11 +14,25 @@ pub use correction::{
     MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
 };
 pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
+pub use keyterms::{
+    FindReplaceEntry, KeytermEntry, KeytermMatch, MAX_FIND_REPLACE_ENTRIES,
+    MAX_FIND_REPLACE_KEY_CHARS, MAX_FIND_REPLACE_KEYS, MAX_FIND_REPLACE_TOTAL_CHARS,
+    MAX_FIND_REPLACE_VALUE_CHARS, MAX_KEYTERM_CHARS, MAX_KEYTERMS, MAX_KEYTERMS_TOTAL_CHARS,
+    MAX_PROMPT_CHARS, PREMADE_MODES, validate_find_replace, validate_keyterms, validate_prompt,
+};
 pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
 };
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
-pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+pub use speakers::{
+    MAX_CANDIDATE_NAME_CHARS, MAX_CANDIDATE_NAMES, MAX_CANDIDATE_NAMES_TOTAL_CHARS,
+    MAX_CHANNEL_SPEAKERS, MAX_SPEAKER_ID_BYTES, MAX_SPEAKER_IDS, MAX_SPEAKER_LABEL_CHARS,
+    MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
+};
+pub use transcript::{
+    ContestedSpan, ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript,
+    TranscriptStatus, Utterance, Word,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -105,7 +121,7 @@ impl WorkKind {
 }
 
 /// Lifecycle of a durable job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     /// Waiting for work to complete.
@@ -169,6 +185,17 @@ mod tests {
         assert_eq!(JobId::new().0.get_version_num(), 7);
         assert_eq!(SessionId::new().0.get_version_num(), 7);
         assert_eq!(RecordingId::new().0.get_version_num(), 7);
+    }
+
+    #[test]
+    fn utterance_qa_fields_default_for_legacy_json() {
+        let utterance: Utterance = serde_json::from_str(
+            r#"{"id":"00000000-0000-0000-0000-000000000000","start_ms":0,"end_ms":1,"text":"hi","speaker":null,"words":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(utterance.agreement_score, None);
+        assert!(!utterance.flagged_for_review);
+        assert!(utterance.contested_spans.is_empty());
     }
 
     #[test]

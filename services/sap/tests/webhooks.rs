@@ -69,10 +69,12 @@ async fn setup() -> (Store, String, ResourceOwner, String) {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), helper as Arc<dyn AudioStore>)]);
     let router = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -80,6 +82,8 @@ async fn setup() -> (Store, String, ResourceOwner, String) {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

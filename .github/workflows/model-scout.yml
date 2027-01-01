@@ -1,0 +1,86 @@
+name: Model scout
+
+on:
+  schedule:
+    # Every Monday at 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Scan and summarize without opening PRs or issues"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-scout
+  cancel-in-progress: false
+
+jobs:
+  scout:
+    name: Scan model sources
+    if: github.repository == 'Wundero/sap'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run deterministic scout and AI drafting
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODEL_SCOUT_AI_API_KEY: ${{ secrets.MODEL_SCOUT_AI_API_KEY }}
+          MODEL_SCOUT_AI_MODEL: ${{ vars.MODEL_SCOUT_AI_MODEL }}
+          MODEL_SCOUT_AI_BASE_URL: ${{ vars.MODEL_SCOUT_AI_BASE_URL }}
+        run: |
+          python3 scripts/model_scout.py scan \
+            --config scripts/model_scout_config.json \
+            --snapshot scripts/model_scout_snapshot.json \
+            --output-dir scout-out
+      - name: Add weekly digest to job summary
+        run: cat scout-out/digest.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: model-scout-plan
+          path: scout-out
+          retention-days: 14
+
+  publish:
+    name: Open review artifacts
+    needs: scout
+    if: github.repository == 'Wundero/sap' && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: model-scout-plan
+          path: scout-out
+      - name: Configure git for authenticated pushes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Open candidate PRs, architecture issues, digest and snapshot PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/model_scout.py publish \
+            --plan scout-out \
+            --workspace . \
+            --repo "$GITHUB_REPOSITORY"

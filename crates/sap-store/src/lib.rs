@@ -1,13 +1,19 @@
 //! Postgres persistence and transactional work claiming.
 
+mod audit;
 mod auth;
 mod corrections;
 mod grants;
 mod idempotency;
+mod lifecycle;
 mod quotas;
 mod recordings;
 mod webhooks;
 
+pub use audit::{
+    AuditChainBreak, AuditOutboxEntry, AuditQuery, AuditVerification, ModelAuditRecord,
+    NewModelAuditRecord, append_model_audit_tx,
+};
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
 pub use corrections::CorrectionWindowRecord;
 pub use grants::{
@@ -15,6 +21,7 @@ pub use grants::{
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
+pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
 pub use webhooks::{
     ClaimedDelivery, ClaimedVerification, EVENT_TYPES, WebhookDelivery, WebhookEndpoint,
@@ -58,6 +65,9 @@ pub enum StoreError {
     /// The caller supplied an invalid value.
     #[error("validation error: {0}")]
     Validation(String),
+    /// Publishing a lifecycle manifest file failed.
+    #[error("{0}")]
+    Lifecycle(String),
     /// The resource does not exist in the caller's scope.
     #[error("resource not found: {0}")]
     NotFound(String),
@@ -91,6 +101,8 @@ pub struct SpeakerRecord {
     pub external_id: String,
     /// Optional display name.
     pub display_name: Option<String>,
+    /// Candidate names used for in-transcript name replacement.
+    pub candidate_names: Vec<String>,
 }
 
 /// A stored speaker sample and its retained audio object.
@@ -104,6 +116,19 @@ pub struct SpeakerSampleRecord {
     pub audio: AudioObject,
     /// Embedding computed from the sample audio.
     pub embedding: Vec<f32>,
+    /// Identifier of the embedding model that produced `embedding`.
+    pub embedding_model: String,
+}
+
+/// A stored speaker sample whose embedding was produced by another model.
+#[derive(Debug, Clone)]
+pub struct StaleSpeakerSample {
+    /// Sample identifier to update.
+    pub sample_id: SpeakerSampleId,
+    /// Retained audio object used to recompute the embedding.
+    pub audio: AudioObject,
+    /// Embedding model currently recorded on the sample.
+    pub embedding_model: String,
 }
 /// A final transcript for one session stream/channel.
 #[derive(Debug, Clone)]
@@ -113,6 +138,19 @@ pub struct SessionTranscript {
     /// Channel identifier for multi-channel sessions.
     pub channel_index: Option<u16>,
     /// Transcript content.
+    pub transcript: Transcript,
+}
+
+/// Latest provisional transcript and processed audio position for one live track.
+#[derive(Debug, Clone)]
+pub struct SessionProvisionalTranscript {
+    /// Stream identifier for multi-stream sessions.
+    pub stream_id: Option<u16>,
+    /// Channel identifier for multi-channel sessions.
+    pub channel_index: Option<u16>,
+    /// Number of 16 kHz mono samples already consumed by live ASR.
+    pub processed_samples: Option<u64>,
+    /// Provisional transcript content.
     pub transcript: Transcript,
 }
 
@@ -229,6 +267,20 @@ pub struct JobSnapshot {
 }
 
 /// Handle to the platform's Postgres database.
+fn validate_embedding(embedding: &[f32]) -> Result<Vec<f64>, StoreError> {
+    if embedding.is_empty() || embedding.len() > 4096 {
+        return Err(StoreError::Validation(
+            "embedding must contain between 1 and 4096 values".into(),
+        ));
+    }
+    if embedding.iter().any(|value| !value.is_finite()) {
+        return Err(StoreError::Validation(
+            "embedding must contain finite values".into(),
+        ));
+    }
+    Ok(embedding.iter().map(|value| f64::from(*value)).collect())
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
@@ -252,6 +304,21 @@ impl Store {
         let pool = PgPool::connect(database_url).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(Self { pool, webhook_key })
+    }
+
+    /// Connects to Postgres without applying migrations.
+    ///
+    /// Used when a separate migration job has already migrated the schema; `sqlx`
+    /// still serializes normal [`Store::connect`] migrations with a Postgres
+    /// advisory lock, so any number of processes can safely migrate concurrently.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn connect_without_migrations(database_url: &str) -> Result<Self, StoreError> {
+        let key = webhooks::encryption_key_from_environment()?;
+        let pool = PgPool::connect(database_url).await?;
+        Ok(Self {
+            pool,
+            webhook_key: key,
+        })
     }
 
     /// Returns the connection pool for queries owned by other modules.
@@ -595,6 +662,24 @@ impl Store {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Returns the caller/user reference associated with a session, when present.
+    pub async fn session_user_ref(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<Option<String>, StoreError> {
+        let value: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT user_ref FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value.flatten())
     }
 
     /// Returns the billing user reference associated with a job.
@@ -1434,8 +1519,51 @@ impl Store {
         session_id: SessionId,
         transcript: &Transcript,
     ) -> Result<TranscriptId, StoreError> {
+        self.publish_provisional_transcript_scoped(owner, session_id, None, None, transcript)
+            .await
+    }
+
+    /// Stores a per-stream/channel provisional transcript and processed sample count.
+    ///
+    /// Only the previous provisional transcript for the same stream/channel is
+    /// superseded, so independent live tracks do not overwrite each other.
+    pub async fn publish_provisional_transcript_track(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        processed_samples: u64,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
+        let processed = i64::try_from(processed_samples)
+            .map_err(|_| StoreError::Validation("processed samples too large".into()))?;
+        self.publish_provisional_transcript_scoped(
+            owner,
+            session_id,
+            Some((stream_id, channel_index)),
+            Some(processed),
+            transcript,
+        )
+        .await
+    }
+
+    async fn publish_provisional_transcript_scoped(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        track: Option<(u16, u16)>,
+        processed_samples: Option<i64>,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
         let content = serde_json::to_value(transcript)
             .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+        let (stream_id, channel_index) = match track {
+            Some((stream_id, channel_index)) => {
+                (Some(i32::from(stream_id)), Some(i32::from(channel_index)))
+            }
+            None => (None, None),
+        };
         let mut tx = self.pool.begin().await?;
         let status: String = sqlx::query_scalar(
             "SELECT status FROM sessions \
@@ -1452,33 +1580,45 @@ impl Store {
         }
         sqlx::query(
             "UPDATE transcripts SET status = 'superseded', updated_at = now() \
-             WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL",
+             WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL \
+               AND COALESCE(stream_id, 0) = COALESCE($2, 0) \
+               AND COALESCE(channel_index, 0) = COALESCE($3, 0)",
         )
         .bind(session_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
         .execute(&mut *tx)
         .await?;
         let id = TranscriptId::new();
         sqlx::query(
             "INSERT INTO transcripts \
-             (id, session_id, status, content, tenant_id, app_id) \
-             VALUES ($1, $2, 'provisional', $3, $4, $5)",
+             (id, session_id, status, content, tenant_id, app_id, \
+              stream_id, channel_index, processed_samples) \
+             VALUES ($1, $2, 'provisional', $3, $4, $5, $6, $7, $8)",
         )
         .bind(id.0)
         .bind(session_id.0)
         .bind(&content)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
+        .bind(processed_samples)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO recording_events \
              (recording_id, event_type, payload, tenant_id, app_id) \
              SELECT r.id, 'transcript', jsonb_build_object( \
-                 'status', 'provisional', 'transcript', $2::jsonb), r.tenant_id, r.app_id \
+                 'status', 'provisional', 'transcript', $2::jsonb, \
+                 'stream_id', $3::int, 'channel_index', $4::int), \
+                 r.tenant_id, r.app_id \
              FROM recordings r WHERE r.session_id = $1",
         )
         .bind(session_id.0)
         .bind(&content)
+        .bind(stream_id)
+        .bind(channel_index)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1508,6 +1648,50 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// Returns the latest provisional transcript for each live track.
+    pub async fn get_session_provisional_transcripts(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<Vec<SessionProvisionalTranscript>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (COALESCE(stream_id, 0), COALESCE(channel_index, 0)) \
+                 content, COALESCE(stream_id, 0) AS stream_id, \
+                 COALESCE(channel_index, 0) AS channel_index, processed_samples \
+             FROM transcripts WHERE session_id = $1 \
+               AND status = 'provisional' AND job_id IS NULL \
+               AND tenant_id = $2 AND app_id = $3 \
+             ORDER BY COALESCE(stream_id, 0), COALESCE(channel_index, 0), \
+                      created_at DESC, id DESC",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let content: Value = row.try_get("content")?;
+                let transcript = serde_json::from_value(content).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid transcript: {error}"))
+                })?;
+                let processed_samples = row
+                    .try_get::<Option<i64>, _>("processed_samples")?
+                    .and_then(|value| u64::try_from(value).ok());
+                Ok(SessionProvisionalTranscript {
+                    stream_id: row
+                        .try_get::<Option<i32>, _>("stream_id")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    channel_index: row
+                        .try_get::<Option<i32>, _>("channel_index")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    processed_samples,
+                    transcript,
+                })
+            })
+            .collect()
     }
 
     /// Returns final transcripts for a session grouped by stream/channel.
@@ -2430,10 +2614,19 @@ impl Store {
         owner: ResourceOwner,
         external_id: &str,
         display_name: Option<&str>,
+        candidate_names: &[String],
     ) -> Result<SpeakerId, StoreError> {
         let id = SpeakerId::new();
         let mut tx = self.pool.begin().await?;
-        create_speaker_tx(&mut tx, owner, id, external_id, display_name).await?;
+        create_speaker_tx(
+            &mut tx,
+            owner,
+            id,
+            external_id,
+            display_name,
+            candidate_names,
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2445,7 +2638,7 @@ impl Store {
         id: SpeakerId,
     ) -> Result<Option<SpeakerRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
         )
         .bind(id.0)
@@ -2460,6 +2653,7 @@ impl Store {
             id: SpeakerId(row.try_get("id")?),
             external_id: row.try_get("external_id")?,
             display_name: row.try_get("display_name")?,
+            candidate_names: row.try_get("candidate_names")?,
         }))
     }
 
@@ -2471,18 +2665,14 @@ impl Store {
         speaker_id: SpeakerId,
         audio: &AudioObject,
         embedding: &[f32],
+        embedding_model: &str,
     ) -> Result<SpeakerSampleId, StoreError> {
-        if embedding.is_empty() || embedding.len() > 4096 {
+        let embedding = validate_embedding(embedding)?;
+        if embedding_model.trim().is_empty() {
             return Err(StoreError::Validation(
-                "embedding must contain between 1 and 4096 values".into(),
+                "embedding model identifier must not be empty".into(),
             ));
         }
-        if embedding.iter().any(|value| !value.is_finite()) {
-            return Err(StoreError::Validation(
-                "embedding must contain finite values".into(),
-            ));
-        }
-        let embedding: Vec<f64> = embedding.iter().map(|value| f64::from(*value)).collect();
         let mut tx = self.pool.begin().await?;
         let owns_speaker = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM speakers \
@@ -2513,13 +2703,14 @@ impl Store {
         let sample_id = SpeakerSampleId::new();
         sqlx::query(
             "INSERT INTO speaker_samples \
-             (id, speaker_id, audio_id, embedding, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+             (id, speaker_id, audio_id, embedding, embedding_model, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(sample_id.0)
         .bind(speaker_id.0)
         .bind(audio.id.0)
         .bind(&embedding)
+        .bind(embedding_model)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
         .execute(&mut *tx)
@@ -2535,7 +2726,7 @@ impl Store {
         speaker_id: SpeakerId,
     ) -> Result<Vec<SpeakerSampleRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT s.id, s.speaker_id, s.embedding, a.id AS audio_id, \
+            "SELECT s.id, s.speaker_id, s.embedding, s.embedding_model, a.id AS audio_id, \
                     a.destination, a.object_key, a.media_type, a.size_bytes \
              FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
              WHERE s.speaker_id = $1 AND s.tenant_id = $2 AND s.app_id = $3 \
@@ -2560,19 +2751,79 @@ impl Store {
                         size_bytes: row.try_get("size_bytes")?,
                     },
                     embedding: embedding.into_iter().map(|value| value as f32).collect(),
+                    embedding_model: row.try_get("embedding_model")?,
                 })
             })
             .collect()
     }
 
-    /// Lists every speaker with its sample embeddings for matching.
-    #[tracing::instrument(level = "debug", skip_all)]
+    /// Lists stored samples whose embedding model differs from `current_model`.
+    #[tracing::instrument(level = "debug", skip_all, fields(current_model))]
+    pub async fn list_stale_speaker_samples(
+        &self,
+        current_model: &str,
+    ) -> Result<Vec<StaleSpeakerSample>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT s.id, s.embedding_model, a.id AS audio_id, \
+                    a.destination, a.object_key, a.media_type, a.size_bytes \
+             FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
+             WHERE s.embedding_model <> $1 \
+             ORDER BY s.created_at",
+        )
+        .bind(current_model)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StaleSpeakerSample {
+                    sample_id: SpeakerSampleId(row.try_get("id")?),
+                    audio: AudioObject {
+                        id: AudioObjectId(row.try_get("audio_id")?),
+                        destination: row.try_get("destination")?,
+                        object_key: row.try_get("object_key")?,
+                        media_type: row.try_get("media_type")?,
+                        size_bytes: row.try_get("size_bytes")?,
+                    },
+                    embedding_model: row.try_get("embedding_model")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Replaces a sample embedding and records the model that produced it.
+    #[tracing::instrument(level = "debug", skip_all, fields(sample_id = %sample_id, embedding_dim = embedding.len()))]
+    pub async fn update_speaker_sample_embedding(
+        &self,
+        sample_id: SpeakerSampleId,
+        embedding: &[f32],
+        embedding_model: &str,
+    ) -> Result<bool, StoreError> {
+        let embedding = validate_embedding(embedding)?;
+        if embedding_model.trim().is_empty() {
+            return Err(StoreError::Validation(
+                "embedding model identifier must not be empty".into(),
+            ));
+        }
+        let result = sqlx::query(
+            "UPDATE speaker_samples SET embedding = $1, embedding_model = $2 WHERE id = $3",
+        )
+        .bind(&embedding)
+        .bind(embedding_model)
+        .bind(sample_id.0)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Lists every speaker with its sample embeddings from `embedding_model` for matching.
+    #[tracing::instrument(level = "debug", skip_all, fields(embedding_model))]
     pub async fn list_speakers_with_embeddings(
         &self,
         owner: ResourceOwner,
+        embedding_model: &str,
     ) -> Result<Vec<SpeakerWithEmbeddings>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE tenant_id = $1 AND app_id = $2 ORDER BY created_at",
         )
         .bind(owner.tenant_id.0)
@@ -2585,11 +2836,13 @@ impl Store {
                 id: SpeakerId(row.try_get("id")?),
                 external_id: row.try_get("external_id")?,
                 display_name: row.try_get("display_name")?,
+                candidate_names: row.try_get("candidate_names")?,
             };
             let embeddings = self
                 .list_speaker_samples(owner, speaker.id)
                 .await?
                 .into_iter()
+                .filter(|sample| sample.embedding_model == embedding_model)
                 .map(|sample| sample.embedding)
                 .collect();
             output.push(SpeakerWithEmbeddings {
@@ -3108,19 +3361,23 @@ pub async fn create_speaker_tx(
     id: SpeakerId,
     external_id: &str,
     display_name: Option<&str>,
+    candidate_names: &[String],
 ) -> Result<(), StoreError> {
     if external_id.trim().is_empty() {
         return Err(StoreError::Validation(
             "external_id must not be empty".into(),
         ));
     }
+    sap_domain::validate_candidate_names(candidate_names).map_err(StoreError::Validation)?;
     sqlx::query(
-        "INSERT INTO speakers (id, external_id, display_name, tenant_id, app_id) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO speakers \
+         (id, external_id, display_name, candidate_names, tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id.0)
     .bind(external_id)
     .bind(display_name)
+    .bind(candidate_names.to_vec())
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
     .execute(&mut **tx)
@@ -3506,6 +3763,83 @@ mod tests {
             tenant_id: sap_domain::TenantId(Uuid::from_u128(1)),
             app_id: sap_domain::AppId(Uuid::from_u128(2)),
         }
+    }
+
+    #[tokio::test]
+    async fn speaker_samples_track_model_and_list_stale_embeddings() {
+        let (_guard, store, _lock) = store().await;
+        let owner = owner();
+        let speaker = store
+            .create_speaker(owner, &format!("s-{}", Uuid::new_v4()), None, &[])
+            .await
+            .unwrap();
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        let sample = store
+            .add_speaker_sample(owner, speaker, &audio, &[0.5, 0.25], "legacy-model")
+            .await
+            .unwrap();
+        let stored = store.list_speaker_samples(owner, speaker).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].embedding_model, "legacy-model");
+        let stale = store.list_stale_speaker_samples("new-model").await.unwrap();
+        let entry = stale
+            .iter()
+            .find(|entry| entry.sample_id == sample)
+            .expect("stale sample is listed");
+        assert_eq!(entry.embedding_model, "legacy-model");
+        assert_eq!(entry.audio.id, audio.id);
+        assert!(
+            store
+                .update_speaker_sample_embedding(sample, &[1.0, 0.0], "new-model")
+                .await
+                .unwrap()
+        );
+        let updated = store.list_speaker_samples(owner, speaker).await.unwrap();
+        assert_eq!(updated[0].embedding_model, "new-model");
+        assert_eq!(updated[0].embedding, vec![1.0, 0.0]);
+        assert!(
+            store
+                .list_stale_speaker_samples("new-model")
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.sample_id != sample)
+        );
+        let second_audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store
+            .add_speaker_sample(owner, speaker, &second_audio, &[0.0, 1.0], "new-model")
+            .await
+            .unwrap();
+        let matching = store
+            .list_speakers_with_embeddings(owner, "new-model")
+            .await
+            .unwrap();
+        let entry = matching
+            .iter()
+            .find(|entry| entry.speaker.id == speaker)
+            .expect("speaker is listed");
+        assert_eq!(entry.embeddings, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        let missing = store
+            .list_speakers_with_embeddings(owner, "old-model-2")
+            .await
+            .unwrap();
+        let entry = missing
+            .iter()
+            .find(|entry| entry.speaker.id == speaker)
+            .expect("speaker is listed");
+        assert!(entry.embeddings.is_empty());
     }
 
     async fn queued_job(store: &Store) -> JobId {
@@ -4049,6 +4383,9 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -4102,6 +4439,9 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("new".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -4241,6 +4581,9 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await

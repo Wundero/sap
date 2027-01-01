@@ -4,6 +4,7 @@
 import argparse
 import copy
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -13,6 +14,8 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import wave
@@ -50,11 +53,19 @@ TARGET_CATEGORIES = (
     "clean",
     "noisy",
     "distant",
+    "speakerphone",
     "code_switching",
     "clinical",
 )
 
 _EXISTING_ITEMS = {}
+_CHECKPOINT_PATH = None
+_CHECKPOINT_VERSION = None
+_CHECKPOINT_ITEMS = {}
+
+TRANSIENT_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
+FETCH_ATTEMPTS = 20
+FETCH_BACKOFF_SECONDS = 0.5
 
 VARIANT_PRESETS = {
     "webm_opus": {
@@ -76,14 +87,144 @@ VARIANT_PRESETS = {
 }
 
 
-def fetch(url):
+# Deterministic synthetic degradations for noisy-room and speakerphone coverage.
+# They reuse an openly licensed source recording and keep its human-verified
+# reference text; generated audio stays under the external data directory.
+TRANSFORMS = {
+    "noisy": {
+        "description": "synthetic pink room-noise overlay (deterministic seed)",
+        "noise": "noisy",
+        "derivation": "synthetic_noise",
+        "extra": {"microphone": ["simulated_far_field"]},
+        "ffmpeg_inputs": [
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=color=pink:amplitude=0.02:seed=1",
+        ],
+        "ffmpeg_filter": (
+            "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=0,"
+            "alimiter=limit=0.95[out]"
+        ),
+        "map": "[out]",
+    },
+    "speakerphone": {
+        "description": "simulated narrow-band speakerphone (band-limit and compression)",
+        "noise": "speakerphone",
+        "derivation": "speakerphone_simulated",
+        "extra": {"microphone": ["simulated_speakerphone"]},
+        "ffmpeg_filter": (
+            "highpass=f=300,lowpass=f=3400,"
+            "acompressor=threshold=-18dB:ratio=3:attack=5:release=80,"
+            "alimiter=limit=0.95"
+        ),
+    },
+}
+
+ALLOWED_THERAPY_SOURCES = {
+    "synthetic",
+    "acted",
+    "acted_mock",
+    "permitted",
+    "explicit_permission",
+}
+
+
+def resolve_transform(name):
+    if name not in TRANSFORMS:
+        raise RuntimeError(f"unknown audio transform {name!r}")
+    return TRANSFORMS[name]
+
+
+def transform_audio(source_bytes, transform_name):
+    transform = resolve_transform(transform_name)
+    ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+    with tempfile.TemporaryDirectory() as directory:
+        source_path = Path(directory) / "source.wav"
+        destination = Path(directory) / "output.wav"
+        source_path.write_bytes(source_bytes)
+        command = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(source_path),
+            *transform.get("ffmpeg_inputs", []),
+        ]
+        filter_graph = transform.get("ffmpeg_filter")
+        if filter_graph:
+            command.extend(["-filter_complex", filter_graph])
+        if transform.get("map"):
+            command.extend(["-map", transform["map"]])
+        command.extend(
+            ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(destination)]
+        )
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "ffmpeg is required to generate derived audio; install ffmpeg "
+                "or set FFMPEG to its path"
+            ) from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(
+                f"ffmpeg failed for transform {transform_name!r}: {error.stderr.strip()}"
+            ) from error
+        return destination.read_bytes()
+
+
+def _is_transient_fetch_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in TRANSIENT_HTTP_STATUS
+    return isinstance(
+        error,
+        (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+        ),
+    )
+
+
+def _retry_transient_fetch(operation, label):
+    last_error = None
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        try:
+            return operation()
+        except Exception as error:
+            if not _is_transient_fetch_error(error):
+                raise
+            last_error = error
+            if attempt == FETCH_ATTEMPTS:
+                break
+            delay = min(FETCH_BACKOFF_SECONDS * (2 ** (attempt - 1)), 8.0)
+            print(
+                f"transient fetch error for {label} "
+                f"(attempt {attempt}/{FETCH_ATTEMPTS}): {error}; "
+                f"retrying in {delay:.1f}s",
+                flush=True,
+            )
+            time.sleep(delay)
+    raise last_error
+
+
+def _open_url(url):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     return urllib.request.urlopen(request, timeout=120)
 
 
+def fetch(url):
+    return _retry_transient_fetch(lambda: _open_url(url), url)
+
+
 def fetch_bytes(url):
-    with fetch(url) as response:
-        return response.read()
+    def download():
+        with _open_url(url) as response:
+            return response.read()
+
+    return _retry_transient_fetch(download, url)
 
 
 def verify_dataset_revision(dataset, revision):
@@ -189,6 +330,35 @@ def set_existing_manifest(manifest):
     _EXISTING_ITEMS = {
         item["id"]: item for item in (manifest or {}).get("items", [])
     }
+
+
+def set_checkpoint(path, version, existing_manifest=None):
+    global _CHECKPOINT_PATH, _CHECKPOINT_VERSION, _CHECKPOINT_ITEMS
+    if path is None:
+        _CHECKPOINT_PATH = None
+        _CHECKPOINT_VERSION = None
+        _CHECKPOINT_ITEMS = {}
+        return
+    _CHECKPOINT_PATH = Path(path)
+    _CHECKPOINT_VERSION = version
+    _CHECKPOINT_ITEMS = {
+        item["id"]: copy.deepcopy(item)
+        for item in (existing_manifest or {}).get("items", [])
+    }
+
+
+def record_checkpoint_item(item):
+    if _CHECKPOINT_PATH is None:
+        return
+    _CHECKPOINT_ITEMS[item["id"]] = copy.deepcopy(item)
+    write_json_atomic(
+        _CHECKPOINT_PATH,
+        {
+            "schema": 2,
+            "version": _CHECKPOINT_VERSION,
+            "items": list(_CHECKPOINT_ITEMS.values()),
+        },
+    )
 
 
 def cached_item(item_id, data_dir, source_id=None, description_parts=()):
@@ -476,6 +646,7 @@ def write_item(
         "attribution": item["license"]["attribution"],
     }
     result["reference"] = reference
+    record_checkpoint_item(result)
     return result
 
 
@@ -510,19 +681,25 @@ def parse_fleurs_tsv(content):
     return rows
 
 
-def select_fleurs_rows(rows, count):
+def select_fleurs_rows(rows, count, offset=0):
     """Pick distinct sentence prompts deterministically in TSV order.
 
     Column 0 is the parallel sentence id, not a speaker id. Selecting one clip
     per sentence avoids near-duplicate references; speaker identity is not
-    available from FLEURS metadata.
+    available from FLEURS metadata. `offset` skips earlier distinct sentences so
+    a dedicated item (for example a composed code-switching clip) can use a
+    different recording than the general read-speech items.
     """
     selected = []
     seen = set()
+    skipped = 0
     for row in rows:
         if row["sentence_id"] in seen:
             continue
         seen.add(row["sentence_id"])
+        if skipped < offset:
+            skipped += 1
+            continue
         selected.append(row)
         if len(selected) == count:
             break
@@ -606,7 +783,9 @@ def acquire_fleurs(source, data_dir):
             f"{revision}/{base}/audio/{config['split']}.tar.gz"
         )
         selected = select_fleurs_rows(
-            parse_fleurs_tsv(fetch_bytes(tsv_url)), wanted
+            parse_fleurs_tsv(fetch_bytes(tsv_url)),
+            wanted,
+            offset=int(config.get("offset", 0)),
         )
         if len(selected) < wanted:
             raise RuntimeError(
@@ -815,6 +994,55 @@ def parse_ami_meeting_segments(archive, meeting):
     return segments, len(members)
 
 
+def read_tar_members(stream, wanted):
+    found = {}
+    with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            name = member.name
+            if name.startswith("./"):
+                name = name[2:]
+            if name not in wanted:
+                continue
+            extracted = archive.extractfile(member)
+            if extracted is not None:
+                found[name] = extracted.read()
+            if len(found) == len(wanted):
+                break
+    return found
+
+
+def fetch_archive_members(urls, wanted):
+    last_error = None
+    for url in urls:
+        def download():
+            with fetch(url) as response:
+                return read_tar_members(response, wanted)
+
+        try:
+            found = _retry_transient_fetch(download, url)
+        except Exception as error:
+            last_error = error
+            print(
+                f"archive mirror {url} failed: {error}; trying next mirror",
+                flush=True,
+            )
+            continue
+        missing = sorted(set(wanted) - set(found))
+        if missing:
+            last_error = RuntimeError(f"archive {url} is missing {missing}")
+            print(
+                f"archive mirror {url} is missing {missing}; trying next mirror",
+                flush=True,
+            )
+            continue
+        return found
+    raise RuntimeError(
+        f"could not fetch archive members from any mirror: {last_error}"
+    )
+
+
 def acquire_ami_full(source, data_dir):
     data_dir = Path(data_dir)
     license_info = license_record(source.get("license"), source["id"])
@@ -845,17 +1073,66 @@ def acquire_ami_full(source, data_dir):
             f"got {actual_sha}"
         )
     archive = zipfile.ZipFile(io.BytesIO(annotations))
+    archive_urls = source.get("audio_archive_urls", [])
+    archive_member_template = source.get("audio_archive_member_template")
+    archive_audio = {}
+    if archive_urls:
+        if not archive_member_template:
+            raise RuntimeError(
+                f"source {source['id']!r} needs audio_archive_member_template "
+                "when audio_archive_urls is set"
+            )
+        missing = [
+            spec for index, spec in enumerate(source["items"]) if cached[index] is None
+        ]
+        if missing:
+            wanted = {
+                archive_member_template.format(meeting=spec["meeting"]): spec["meeting"]
+                for spec in missing
+            }
+            found = fetch_archive_members(archive_urls, set(wanted))
+            archive_audio = {
+                meeting: found[member] for member, meeting in wanted.items()
+            }
+    fallback_templates = [
+        template,
+        *source.get("audio_url_fallbacks", []),
+    ]
     for index, spec in enumerate(source["items"]):
         if cached[index] is not None:
             items.append(cached[index])
             continue
         item_id = spec["id"]
         meeting = spec["meeting"]
-        audio_url = template.format(meeting=meeting)
-        if not audio_url.startswith("https://"):
-            raise RuntimeError(f"AMI audio URL must use https: {audio_url}")
+        if archive_audio:
+            member = archive_member_template.format(meeting=meeting)
+            audio_url = f"{archive_urls[0]}#{member}"
+            raw_audio = archive_audio[meeting]
+        else:
+            audio_url = None
+            raw_audio = None
+            last_error = None
+            for candidate_template in fallback_templates:
+                candidate = candidate_template.format(meeting=meeting)
+                if not candidate.startswith("https://"):
+                    raise RuntimeError(f"AMI audio URL must use https: {candidate}")
+                try:
+                    raw_audio = fetch_bytes(candidate)
+                    audio_url = candidate
+                    break
+                except Exception as error:
+                    last_error = error
+                    print(
+                        f"AMI audio mirror {candidate} failed: {error}; "
+                        "trying next mirror",
+                        flush=True,
+                    )
+            if audio_url is None:
+                raise RuntimeError(
+                    f"all AMI audio mirrors failed for {meeting}: {last_error}"
+                )
         segments, speaker_count = parse_ami_meeting_segments(archive, meeting)
-        channels, rate, pcm, audio = transcode_to_pcm16(fetch_bytes(audio_url))
+        channels, rate, pcm, audio = transcode_to_pcm16(raw_audio)
         seconds = duration_seconds(rate, channels, 2, pcm)
         default_tags = {
             "length": length_label(seconds),
@@ -918,8 +1195,7 @@ def parse_textgrid(content, speaker):
         start = float(match.group(1))
         end = float(match.group(2))
         words = match.group(3).replace('\\"', '"')
-        words = re.sub(r"<UNIN[^>]*>", " ", words)
-        words = re.sub(r"</?UNSURE>", "", words)
+        words = re.sub(r"<[^>]*>", " ", words)
         words = re.sub(r"\s+", " ", words).strip()
         if not words:
             continue
@@ -1239,7 +1515,13 @@ def acquire_primock(source, data_dir):
         default_tags = {
             "length": length_label(seconds),
             "noise": "clean",
-            "extra": {"speech": ["conversation"], "clinical": ["true"]},
+            "extra": {
+                "speech": ["conversation"],
+                "clinical": ["true"],
+                # PriMock57 is performed by actors as mock consultations; no
+                # real patient audio is used.
+                "recording_source": ["acted_mock"],
+            },
         }
         tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
         item = {
@@ -1468,6 +1750,23 @@ def acquire_composed(spec, source_items, source, data_dir):
     repeat = int(spec.get("repeat", 1))
     if repeat < 1:
         raise RuntimeError("composed repeat must be positive")
+    target_split = spec.get("corpus_split", chosen[0]["split"])
+    if any(item["split"] != target_split for item in chosen):
+        raise RuntimeError(
+            f"composed item {spec['id']!r} crosses dev and test splits"
+        )
+    chosen_sessions = {item["session"] for item in chosen}
+    if len(chosen_sessions) == 1:
+        # Reusing one recording (for example repeated meetings) stays in the
+        # source session so uncertainty estimates do not treat it as independent.
+        composed_session = next(iter(chosen_sessions))
+    else:
+        composed_session = spec.get("session")
+        if not composed_session:
+            raise RuntimeError(
+                f"composed item {spec['id']!r} needs a session when joining "
+                "multiple source sessions"
+            )
     sequence = chosen * repeat
     source_ids = [item["id"] for item in sequence]
     description = (
@@ -1534,12 +1833,14 @@ def acquire_composed(spec, source_items, source, data_dir):
         duration_tags.append("over_1h")
     if seconds >= 7200:
         duration_tags.append("over_2h")
-    default_tags = {
-        "length": length_label(seconds),
-        "extra": {"duration": duration_tags},
-    }
+    default_tags = {"length": length_label(seconds)}
+    extra_tags = {}
+    if duration_tags:
+        extra_tags["duration"] = duration_tags
     if spec.get("label_turns"):
-        default_tags["extra"]["speech"] = ["conversation"]
+        extra_tags["speech"] = ["conversation"]
+    if extra_tags:
+        default_tags["extra"] = extra_tags
     tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
 
     item_id = spec["id"]
@@ -1555,8 +1856,8 @@ def acquire_composed(spec, source_items, source, data_dir):
     item = {
         "id": item_id,
         "domain": spec.get("domain", "mixed"),
-        "session": spec["session"],
-        "split": spec.get("corpus_split", "test"),
+        "session": composed_session,
+        "split": target_split,
         "origin": "composed",
         "source_id": source["id"],
         "speaker_count": speaker_count,
@@ -1581,6 +1882,105 @@ def acquire_composed(spec, source_items, source, data_dir):
         variants=variants,
         reference_external=spec.get(
             "reference_external", source.get("reference_external", False)
+        ),
+        reference_url=spec.get("reference_url", source.get("reference_url")),
+    )
+
+
+def acquire_derived(spec, source_items, source, data_dir):
+    data_dir = Path(data_dir)
+    source_item_id = spec["item_id"]
+    source_item = next(
+        (item for item in source_items if item["id"] == source_item_id), None
+    )
+    if source_item is None:
+        raise RuntimeError(
+            f"derived item {spec['id']!r} references unknown source item "
+            f"{source_item_id!r}"
+        )
+    transform_name = spec.get("transform")
+    transform = resolve_transform(transform_name)
+    split = spec.get("corpus_split", source_item["split"])
+    if source_item["split"] != split:
+        raise RuntimeError(
+            f"derived item {spec['id']!r} would move {source_item_id!r} "
+            "across dev and test splits"
+        )
+    cached = cached_item(
+        spec["id"],
+        data_dir,
+        source_id=source["id"],
+        description_parts=(
+            f"derived {transform_name} audio from {source_item_id}",
+            "human-verified reference from source",
+        ),
+    )
+    if cached is not None:
+        return cached
+    audio = transform_audio(
+        (data_dir / source_item["audio"]["path"]).read_bytes(), transform_name
+    )
+    segments = copy.deepcopy(reference_segments(source_item, data_dir))
+    tags = merge_tags(
+        source_item.get("tags"),
+        {"noise": transform["noise"]},
+        spec.get("tags"),
+    )
+    extra = copy.deepcopy(tags.get("extra", {}))
+    for key, values in transform.get("extra", {}).items():
+        bucket = extra.setdefault(key, [])
+        for value in values:
+            if value not in bucket:
+                bucket.append(value)
+    for key, values in spec.get("extra_tags", {}).items():
+        bucket = extra.setdefault(key, [])
+        for value in values:
+            if value not in bucket:
+                bucket.append(value)
+    derived_from = extra.setdefault("derived_from", [])
+    if source_item_id not in derived_from:
+        derived_from.append(source_item_id)
+    derivation = extra.setdefault("derivation", [])
+    if transform["derivation"] not in derivation:
+        derivation.append(transform["derivation"])
+    tags["extra"] = extra
+    item_id = spec["id"]
+    description = (
+        f"{transform['description']} applied to source item {source_item_id}; "
+        f"{source_item.get('source', {}).get('description', '')}"
+    ).strip()
+    license_info = copy.deepcopy(
+        source_item.get("license") or license_record(source.get("license"), source["id"])
+    )
+    item = {
+        "id": item_id,
+        "domain": spec.get("domain", source_item.get("domain", "misc")),
+        "session": source_item["session"],
+        "split": split,
+        "origin": "composed",
+        "source_id": source["id"],
+        "speaker_count": source_item.get("speaker_count"),
+        "tags": tags,
+        "audio": {"path": f"audio/{item_id}.wav"},
+        "source": {
+            "description": description,
+            "url": source_item.get("source", {}).get(
+                "url", source.get("url", "")
+            ),
+        },
+        "license": license_info,
+        "reference": {"kind": "human_verified", "segments": segments},
+    }
+    if spec.get("allowed_uses") is not None:
+        item["allowed_uses"] = spec["allowed_uses"]
+    return write_item(
+        data_dir,
+        audio,
+        item,
+        variants=[*source.get("variants", []), *spec.get("variants", [])],
+        reference_external=spec.get(
+            "reference_external",
+            "file" in source_item.get("reference", {}),
         ),
         reference_url=spec.get("reference_url", source.get("reference_url")),
     )
@@ -1710,8 +2110,13 @@ def category_matches(item, category, data_dir=None):
         return bool({"over_1h", "over_2h"} & set(extra.get("duration") or []))
     if category == "long_over_2h":
         return "over_2h" in (extra.get("duration") or [])
-    if category in ("clean", "noisy", "distant"):
-        return tags.get("noise") == category
+    if category in ("clean", "noisy", "distant", "speakerphone"):
+        if tags.get("noise") == category:
+            return True
+        return category == "speakerphone" and any(
+            "speakerphone" in str(value).lower()
+            for value in extra.get("microphone") or []
+        )
     if category == "code_switching":
         if item.get("domain") == "mixed":
             return True
@@ -1797,6 +2202,13 @@ def validate_generated_manifest(manifest, data_dir=None):
             raise RuntimeError(
                 f"item {item_id!r} reference is not human_verified"
             )
+        for key, values in ((item.get("tags") or {}).get("extra") or {}).items():
+            if not key.strip() or not values or any(
+                not str(value).strip() for value in values
+            ):
+                raise RuntimeError(
+                    f"item {item_id!r} has an invalid extra tag {key!r}"
+                )
         segments = _resolved_segments(item, data_dir)
         if not segments:
             raise RuntimeError(f"item {item_id!r} has no reference segments")
@@ -1811,6 +2223,18 @@ def validate_generated_manifest(manifest, data_dir=None):
                     f"item {item_id!r} has {item.get('speaker_count')} "
                     "speakers but lacks speaker turns"
                 )
+        if item.get("domain") in ("therapy", "clinical", "medical"):
+            extra = item.get("tags", {}).get("extra", {}) or {}
+            sources = {
+                value
+                for key in ("recording_source", "audio_origin", "consent")
+                for value in (extra.get(key) or [])
+            }
+            if not sources & ALLOWED_THERAPY_SOURCES:
+                raise RuntimeError(
+                    f"item {item_id!r} therapy-style audio must be synthetic, "
+                    "acted, or explicitly permitted"
+                )
 
 
 ADAPTERS = {
@@ -1823,7 +2247,7 @@ ADAPTERS = {
 }
 
 
-def build_manifest(spec, data_dir, existing_manifest=None):
+def build_manifest(spec, data_dir, existing_manifest=None, checkpoint_path=None):
     data_dir = Path(data_dir)
     sources_by_id = validate_sources(spec)
     if "targets" in spec:
@@ -1831,6 +2255,7 @@ def build_manifest(spec, data_dir, existing_manifest=None):
     items_by_source = {}
     items = []
     set_existing_manifest(existing_manifest)
+    set_checkpoint(checkpoint_path, spec.get("corpus_version"), existing_manifest)
     try:
         for source in spec["sources"]:
             adapter_name = source["adapter"]
@@ -1858,8 +2283,24 @@ def build_manifest(spec, data_dir, existing_manifest=None):
             )
             items.append(item)
             print(f"composed {item['id']}")
+
+        for derived in spec.get("derived", []):
+            source_id = derived.get("source_id")
+            if source_id not in sources_by_id:
+                raise RuntimeError(
+                    f"derived item {derived.get('id')!r} needs a known source_id"
+                )
+            item = acquire_derived(
+                derived,
+                items_by_source.get(source_id, []),
+                sources_by_id[source_id],
+                data_dir,
+            )
+            items.append(item)
+            print(f"derived {item['id']}")
     finally:
         set_existing_manifest(None)
+        set_checkpoint(None, None)
 
     for item in items:
         validate_item_uses(item, sources_by_id)
@@ -1920,15 +2361,28 @@ def main():
 
     require_data_dir_outside_repo(data_dir, repo)
     data_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = data_dir / f".{spec['corpus_version']}-checkpoint.json"
     existing = None
     if manifest_path.is_file():
         existing = json.loads(manifest_path.read_text())
-    manifest = build_manifest(spec, data_dir, existing_manifest=existing)
+    elif checkpoint_path.is_file():
+        checkpoint = json.loads(checkpoint_path.read_text())
+        if checkpoint.get("version") == spec["corpus_version"]:
+            existing = checkpoint
+            print(f"resuming from checkpoint {checkpoint_path}")
+    manifest = build_manifest(
+        spec,
+        data_dir,
+        existing_manifest=existing,
+        checkpoint_path=checkpoint_path,
+    )
     count = verify_manifest_assets(manifest, data_dir)
     write_manifest(manifest_path, manifest)
     report = coverage_report_for(spec, manifest, data_dir)
     if report is not None and spec.get("coverage_report_path"):
         write_json_atomic(repo / spec["coverage_report_path"], report)
+    if checkpoint_path.is_file():
+        checkpoint_path.unlink()
     print(f"verified {count} item file set(s)")
 
 

@@ -20,6 +20,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use crate::clustering::{cluster_constrained, unique_speaker_count};
+use sap_processing::diarization::DiarizationBackend;
+use sap_processing::{AudioInput, DiarizationTurn as BackendTurn, TranscribePolicy};
 
 /// Maximum accepted audio request body size, large enough for a 3-hour
 /// 16 kHz mono PCM16 WAV recording (~346 MB).
@@ -117,13 +119,17 @@ pub trait SpeakerEmbedder: Send + Sync {
 /// sherpa-onnx 3D-Speaker embedding extractor.
 pub struct SherpaEmbedder {
     model_path: String,
+    num_threads: i32,
 }
 
 impl SherpaEmbedder {
     /// Creates an extractor using the model at `model_path`.
     #[must_use]
-    pub fn new(model_path: String) -> Self {
-        Self { model_path }
+    pub fn new(model_path: String, num_threads: i32) -> Self {
+        Self {
+            model_path,
+            num_threads,
+        }
     }
 }
 
@@ -131,10 +137,13 @@ impl SherpaEmbedder {
 impl SpeakerEmbedder for SherpaEmbedder {
     async fn embed(&self, samples: &[f32], sample_rate: u32) -> Result<Vec<f32>, String> {
         let model_path = self.model_path.clone();
+        let num_threads = self.num_threads;
         let samples = samples.to_vec();
-        tokio::task::spawn_blocking(move || extract_embedding(&model_path, &samples, sample_rate))
-            .await
-            .map_err(|error| format!("embedding task failed: {error}"))?
+        tokio::task::spawn_blocking(move || {
+            extract_embedding(&model_path, &samples, sample_rate, num_threads)
+        })
+        .await
+        .map_err(|error| format!("embedding task failed: {error}"))?
     }
 }
 
@@ -142,9 +151,11 @@ fn extract_embedding(
     model_path: &str,
     samples: &[f32],
     sample_rate: u32,
+    num_threads: i32,
 ) -> Result<Vec<f32>, String> {
     let config = sherpa_onnx::SpeakerEmbeddingExtractorConfig {
         model: Some(model_path.to_owned()),
+        num_threads,
         ..Default::default()
     };
     let extractor = sherpa_onnx::SpeakerEmbeddingExtractor::create(&config)
@@ -174,7 +185,8 @@ pub trait Diarizer: Send + Sync {
     /// Returns an error string if diarization fails.
     async fn diarize(
         &self,
-        samples: &[f32],
+        samples: Vec<f32>,
+        sample_rate: u32,
         min_speakers: Option<u32>,
         max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String>;
@@ -228,14 +240,24 @@ impl SherpaDiarizer {
     }
 }
 
-#[async_trait]
-impl Diarizer for SherpaDiarizer {
-    async fn diarize(
+impl SherpaDiarizer {
+    fn diarize_sync(
         &self,
         samples: &[f32],
         min_speakers: Option<u32>,
         max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
+        if min_speakers == Some(1) && max_speakers == Some(1) {
+            let duration = samples.len() as f64 / 16_000.0;
+            if duration <= 0.0 {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![DiarizationTurn {
+                start: 0.0,
+                end: duration,
+                speaker: "speaker_00".to_owned(),
+            }]);
+        }
         match (min_speakers, max_speakers) {
             // No bounds: one fully automatic pass.
             (None, None) => Ok(self.run(samples, -1)?.0),
@@ -254,6 +276,125 @@ impl Diarizer for SherpaDiarizer {
     }
 }
 
+#[async_trait]
+impl Diarizer for SherpaDiarizer {
+    async fn diarize(
+        &self,
+        samples: Vec<f32>,
+        _sample_rate: u32,
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
+    ) -> Result<Vec<DiarizationTurn>, String> {
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let diarizer = SherpaDiarizer::new(config);
+            diarizer.diarize_sync(&samples, min_speakers, max_speakers)
+        })
+        .await
+        .map_err(|error| format!("diarization task failed: {error}"))?
+    }
+}
+
+/// Adapts a pluggable backend to the service diarizer interface.
+pub struct BackendDiarizer {
+    backend: Arc<dyn DiarizationBackend>,
+}
+
+impl BackendDiarizer {
+    /// Wraps a diarization backend.
+    #[must_use]
+    pub fn new(backend: Arc<dyn DiarizationBackend>) -> Self {
+        Self { backend }
+    }
+}
+
+#[async_trait]
+impl Diarizer for BackendDiarizer {
+    async fn diarize(
+        &self,
+        samples: Vec<f32>,
+        sample_rate: u32,
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
+    ) -> Result<Vec<DiarizationTurn>, String> {
+        let wav = encode_wav(&samples, sample_rate)?;
+        let policy = TranscribePolicy {
+            min_speakers,
+            max_speakers,
+            ..TranscribePolicy::default()
+        };
+        let output = self
+            .backend
+            .diarize(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &policy,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(output.turns.into_iter().map(turn_to_service).collect())
+    }
+}
+
+/// Adapts a pluggable backend to the service embedding interface.
+pub struct BackendSpeakerEmbedder {
+    backend: Arc<dyn DiarizationBackend>,
+}
+
+impl BackendSpeakerEmbedder {
+    /// Wraps a diarization backend.
+    #[must_use]
+    pub fn new(backend: Arc<dyn DiarizationBackend>) -> Self {
+        Self { backend }
+    }
+}
+
+#[async_trait]
+impl SpeakerEmbedder for BackendSpeakerEmbedder {
+    async fn embed(&self, samples: &[f32], sample_rate: u32) -> Result<Vec<f32>, String> {
+        let wav = encode_wav(samples, sample_rate)?;
+        self.backend
+            .embed(AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            })
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn turn_to_service(turn: BackendTurn) -> DiarizationTurn {
+    DiarizationTurn {
+        start: turn.start_ms as f64 / 1000.0,
+        end: turn.end_ms as f64 / 1000.0,
+        speaker: turn.speaker,
+    }
+}
+
+fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = Vec::new();
+    let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)
+        .map_err(|error| format!("cannot encode wav: {error}"))?;
+    for sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+        writer
+            .write_sample(value)
+            .map_err(|error| format!("cannot encode wav: {error}"))?;
+    }
+    writer
+        .finalize()
+        .map_err(|error| format!("cannot encode wav: {error}"))?;
+    Ok(bytes)
+}
+
 /// Mock diarizer that returns fixed turns for testing.
 #[derive(Debug, Clone, Default)]
 pub struct MockDiarizer;
@@ -262,7 +403,8 @@ pub struct MockDiarizer;
 impl Diarizer for MockDiarizer {
     async fn diarize(
         &self,
-        _samples: &[f32],
+        _samples: Vec<f32>,
+        _sample_rate: u32,
         _min_speakers: Option<u32>,
         _max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
@@ -379,10 +521,23 @@ pub async fn diarize(
         .and_then(|v| v.parse::<u32>().ok());
 
     let samples = decode_audio_16k(&body).await?;
+    if min_speakers == Some(1) && max_speakers == Some(1) {
+        let duration = samples.len() as f64 / 16_000.0;
+        let turns = if duration <= 0.0 {
+            Vec::new()
+        } else {
+            vec![DiarizationTurn {
+                start: 0.0,
+                end: duration,
+                speaker: "speaker_00".to_owned(),
+            }]
+        };
+        return Ok(Json(DiarizeResponse { turns }));
+    }
 
     let turns = state
         .diarizer
-        .diarize(&samples, min_speakers, max_speakers)
+        .diarize(samples, 16_000, min_speakers, max_speakers)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -488,11 +643,12 @@ mod tests {
         impl Diarizer for SampleRecorder {
             async fn diarize(
                 &self,
-                samples: &[f32],
+                samples: Vec<f32>,
+                _sample_rate: u32,
                 _min_speakers: Option<u32>,
                 _max_speakers: Option<u32>,
             ) -> Result<Vec<DiarizationTurn>, String> {
-                *self.samples.lock().unwrap() = Some(samples.to_vec());
+                *self.samples.lock().unwrap() = Some(samples);
                 Ok(Vec::new())
             }
         }
@@ -580,13 +736,47 @@ mod tests {
     impl Diarizer for RecordingDiarizer {
         async fn diarize(
             &self,
-            _samples: &[f32],
+            _samples: Vec<f32>,
+            _sample_rate: u32,
             min_speakers: Option<u32>,
             max_speakers: Option<u32>,
         ) -> Result<Vec<DiarizationTurn>, String> {
             *self.seen.lock().unwrap() = Some((min_speakers, max_speakers));
             Ok(vec![])
         }
+    }
+
+    #[tokio::test]
+    async fn diarize_short_circuits_known_single_speaker_audio() {
+        let state = state(Arc::new(MockDiarizer));
+        let wav = make_test_wav();
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Min-Speakers", "1".parse().unwrap());
+        headers.insert("X-Max-Speakers", "1".parse().unwrap());
+        let response = diarize(State(state), headers, Bytes::from(wav))
+            .await
+            .unwrap();
+        assert_eq!(response.0.turns.len(), 1);
+        assert_eq!(response.0.turns[0].speaker, "speaker_00");
+        assert_eq!(response.0.turns[0].start, 0.0);
+        assert!((response.0.turns[0].end - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn sherpa_single_speaker_short_circuit_uses_audio_duration() {
+        let diarizer = SherpaDiarizer::new(Default::default());
+        let turns = diarizer
+            .diarize_sync(&vec![0.0; 16_000], Some(1), Some(1))
+            .unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].speaker, "speaker_00");
+        assert!((turns[0].end - 1.0).abs() < 0.001);
+        assert!(
+            diarizer
+                .diarize_sync(&[], Some(1), Some(1))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

@@ -34,7 +34,14 @@ impl Transcriber for FakeLive {
                 text: "hey there".into(),
                 speaker: None,
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }
@@ -75,10 +82,12 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         .mount(&tts)
         .await;
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLive)),
         pipeline: None,
@@ -95,6 +104,8 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         ))),
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -123,11 +134,14 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav_bytes());
     socket.send(Message::binary(frame)).await.unwrap();
 
+    let mut saw_transcript = false;
     let mut saw_wake = false;
     let mut saw_assistant = false;
     let mut saw_audio = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::time::Instant::now() < deadline && !(saw_wake && saw_assistant && saw_audio) {
+    while std::time::Instant::now() < deadline
+        && !(saw_transcript && saw_wake && saw_assistant && saw_audio)
+    {
         let message = tokio::time::timeout(Duration::from_millis(500), socket.next())
             .await
             .ok()
@@ -137,6 +151,11 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
             Some(Message::Text(text)) => {
                 let value: serde_json::Value = serde_json::from_str(&text).unwrap();
                 match value["type"].as_str() {
+                    Some("transcript") => {
+                        assert_eq!(value["stream_id"], 0);
+                        assert_eq!(value["channel_index"], 0);
+                        saw_transcript = true;
+                    }
                     Some("wake_detected") => saw_wake = true,
                     Some("assistant_text") => {
                         assert_eq!(value["text"], "Hello back");
@@ -153,8 +172,8 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         }
     }
     assert!(
-        saw_wake && saw_assistant && saw_audio,
-        "{saw_wake} {saw_assistant} {saw_audio}"
+        saw_transcript && saw_wake && saw_assistant && saw_audio,
+        "{saw_transcript} {saw_wake} {saw_assistant} {saw_audio}"
     );
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;

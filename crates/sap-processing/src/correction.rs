@@ -308,10 +308,18 @@ mod tests {
                             end_ms: utterance_index as u64 * 1000 + word_index as u64 * 100 + 100,
                             text: (*word).to_owned(),
                             confidence: None,
+                            estimated: false,
                         })
                         .collect(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 })
                 .collect(),
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -330,13 +338,21 @@ mod tests {
                     end_ms: 100,
                     text: (*word).to_owned(),
                     confidence: None,
+                    estimated: false,
                 })
                 .collect(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
         };
         Transcript {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -425,7 +441,14 @@ mod tests {
                 text: "helo world".into(),
                 speaker: None,
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate(&["hello", "world"]));
         assert_eq!(spans.len(), 1);

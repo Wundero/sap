@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_processing::{
-    BackendRegistry, CompliancePolicy, ModelRegistry, PipelineSpec, S3WeightConfig,
-    ValidatedPipeline,
+    ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
+    S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -16,17 +16,21 @@ pub struct Config {
     pub auth_mode: crate::auth::AuthMode,
     pub oidc: Option<crate::auth::OidcConfig>,
     pub audio_stores: AudioStoreRegistry,
+    pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
     pub worker: bool,
     pub asr_url: Option<String>,
     pub asr_primary_url: Option<String>,
     pub asr_tertiary_url: Option<String>,
+    pub live_models: sap_processing::StreamingModelConfig,
     pub asr_primary_weight: f32,
     pub asr_secondary_weight: f32,
     pub asr_tertiary_weight: f32,
     pub asr_window_ms: u64,
-    pub diarization_url: Option<String>,
+    pub qa_flag_threshold: f64,
+    pub diarization: Option<DiarizationBackendConfig>,
     pub embedding_url: Option<String>,
+    pub embedding_model: Option<String>,
     pub tts_primary_url: Option<String>,
     pub tts_fallback_url: Option<String>,
     pub tts_default_voice: String,
@@ -45,6 +49,117 @@ pub struct Config {
     pub log_filter: Option<String>,
     pub log_format: String,
     pub model_pipeline: Option<ModelPipelineConfig>,
+    pub compliance: DeploymentCompliance,
+    pub audit: AuditConfig,
+    pub cluster: Option<ClusterConfig>,
+}
+
+/// Cluster membership and placement settings for this node.
+#[derive(Debug, Clone)]
+pub struct ClusterConfig {
+    /// Gossip topic shared by the cluster.
+    pub topic: String,
+    /// Static seed peers (`node_id` or `node_id@addr`).
+    pub seeds: Vec<String>,
+    /// DNS TXT record names used for platform discovery.
+    pub discovery_dns: Vec<String>,
+    /// Explicitly admitted peer node ids.
+    pub allowed_peers: Vec<String>,
+    /// Shared join secret for nodes not in `allowed_peers`.
+    pub secret: Option<String>,
+    /// Optional stable iroh endpoint secret key.
+    pub key: Option<String>,
+    /// Whether iroh relay servers are disabled.
+    pub relay_disabled: bool,
+    /// Optional local iroh bind address.
+    pub bind: Option<SocketAddr>,
+    /// Peer heartbeat interval in milliseconds.
+    pub heartbeat_ms: u64,
+    /// Platform discovery refresh interval in milliseconds.
+    pub discovery_interval_ms: u64,
+    /// Peer liveness timeout in milliseconds.
+    pub peer_timeout_ms: u64,
+}
+
+/// Default model audit retention: six years.
+pub const DEFAULT_AUDIT_RETENTION_SECONDS: u64 = 6 * 365 * 24 * 60 * 60;
+
+/// Model audit retention and export sink configuration.
+#[derive(Debug, Clone)]
+pub struct AuditConfig {
+    /// Retention period for audit records and delivered outbox rows.
+    pub retention_seconds: u64,
+    /// Configured export sinks fed through the transactional outbox.
+    pub sinks: Vec<AuditSinkConfig>,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            retention_seconds: DEFAULT_AUDIT_RETENTION_SECONDS,
+            sinks: Vec::new(),
+        }
+    }
+}
+
+impl AuditConfig {
+    /// Returns configured sink names exported in the outbox.
+    #[must_use]
+    pub fn sink_names(&self) -> Vec<String> {
+        self.sinks
+            .iter()
+            .map(AuditSinkConfig::name)
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// One configured audit export sink.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuditSinkConfig {
+    /// AWS CloudTrail Lake partner ingestion (`PutAuditEvents`).
+    CloudtrailLake {
+        /// Unique sink name written to outbox rows.
+        name: String,
+        /// CloudTrail Lake data API endpoint, for example `https://cloudtrail-data.us-east-1.amazonaws.com`.
+        endpoint: String,
+        /// AWS region used for SigV4 signing.
+        region: String,
+        /// CloudTrail Lake channel ARN.
+        channel_arn: String,
+        /// Required external id for the channel integration.
+        external_id: String,
+        /// AWS access key id; falls back to `AWS_ACCESS_KEY_ID`.
+        #[serde(default)]
+        access_key_id: Option<String>,
+        /// AWS secret access key; falls back to `AWS_SECRET_ACCESS_KEY`.
+        #[serde(default)]
+        secret_access_key: Option<String>,
+        /// Optional AWS session token; falls back to `AWS_SESSION_TOKEN`.
+        #[serde(default)]
+        session_token: Option<String>,
+    },
+    /// Generic HTTPS webhook that receives audit record JSON.
+    Webhook {
+        /// Unique sink name written to outbox rows.
+        name: String,
+        /// Destination URL.
+        url: String,
+        /// Optional bearer token sent in the Authorization header.
+        #[serde(default)]
+        bearer_token: Option<String>,
+    },
+}
+
+impl AuditSinkConfig {
+    /// Returns the configured sink name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::CloudtrailLake { name, .. } | Self::Webhook { name, .. } => name,
+        }
+    }
 }
 
 /// Validated model registry and pipeline configuration for this node.
@@ -66,6 +181,31 @@ pub struct ModelPipelineConfig {
     pub window_ms: u64,
 }
 
+/// Diarization backend selected in configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DiarizationBackendConfig {
+    /// Existing HTTP diarization service using the `/diarize` protocol.
+    Http {
+        /// Base URL of the service.
+        url: String,
+    },
+    /// In-process speakrs backend with chunking for long recordings.
+    Speakrs {
+        /// Directory containing the pinned speakrs model files.
+        model_dir: PathBuf,
+        /// `cpu`, `cuda`, `cuda-fast`, `coreml`, `coreml-fast`, or `migraphx`.
+        execution_mode: String,
+        /// Maximum audio per speakrs run in seconds.
+        max_chunk_seconds: u64,
+        /// Overlap context past each chunk boundary in seconds.
+        overlap_seconds: u64,
+        /// AHC merge threshold passed to speakrs.
+        ahc_threshold: f32,
+        /// Minimum cosine similarity for matching speakers across chunks.
+        cross_chunk_threshold: f32,
+    },
+}
+
 #[derive(Default, Deserialize)]
 struct FileConfig {
     #[serde(default)]
@@ -75,9 +215,13 @@ struct FileConfig {
     #[serde(default)]
     audio: AudioConfig,
     #[serde(default)]
+    speaker_sources: crate::speaker_sources::SpeakerSourcesConfig,
+    #[serde(default)]
     worker: WorkerConfig,
     #[serde(default)]
     embedding: EmbeddingConfig,
+    #[serde(default)]
+    diarization: DiarizationFileConfig,
     #[serde(default)]
     tts: TtsConfig,
     #[serde(default)]
@@ -89,8 +233,32 @@ struct FileConfig {
     #[serde(default)]
     logging: LoggingConfig,
     #[serde(default)]
+    live: LiveConfigFile,
+    #[serde(default)]
     models: ModelsConfig,
+    #[serde(default)]
+    compliance: ComplianceConfig,
+    #[serde(default)]
+    audit: AuditFileConfig,
     pipeline: Option<PipelineSpec>,
+    #[serde(default)]
+    cluster: ClusterFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct ClusterFileConfig {
+    enabled: Option<bool>,
+    topic: Option<String>,
+    seeds: Option<Vec<String>>,
+    discovery_dns: Option<Vec<String>>,
+    allowed_peers: Option<Vec<String>>,
+    secret: Option<String>,
+    key: Option<String>,
+    relay: Option<String>,
+    bind: Option<String>,
+    heartbeat_ms: Option<u64>,
+    discovery_interval_ms: Option<u64>,
+    peer_timeout_ms: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -140,6 +308,19 @@ enum DestinationConfig {
 #[derive(Default, Deserialize)]
 struct EmbeddingConfig {
     url: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct DiarizationFileConfig {
+    backend: Option<String>,
+    url: Option<String>,
+    model_dir: Option<PathBuf>,
+    execution_mode: Option<String>,
+    max_chunk_seconds: Option<u64>,
+    overlap_seconds: Option<u64>,
+    ahc_threshold: Option<f32>,
+    cross_chunk_threshold: Option<f32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -175,6 +356,28 @@ struct LoggingConfig {
 }
 
 #[derive(Default, Deserialize)]
+struct LiveConfigFile {
+    fallback_url: Option<String>,
+    #[serde(default)]
+    fast_languages: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct AuditFileConfig {
+    retention_seconds: Option<u64>,
+    #[serde(default)]
+    sinks: Vec<AuditSinkConfig>,
+}
+
+#[derive(Default, Deserialize)]
+struct ComplianceConfig {
+    default_level: Option<String>,
+    #[serde(alias = "max_level", alias = "loosest_allowed_level")]
+    loosest_level: Option<String>,
+    require_override_reason: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
     asr_primary_url: Option<String>,
@@ -183,6 +386,7 @@ struct WorkerConfig {
     asr_secondary_weight: Option<f32>,
     asr_tertiary_weight: Option<f32>,
     asr_window_ms: Option<u64>,
+    qa_flag_threshold: Option<f64>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
@@ -251,15 +455,10 @@ impl Config {
         if !api && !worker {
             return Err("roles must include api and/or worker".into());
         }
-        let embedding_url = std::env::var("SAP_EMBEDDING_URL")
-            .ok()
-            .or(file.embedding.url);
-        let tts_primary_url = std::env::var("SAP_TTS_PRIMARY_URL")
-            .ok()
-            .or(file.tts.primary_url);
-        let tts_fallback_url = std::env::var("SAP_TTS_FALLBACK_URL")
-            .ok()
-            .or(file.tts.fallback_url);
+        let embedding_url = env_nonempty("SAP_EMBEDDING_URL").or(file.embedding.url);
+        let embedding_model = env_nonempty("SAP_EMBEDDING_MODEL").or(file.embedding.model);
+        let tts_primary_url = env_nonempty("SAP_TTS_PRIMARY_URL").or(file.tts.primary_url);
+        let tts_fallback_url = env_nonempty("SAP_TTS_FALLBACK_URL").or(file.tts.fallback_url);
         let tts_default_voice = std::env::var("SAP_TTS_DEFAULT_VOICE")
             .ok()
             .or(file.tts.default_voice)
@@ -316,13 +515,10 @@ impl Config {
         if rolling_correction_concurrency == 0 {
             return Err("rolling correction concurrency must be at least 1".into());
         }
-        let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
-        let asr_primary_url = std::env::var("SAP_ASR_PRIMARY_URL")
-            .ok()
-            .or(file.worker.asr_primary_url);
-        let asr_tertiary_url = std::env::var("SAP_ASR_TERTIARY_URL")
-            .ok()
-            .or(file.worker.asr_tertiary_url);
+        let asr_url = env_nonempty("SAP_ASR_URL").or(file.worker.asr_url);
+        let asr_primary_url = env_nonempty("SAP_ASR_PRIMARY_URL").or(file.worker.asr_primary_url);
+        let asr_tertiary_url =
+            env_nonempty("SAP_ASR_TERTIARY_URL").or(file.worker.asr_tertiary_url);
         let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
             .or(file.worker.asr_primary_weight)
             .unwrap_or(1.0);
@@ -335,15 +531,69 @@ impl Config {
         let asr_window_ms = env_parse("SAP_ASR_WINDOW_MS")?
             .or(file.worker.asr_window_ms)
             .unwrap_or(30_000);
-        let diarization_url = std::env::var("SAP_DIARIZATION_URL")
-            .ok()
-            .or(file.worker.diarization_url);
+        let qa_flag_threshold = env_parse("SAP_QA_FLAG_THRESHOLD")?
+            .or(file.worker.qa_flag_threshold)
+            .unwrap_or(0.7);
+        if !qa_flag_threshold.is_finite() || !(0.0..=1.0).contains(&qa_flag_threshold) {
+            return Err(
+                "SAP_QA_FLAG_THRESHOLD/worker.qa_flag_threshold must be between 0 and 1".into(),
+            );
+        }
+        let diarization_backend = env_nonempty("SAP_DIARIZATION_BACKEND")
+            .or(file.diarization.backend)
+            .unwrap_or_else(|| "http".into());
+        let diarization = match diarization_backend.trim().to_ascii_lowercase().as_str() {
+            "http" | "onnx" | "sherpa" => env_nonempty("SAP_DIARIZATION_URL")
+                .or(file.diarization.url)
+                .or(file.worker.diarization_url)
+                .map(|url| DiarizationBackendConfig::Http { url }),
+            "speakrs" => {
+                let model_dir = env_nonempty("SAP_SPEAKRS_MODEL_DIR")
+                    .map(PathBuf::from)
+                    .or(file.diarization.model_dir)
+                    .ok_or(
+                        "SAP_SPEAKRS_MODEL_DIR or diarization.model_dir is required when diarization.backend = 'speakrs'",
+                    )?;
+                let execution_mode = env_nonempty("SAP_SPEAKRS_MODE")
+                    .or(file.diarization.execution_mode)
+                    .unwrap_or_else(|| "cpu".into());
+                let max_chunk_seconds = env_parse::<u64>("SAP_DIARIZATION_MAX_CHUNK_SECONDS")?
+                    .or(file.diarization.max_chunk_seconds)
+                    .unwrap_or(1_800);
+                let overlap_seconds = env_parse::<u64>("SAP_DIARIZATION_OVERLAP_SECONDS")?
+                    .or(file.diarization.overlap_seconds)
+                    .unwrap_or(10);
+                let ahc_threshold = env_parse::<f32>("SAP_DIARIZATION_AHC_THRESHOLD")?
+                    .or(file.diarization.ahc_threshold)
+                    .unwrap_or(0.6);
+                let cross_chunk_threshold =
+                    env_parse::<f32>("SAP_DIARIZATION_CROSS_CHUNK_THRESHOLD")?
+                        .or(file.diarization.cross_chunk_threshold)
+                        .unwrap_or(0.6);
+                Some(DiarizationBackendConfig::Speakrs {
+                    model_dir,
+                    execution_mode,
+                    max_chunk_seconds,
+                    overlap_seconds,
+                    ahc_threshold,
+                    cross_chunk_threshold,
+                })
+            }
+            other => {
+                return Err(format!(
+                    "unknown SAP_DIARIZATION_BACKEND/diarization.backend: {other}"
+                ));
+            }
+        };
+        let compliance = build_compliance(file.compliance)?;
+        let audit = build_audit(file.audit)?;
         let model_pipeline = build_model_pipeline(
             file.models,
             file.pipeline,
             config_dir.as_deref(),
             asr_window_ms,
         )?;
+        let cluster = build_cluster_config(file.cluster)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -355,23 +605,42 @@ impl Config {
                     .into(),
             );
         }
+        let speaker_sources = crate::speaker_sources::build_registry(file.speaker_sources)?;
+        let live_fallback_url = std::env::var("SAP_LIVE_FALLBACK_URL")
+            .ok()
+            .or_else(|| std::env::var("SAP_LIVE_MODEL_URL").ok())
+            .filter(|value| !value.trim().is_empty())
+            .or(file.live.fallback_url)
+            .filter(|value| !value.trim().is_empty());
+        let mut live_fast_languages = normalize_fast_languages(file.live.fast_languages);
+        if let Ok(value) = std::env::var("SAP_LIVE_FAST_LANGUAGES") {
+            live_fast_languages.extend(parse_live_fast_languages(&value)?);
+        }
+        let live_models = sap_processing::StreamingModelConfig {
+            fallback_url: live_fallback_url,
+            fast_languages: live_fast_languages.into_iter().collect(),
+        };
         Ok(Self {
             database_url,
             bind,
             auth_mode,
             oidc,
             audio_stores: build_stores(file.audio)?,
+            speaker_sources,
             api,
             worker,
             asr_url,
             asr_primary_url,
             asr_tertiary_url,
+            live_models,
             asr_primary_weight,
             asr_secondary_weight,
             asr_tertiary_weight,
             asr_window_ms,
-            diarization_url,
+            qa_flag_threshold,
+            diarization,
             embedding_url,
+            embedding_model,
             tts_primary_url,
             tts_fallback_url,
             tts_default_voice,
@@ -393,8 +662,288 @@ impl Config {
             log_filter,
             log_format,
             model_pipeline,
+            compliance,
+            audit,
+            cluster,
         })
     }
+}
+
+fn build_audit(config: AuditFileConfig) -> Result<AuditConfig, String> {
+    let retention_seconds = env_parse("SAP_AUDIT_RETENTION_SECONDS")?
+        .or(config.retention_seconds)
+        .unwrap_or(DEFAULT_AUDIT_RETENTION_SECONDS);
+    let mut names = std::collections::HashSet::new();
+    for sink in &config.sinks {
+        let name = sink.name();
+        if name.trim().is_empty() {
+            return Err("audit sink name must not be empty".into());
+        }
+        if !names.insert(name.to_owned()) {
+            return Err(format!("duplicate audit sink name '{name}'"));
+        }
+        match sink {
+            AuditSinkConfig::Webhook { url, .. } => {
+                if !url.starts_with("https://") {
+                    return Err(format!("audit webhook sink '{name}' must use https://"));
+                }
+            }
+            AuditSinkConfig::CloudtrailLake {
+                endpoint,
+                region,
+                channel_arn,
+                external_id,
+                ..
+            } => {
+                let endpoint = url::Url::parse(endpoint).map_err(|error| {
+                    format!("audit cloudtrail_lake sink '{name}' has invalid endpoint: {error}")
+                })?;
+                if endpoint.scheme() != "https" {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' endpoint must use https://"
+                    ));
+                }
+                if region.trim().is_empty() {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' requires a non-empty region"
+                    ));
+                }
+                if !channel_arn.starts_with("arn:")
+                    || !channel_arn.contains(":cloudtrail:")
+                    || !channel_arn.contains(":channel/")
+                {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' channel_arn must be a CloudTrail channel ARN"
+                    ));
+                }
+                if external_id.trim().is_empty() {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' requires a non-empty external_id"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(AuditConfig {
+        retention_seconds,
+        sinks: config.sinks,
+    })
+}
+
+fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>, String> {
+    let has_file_settings = file.topic.is_some()
+        || file.seeds.as_ref().is_some_and(|seeds| !seeds.is_empty())
+        || file
+            .discovery_dns
+            .as_ref()
+            .is_some_and(|names| !names.is_empty())
+        || file
+            .allowed_peers
+            .as_ref()
+            .is_some_and(|peers| !peers.is_empty())
+        || file.secret.is_some()
+        || file.key.is_some()
+        || file.relay.is_some()
+        || file.bind.is_some()
+        || file.heartbeat_ms.is_some()
+        || file.discovery_interval_ms.is_some()
+        || file.peer_timeout_ms.is_some();
+    let enabled = parse_env_bool("SAP_CLUSTER_ENABLED")?
+        .or(file.enabled)
+        .unwrap_or(has_file_settings);
+    if !enabled {
+        return Ok(None);
+    }
+    let topic = std::env::var("SAP_CLUSTER_TOPIC")
+        .ok()
+        .or(file.topic)
+        .unwrap_or_else(|| "sap".into());
+    let topic = topic.trim().to_owned();
+    if topic.is_empty() || topic.len() > 128 {
+        return Err("cluster topic must be 1..=128 characters".into());
+    }
+    let seeds = std::env::var("SAP_CLUSTER_SEEDS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.seeds)
+        .unwrap_or_default();
+    let discovery_dns = std::env::var("SAP_CLUSTER_DISCOVERY_DNS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.discovery_dns)
+        .unwrap_or_default();
+    let allowed_peers = std::env::var("SAP_CLUSTER_ALLOWED_PEERS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.allowed_peers)
+        .unwrap_or_default();
+    let secret = std::env::var("SAP_CLUSTER_SECRET")
+        .ok()
+        .or(file.secret)
+        .filter(|value| !value.is_empty());
+    if allowed_peers.is_empty() && secret.is_none() {
+        return Err(
+            "cluster requires cluster.allowed_peers / SAP_CLUSTER_ALLOWED_PEERS or cluster.secret / SAP_CLUSTER_SECRET so unknown peers are rejected"
+                .into(),
+        );
+    }
+    for peer in &allowed_peers {
+        let node = sap_cluster::NodeId::new(peer.trim())
+            .map_err(|error| format!("invalid cluster.allowed_peers entry '{peer}': {error}"))?;
+        node.to_endpoint_id()
+            .map_err(|error| format!("invalid cluster.allowed_peers entry '{peer}': {error}"))?;
+    }
+    for seed in &seeds {
+        sap_cluster::PeerSeed::parse_static(seed)
+            .map_err(|error| format!("invalid cluster seed: {error}"))?;
+    }
+    if discovery_dns.iter().any(|name| name.trim().is_empty()) {
+        return Err("cluster.discovery_dns entries must not be empty".into());
+    }
+    let key = std::env::var("SAP_CLUSTER_KEY")
+        .ok()
+        .or(file.key)
+        .filter(|value| !value.is_empty());
+    if let Some(key) = &key {
+        sap_cluster::node_identity(Some(key))
+            .map_err(|error| format!("invalid cluster key: {error}"))?;
+    }
+    let relay = std::env::var("SAP_CLUSTER_RELAY")
+        .ok()
+        .or(file.relay)
+        .unwrap_or_else(|| "default".into());
+    let relay_disabled = match relay.trim().to_ascii_lowercase().as_str() {
+        "default" => false,
+        "disabled" | "off" => true,
+        other => {
+            return Err(format!(
+                "cluster.relay/SAP_CLUSTER_RELAY must be 'default' or 'disabled', got '{other}'"
+            ));
+        }
+    };
+    let bind_value = std::env::var("SAP_CLUSTER_BIND").ok().or(file.bind);
+    let bind = bind_value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::parse::<SocketAddr>)
+        .transpose()
+        .map_err(|error| format!("invalid cluster.bind/SAP_CLUSTER_BIND: {error}"))?;
+    let heartbeat_ms = env_parse("SAP_CLUSTER_HEARTBEAT_MS")?
+        .or(file.heartbeat_ms)
+        .unwrap_or(2_000);
+    let discovery_interval_ms = env_parse("SAP_CLUSTER_DISCOVERY_INTERVAL_MS")?
+        .or(file.discovery_interval_ms)
+        .unwrap_or(30_000);
+    let peer_timeout_ms = env_parse("SAP_CLUSTER_PEER_TIMEOUT_MS")?
+        .or(file.peer_timeout_ms)
+        .unwrap_or(10_000);
+    if heartbeat_ms == 0 || discovery_interval_ms == 0 || peer_timeout_ms == 0 {
+        return Err(
+            "cluster heartbeat, discovery interval, and peer timeout must be positive".into(),
+        );
+    }
+    if peer_timeout_ms < heartbeat_ms {
+        return Err("cluster.peer_timeout_ms must be at least cluster.heartbeat_ms".into());
+    }
+    Ok(Some(ClusterConfig {
+        topic,
+        seeds,
+        discovery_dns,
+        allowed_peers,
+        secret,
+        key,
+        relay_disabled,
+        bind,
+        heartbeat_ms,
+        discovery_interval_ms,
+        peer_timeout_ms,
+    }))
+}
+
+fn split_csv(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn normalize_fast_languages(
+    entries: impl IntoIterator<Item = (String, String)>,
+) -> HashMap<String, String> {
+    let mut normalized = HashMap::new();
+    for (language, url) in entries {
+        let language = sap_processing::streaming::normalize_language_code(&language);
+        if !language.is_empty() && !url.trim().is_empty() {
+            normalized.insert(language, url.trim().to_owned());
+        }
+    }
+    normalized
+}
+
+fn parse_live_fast_languages(value: &str) -> Result<HashMap<String, String>, String> {
+    let mut parsed = HashMap::new();
+    for entry in value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((language, url)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid SAP_LIVE_FAST_LANGUAGES entry {entry:?}; expected language=url"
+            ));
+        };
+        let language = sap_processing::streaming::normalize_language_code(language);
+        let url = url.trim();
+        if language.is_empty() || url.is_empty() {
+            return Err(format!(
+                "invalid SAP_LIVE_FAST_LANGUAGES entry {entry:?}; expected language=url"
+            ));
+        }
+        parsed.insert(language, url.to_owned());
+    }
+    Ok(parsed)
+}
+
+fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, String> {
+    let loosest_raw = std::env::var("SAP_COMPLIANCE_LOOSEST_LEVEL")
+        .ok()
+        .or(config.loosest_level);
+    let loosest_level = match loosest_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => ComplianceLevel::Open,
+    };
+    let default_raw = std::env::var("SAP_COMPLIANCE_DEFAULT_LEVEL")
+        .ok()
+        .or(config.default_level);
+    let default_level = match default_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => loosest_level,
+    };
+    if default_level > loosest_level {
+        return Err(format!(
+            "compliance default level '{default_level}' is looser than the loosest allowed level '{loosest_level}'"
+        ));
+    }
+    let require_override_reason = match parse_env_bool("SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON")? {
+        Some(value) => value,
+        None => config.require_override_reason.unwrap_or(false),
+    };
+    Ok(DeploymentCompliance {
+        default_level,
+        loosest_level,
+        require_override_reason,
+    })
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    nonempty(std::env::var(name).ok())
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
 }
 
 fn build_model_pipeline(
@@ -457,7 +1006,7 @@ fn build_model_pipeline(
         .ok_or("models.s3 is required to fetch model weights when [pipeline] is configured")?;
     let registry =
         ModelRegistry::load_paths(&paths, compliance).map_err(|error| error.to_string())?;
-    let backends = BackendRegistry::with_sidecar();
+    let backends = crate::backends::registry();
     let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends)
         .map_err(|error| error.to_string())?;
     let cache_dir = match std::env::var_os("SAP_WEIGHT_CACHE_DIR") {
@@ -609,6 +1158,177 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_diarization_backend_and_embedding_model() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [diarization]
+            backend = "speakrs"
+            model_dir = "/models/speakrs"
+            execution_mode = "cuda"
+            max_chunk_seconds = 1200
+            overlap_seconds = 5
+            ahc_threshold = 0.55
+            cross_chunk_threshold = 0.65
+
+            [embedding]
+            model = "speakrs-test-model"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.diarization.backend.as_deref(), Some("speakrs"));
+        assert_eq!(
+            config.diarization.model_dir.as_deref(),
+            Some(std::path::Path::new("/models/speakrs"))
+        );
+        assert_eq!(config.diarization.execution_mode.as_deref(), Some("cuda"));
+        assert_eq!(config.diarization.max_chunk_seconds, Some(1200));
+        assert_eq!(config.diarization.overlap_seconds, Some(5));
+        assert_eq!(
+            config.embedding.model.as_deref(),
+            Some("speakrs-test-model")
+        );
+    }
+
+    #[test]
+    fn cluster_is_disabled_without_configuration() {
+        assert!(
+            build_cluster_config(ClusterFileConfig::default())
+                .unwrap()
+                .is_none()
+        );
+        let explicitly_disabled = ClusterFileConfig {
+            enabled: Some(false),
+            secret: Some("unused".into()),
+            ..ClusterFileConfig::default()
+        };
+        assert!(build_cluster_config(explicitly_disabled).unwrap().is_none());
+    }
+
+    #[test]
+    fn parses_and_validates_cluster_configuration() {
+        let cluster = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            topic: Some("speech".into()),
+            seeds: Some(vec![]),
+            discovery_dns: Some(vec!["_sap._tcp.example.test".into()]),
+            allowed_peers: Some(vec![]),
+            secret: Some("cluster-secret".into()),
+            relay: Some("disabled".into()),
+            heartbeat_ms: Some(500),
+            peer_timeout_ms: Some(2_000),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(cluster.topic, "speech");
+        assert!(cluster.relay_disabled);
+        assert_eq!(cluster.heartbeat_ms, 500);
+        assert_eq!(cluster.discovery_dns, vec!["_sap._tcp.example.test"]);
+
+        let missing_admission = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(missing_admission.contains("unknown peers are rejected"));
+
+        let bad_seed = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            seeds: Some(vec!["not a peer".into()]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_seed.contains("invalid cluster seed"));
+
+        let bad_timeout = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            heartbeat_ms: Some(2_000),
+            peer_timeout_ms: Some(1_000),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_timeout.contains("peer_timeout_ms"));
+
+        let bad_allowlist = build_cluster_config(ClusterFileConfig {
+            allowed_peers: Some(vec!["not-a-real-key".into()]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_allowlist.contains("allowed_peers"), "{bad_allowlist}");
+
+        let relay_only = build_cluster_config(ClusterFileConfig {
+            relay: Some("disabled".into()),
+            ..ClusterFileConfig::default()
+        });
+        // Relay-only still enables clustering and then fails admission validation.
+        assert!(
+            relay_only
+                .unwrap_err()
+                .contains("unknown peers are rejected")
+        );
+        let timing_only = build_cluster_config(ClusterFileConfig {
+            heartbeat_ms: Some(500),
+            secret: Some("secret".into()),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(timing_only.heartbeat_ms, 500);
+    }
+
+    #[test]
+    fn parses_live_models_separately_from_worker_asr() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            asr_url = "http://whisper"
+            asr_primary_url = "http://qwen"
+
+            [live]
+            fallback_url = "ws://live-fallback/stream"
+            [live.fast_languages]
+            EN = "ws://live-en/stream"
+            "pt-BR" = "ws://live-ptbr/stream"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.live.fallback_url.as_deref(),
+            Some("ws://live-fallback/stream")
+        );
+        let fast = normalize_fast_languages(config.live.fast_languages);
+        assert_eq!(
+            fast.get("en").map(String::as_str),
+            Some("ws://live-en/stream")
+        );
+        assert_eq!(
+            fast.get("pt-br").map(String::as_str),
+            Some("ws://live-ptbr/stream")
+        );
+        assert_eq!(config.worker.asr_url.as_deref(), Some("http://whisper"));
+    }
+
+    #[test]
+    fn parses_live_fast_language_env_map() {
+        let parsed = parse_live_fast_languages("en=ws://en/stream, fr=ws://fr/stream").unwrap();
+        assert_eq!(parsed.get("en").map(String::as_str), Some("ws://en/stream"));
+        assert_eq!(parsed.get("fr").map(String::as_str), Some("ws://fr/stream"));
+        assert!(parse_live_fast_languages("broken").is_err());
+    }
+
+    #[test]
+    fn empty_model_urls_are_treated_as_unset() {
+        assert_eq!(nonempty(Some(String::new())), None);
+        assert_eq!(nonempty(None), None);
+        assert_eq!(
+            nonempty(Some("http://model:8080".into())).as_deref(),
+            Some("http://model:8080")
+        );
+    }
+
+    #[test]
     fn parses_named_destinations_and_default() {
         let config: FileConfig = toml::from_str(
             r#"
@@ -674,6 +1394,83 @@ sha256 = "{}"
     }
 
     #[test]
+    fn parses_named_speaker_sources() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [speaker_sources]
+            default_cache_ttl_seconds = 3600
+
+            [speaker_sources.sources.directory]
+            type = "api"
+            base_url = "https://snippets.example.com"
+            allowed_hosts = ["snippets.example.com"]
+            token = "api-secret"
+
+            [speaker_sources.sources.hr]
+            type = "postgres"
+            url = "postgres://readonly:secret@db.example.com/hr"
+            table_name = "speaker_snippets"
+            user_id_column = "user_id"
+            audio_snippet_column = "audio"
+            "#,
+        )
+        .unwrap();
+        let registry = crate::speaker_sources::build_registry(config.speaker_sources).unwrap();
+        assert!(registry.contains("directory"));
+        assert!(registry.contains("hr"));
+
+        let invalid: FileConfig = toml::from_str(
+            r#"
+            [speaker_sources.sources.bad]
+            type = "postgres"
+            url = "postgres://db/hr"
+            table_name = "bad;drop"
+            user_id_column = "user_id"
+            audio_snippet_column = "audio"
+            "#,
+        )
+        .unwrap();
+        let error = crate::speaker_sources::build_registry(invalid.speaker_sources)
+            .err()
+            .unwrap();
+        assert!(error.contains("table_name"), "{error}");
+        assert!(!error.contains("postgres://db/hr"), "{error}");
+    }
+
+    #[test]
+    fn parses_compliance_defaults_ceiling_and_reason_policy() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [compliance]
+            default_level = "private"
+            loosest_level = "baa"
+            require_override_reason = true
+            "#,
+        )
+        .unwrap();
+        let compliance = build_compliance(config.compliance).unwrap();
+        assert_eq!(compliance.default_level, ComplianceLevel::Private);
+        assert_eq!(compliance.loosest_level, ComplianceLevel::Baa);
+        assert!(compliance.require_override_reason);
+
+        let error = build_compliance(ComplianceConfig {
+            default_level: Some("open".into()),
+            loosest_level: Some("private".into()),
+            require_override_reason: None,
+        })
+        .unwrap_err();
+        assert!(error.contains("looser than the loosest"), "{error}");
+
+        let defaulted = build_compliance(ComplianceConfig {
+            default_level: None,
+            loosest_level: Some("baa".into()),
+            require_override_reason: None,
+        })
+        .unwrap();
+        assert_eq!(defaulted.default_level, ComplianceLevel::Baa);
+    }
+
+    #[test]
     fn validates_model_pipeline_when_configuration_loads() {
         let directory =
             std::env::temp_dir().join(format!("sap-config-pipeline-{}", uuid::Uuid::now_v7()));
@@ -723,6 +1520,121 @@ sha256 = "{}"
     }
 
     #[test]
+    fn audit_retention_defaults_to_six_years_and_parses_sinks() {
+        let defaulted = build_audit(AuditFileConfig::default()).unwrap();
+        assert_eq!(defaulted.retention_seconds, DEFAULT_AUDIT_RETENTION_SECONDS);
+        assert_eq!(DEFAULT_AUDIT_RETENTION_SECONDS, 6 * 365 * 24 * 60 * 60);
+        assert!(defaulted.sinks.is_empty());
+
+        let config: FileConfig = toml::from_str(
+            r#"
+            [audit]
+            retention_seconds = 3600
+
+            [[audit.sinks]]
+            type = "cloudtrail_lake"
+            name = "cloudtrail"
+            endpoint = "https://cloudtrail-data.us-east-1.amazonaws.com"
+            region = "us-east-1"
+            channel_arn = "arn:aws:cloudtrail:us-east-1:123456789012:channel/abc"
+            external_id = "external"
+
+            [[audit.sinks]]
+            type = "webhook"
+            name = "archive"
+            url = "https://audit.example.test/events"
+            "#,
+        )
+        .unwrap();
+        let audit = build_audit(config.audit).unwrap();
+        assert_eq!(audit.retention_seconds, 3600);
+        assert_eq!(audit.sink_names(), vec!["cloudtrail", "archive"]);
+
+        let error = build_audit(AuditFileConfig {
+            retention_seconds: None,
+            sinks: vec![AuditSinkConfig::Webhook {
+                name: "local".into(),
+                url: "http://localhost:9000/audit".into(),
+                bearer_token: None,
+            }],
+        })
+        .unwrap_err();
+        assert!(error.contains("https://"), "{error}");
+    }
+
+    #[test]
+    fn cloudtrail_lake_sink_requires_valid_endpoint_channel_and_external_id() {
+        let sink = |endpoint: &str, channel_arn: &str, external_id: &str| {
+            AuditSinkConfig::CloudtrailLake {
+                name: "cloudtrail".into(),
+                endpoint: endpoint.into(),
+                region: "us-east-1".into(),
+                channel_arn: channel_arn.into(),
+                external_id: external_id.into(),
+                access_key_id: None,
+                secret_access_key: None,
+                session_token: None,
+            }
+        };
+        let valid = "arn:aws:cloudtrail:us-east-1:123456789012:channel/abc";
+        for (endpoint, channel, external_id, needle) in [
+            ("http://example.test", valid, "external", "https://"),
+            (
+                "https://example.test",
+                "not-an-arn",
+                "external",
+                "channel_arn",
+            ),
+            (
+                "https://cloudtrail-data.us-east-1.amazonaws.com",
+                valid,
+                " ",
+                "external_id",
+            ),
+        ] {
+            let error = build_audit(AuditFileConfig {
+                retention_seconds: None,
+                sinks: vec![sink(endpoint, channel, external_id)],
+            })
+            .unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
+        let ok = build_audit(AuditFileConfig {
+            retention_seconds: None,
+            sinks: vec![sink("https://example.test", valid, "external")],
+        })
+        .unwrap();
+        assert_eq!(ok.sink_names(), vec!["cloudtrail"]);
+    }
+
+    #[test]
+    fn accepts_native_whisper_pipeline_without_sidecar_url() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-native-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = model_manifest("Apache-2.0", "allowed").replace(
+            "backend = \"sidecar\"",
+            "backend = \"native\"\narchitecture = \"whisper\"",
+        );
+        assert!(manifest.contains("backend = \"native\""));
+        std::fs::write(directory.join("asr.toml"), manifest).unwrap();
+        let pipeline: PipelineSpec = toml::from_str("asr = [{ model = \"asr\" }]").unwrap();
+        let config = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.pipeline.asr[0].model.backend,
+            sap_processing::BackendKind::Native
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn enforces_commercial_use_when_loading_model_configuration() {
         let directory =
             std::env::temp_dir().join(format!("sap-config-licence-{}", uuid::Uuid::now_v7()));
@@ -752,6 +1664,18 @@ sha256 = "{}"
         .unwrap();
         assert!(allowed.is_some());
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn parses_worker_qa_flag_threshold() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            qa_flag_threshold = 0.55
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.worker.qa_flag_threshold, Some(0.55));
     }
 
     #[test]

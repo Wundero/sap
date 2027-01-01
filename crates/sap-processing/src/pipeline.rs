@@ -7,6 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 
+use crate::compliance::{ComplianceData, ComplianceRequirements};
 use crate::registry::{ModelBinding, ModelError, ModelRegistry, StageKind};
 use crate::stages::{BackendOptions, BackendRegistry, DiarizationPipeline};
 use crate::weights::ModelCache;
@@ -25,6 +26,9 @@ pub struct PipelineSpec {
     /// Optional diarization configuration.
     #[serde(default)]
     pub diarization: Option<DiarizationSpec>,
+    /// Optional shadow evaluation ASR models recorded and filtered for compliance.
+    #[serde(default, alias = "shadow_models")]
+    pub shadow: Vec<AsrSlotSpec>,
 }
 
 /// One ASR model entry in pipeline configuration.
@@ -39,6 +43,9 @@ pub struct AsrSlotSpec {
     /// Sidecar service URL, required for sidecar backends.
     #[serde(default)]
     pub url: Option<String>,
+    /// Share of sessions shadow models run on, in `0.0..=1.0`; defaults to all.
+    #[serde(default)]
+    pub share: Option<f64>,
 }
 
 const fn default_weight() -> f32 {
@@ -86,6 +93,8 @@ pub struct ValidatedAsrSlot {
     pub weight: f32,
     /// Sidecar service URL, when configured.
     pub url: Option<String>,
+    /// Share of sessions selected for shadow evaluation, in `0.0..=1.0`.
+    pub share: f64,
 }
 
 /// A validated diarization or sub-stage model binding.
@@ -117,6 +126,8 @@ pub struct ValidatedPipeline {
     pub asr: Vec<ValidatedAsrSlot>,
     /// Validated diarization configuration.
     pub diarization: Option<ValidatedDiarization>,
+    /// Validated shadow evaluation models.
+    pub shadow: Vec<ValidatedAsrSlot>,
 }
 
 impl PipelineSpec {
@@ -164,12 +175,19 @@ impl ValidatedPipeline {
                     slot.model
                 )));
             }
+            if slot.share.is_some() {
+                return Err(ModelError::InvalidPipeline(format!(
+                    "ASR model '{}' is a primary slot and cannot set shadow share",
+                    slot.model
+                )));
+            }
             let binding = resolve(registry, &slot.model, StageKind::Asr)?;
             backends.validate_stage(&binding, StageKind::Asr, slot.url.as_deref())?;
             asr.push(ValidatedAsrSlot {
                 model: binding,
                 weight: slot.weight,
                 url: slot.url.clone(),
+                share: 1.0,
             });
         }
         let diarization = spec
@@ -177,7 +195,95 @@ impl ValidatedPipeline {
             .as_ref()
             .map(|spec| validate_diarization(spec, registry, backends))
             .transpose()?;
-        Ok(Self { asr, diarization })
+        let mut shadow = Vec::with_capacity(spec.shadow.len());
+        for slot in &spec.shadow {
+            if !slot.weight.is_finite() || slot.weight <= 0.0 {
+                return Err(ModelError::InvalidPipeline(format!(
+                    "shadow model '{}' must have a finite weight greater than zero",
+                    slot.model
+                )));
+            }
+            let share = slot.share.unwrap_or(1.0);
+            if !share.is_finite() || !(0.0..=1.0).contains(&share) {
+                return Err(ModelError::InvalidPipeline(format!(
+                    "shadow model '{}' share must be between 0.0 and 1.0",
+                    slot.model
+                )));
+            }
+            let binding = resolve(registry, &slot.model, StageKind::Asr)?;
+            backends.validate_stage(&binding, StageKind::Asr, slot.url.as_deref())?;
+            shadow.push(ValidatedAsrSlot {
+                model: binding,
+                weight: slot.weight,
+                url: slot.url.clone(),
+                share,
+            });
+        }
+        Ok(Self {
+            asr,
+            diarization,
+            shadow,
+        })
+    }
+
+    /// Returns a pipeline containing only backends permitted by `requirements`.
+    ///
+    /// A configured stage that loses every permitted backend is an error rather
+    /// than a silently dropped stage. Multiple ASR slots may be filtered down to
+    /// the permitted subset, but at least one must remain.
+    pub fn permit(&self, requirements: &ComplianceRequirements) -> Result<Self, ModelError> {
+        let mut denied_asr = Vec::new();
+        let asr: Vec<ValidatedAsrSlot> = self
+            .asr
+            .iter()
+            .filter_map(|slot| match requirements.permits(&slot.model.compliance) {
+                Ok(()) => Some(slot.clone()),
+                Err(reason) => {
+                    denied_asr.push(format!("{}: {reason}", slot.model.id));
+                    None
+                }
+            })
+            .collect();
+        if asr.is_empty() {
+            return Err(ModelError::NoPermittedBackend {
+                level: requirements.level,
+                stage: "asr".into(),
+                details: denied_asr.join("; "),
+            });
+        }
+        let diarization = self
+            .diarization
+            .as_ref()
+            .map(|diarization| permit_diarization(diarization, requirements))
+            .transpose()?;
+        let shadow = self
+            .shadow
+            .iter()
+            .filter(|slot| requirements.permits(&slot.model.compliance).is_ok())
+            .cloned()
+            .collect();
+        Ok(Self {
+            asr,
+            diarization,
+            shadow,
+        })
+    }
+
+    /// Returns the data categories touched by each configured stage for audit and policy errors.
+    #[must_use]
+    pub fn compliance_data(&self) -> Vec<ComplianceData> {
+        let mut data = vec![
+            ComplianceData::Audio,
+            ComplianceData::Hints,
+            ComplianceData::Transcripts,
+        ];
+        if self.diarization.is_some() {
+            data.push(ComplianceData::Embeddings);
+        }
+        if !self.shadow.is_empty() {
+            data.push(ComplianceData::ShadowModels);
+        }
+        data
     }
 
     /// Returns all immutable model bindings referenced by this pipeline.
@@ -199,6 +305,7 @@ impl ValidatedPipeline {
                 bindings.push(&substage.model);
             }
         }
+        bindings.extend(self.shadow.iter().map(|slot| &slot.model));
         bindings
     }
 
@@ -209,12 +316,25 @@ impl ValidatedPipeline {
         internal_token: Option<&str>,
         window_ms: u64,
     ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights(backends, internal_token, window_ms, &BTreeMap::new())
+            .await
+    }
+
+    /// Builds runtime stages, supplying verified local weight paths for in-process backends.
+    pub async fn build_with_weights(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+    ) -> Result<BuiltPipeline, ModelError> {
         let mut asr_models = Vec::with_capacity(self.asr.len());
         for slot in &self.asr {
             let factory = bindings_factory(backends, &slot.model, StageKind::Asr)?;
             let options = BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
             let stage: Box<dyn Transcriber> = stage;
@@ -246,7 +366,7 @@ impl ValidatedPipeline {
         };
         let chunked: Box<dyn Transcriber> = Box::new(ChunkedTranscriber::new(base, window_ms));
         let diarizer = if let Some(diarization) = &self.diarization {
-            Some(build_diarizer(diarization, backends, internal_token).await?)
+            Some(build_diarizer(diarization, backends, internal_token, weights).await?)
         } else {
             None
         };
@@ -254,10 +374,29 @@ impl ValidatedPipeline {
             Some(diarizer) => Arc::new(ProcessingPipeline::new(chunked, Some(diarizer))),
             None => Arc::from(chunked),
         };
+        let mut shadow = Vec::with_capacity(self.shadow.len());
+        for slot in &self.shadow {
+            let factory = bindings_factory(backends, &slot.model, StageKind::Asr)?;
+            let options = BackendOptions {
+                internal_token: internal_token.map(str::to_owned),
+                base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
+            };
+            let stage = factory.build_asr(slot.model.clone(), &options).await?;
+            let inner: Box<dyn Transcriber> = stage;
+            let transcriber: Box<dyn Transcriber> =
+                Box::new(ChunkedTranscriber::new(inner, window_ms));
+            shadow.push(BuiltShadowSlot {
+                model: slot.model.clone(),
+                share: slot.share,
+                transcriber: Arc::from(transcriber),
+            });
+        }
         Ok(BuiltPipeline {
             bindings: self.clone(),
             asr: preview,
             transcriber,
+            shadow,
         })
     }
 }
@@ -300,6 +439,10 @@ impl Transcriber for SharedTranscriber {
     }
 }
 
+fn weight_key(binding: &ModelBinding) -> String {
+    format!("{}@{}", binding.id, binding.version)
+}
+
 /// Runtime stages built from a validated pipeline.
 pub struct BuiltPipeline {
     /// Immutable bindings used to build this pipeline snapshot.
@@ -308,6 +451,49 @@ pub struct BuiltPipeline {
     pub asr: Arc<dyn Transcriber>,
     /// Full transcription pipeline, including chunking and optional diarization.
     pub transcriber: Arc<dyn Transcriber>,
+    /// Shadow evaluation stages; never part of the primary output.
+    pub shadow: Vec<BuiltShadowSlot>,
+}
+
+/// One built shadow evaluation model.
+pub struct BuiltShadowSlot {
+    /// Immutable model binding.
+    pub model: ModelBinding,
+    /// Share of sessions selected for this shadow model, in `0.0..=1.0`.
+    pub share: f64,
+    /// ASR transcriber used only for shadow evaluation.
+    pub transcriber: Arc<dyn Transcriber>,
+}
+
+impl BuiltPipeline {
+    /// Returns the shadow slots selected for a session.
+    ///
+    /// Selection is deterministic per session and model so retries and
+    /// reconnects stay in the same arm without affecting primary output.
+    #[must_use]
+    pub fn shadow_for_session(&self, session_key: &str) -> Vec<&BuiltShadowSlot> {
+        self.shadow
+            .iter()
+            .filter(|slot| selected_for_share(slot.share, session_key, &slot.model.id))
+            .collect()
+    }
+}
+
+/// Deterministically selects whether a session falls in a shadow model's share.
+#[must_use]
+pub fn selected_for_share(share: f64, session_key: &str, model_id: &str) -> bool {
+    if share <= 0.0 {
+        return false;
+    }
+    if share >= 1.0 {
+        return true;
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("sap-shadow:{model_id}:{session_key}").as_bytes());
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    let bucket = u64::from_be_bytes(bytes) as f64 / u64::MAX as f64;
+    bucket < share
 }
 
 /// Fetches and verifies cached weights for every unique model in a pipeline.
@@ -317,7 +503,7 @@ pub async fn prepare_pipeline_weights(
 ) -> Result<BTreeMap<String, PathBuf>, ModelError> {
     let mut unique = BTreeMap::new();
     for binding in pipeline.model_bindings() {
-        let key = format!("{}@{}", binding.id, binding.version);
+        let key = weight_key(binding);
         unique.entry(key).or_insert_with(|| binding.clone());
     }
     let mut paths = BTreeMap::new();
@@ -325,6 +511,40 @@ pub async fn prepare_pipeline_weights(
         paths.insert(key, cache.ensure_cached(&binding).await?);
     }
     Ok(paths)
+}
+
+fn permit_diarization(
+    diarization: &ValidatedDiarization,
+    requirements: &ComplianceRequirements,
+) -> Result<ValidatedDiarization, ModelError> {
+    let check = |stage: &str, substage: &ValidatedSubstage| match requirements
+        .permits(&substage.model.compliance)
+    {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(ModelError::NoPermittedBackend {
+            level: requirements.level,
+            stage: stage.to_owned(),
+            details: format!("{}: {reason}", substage.model.id),
+        }),
+    };
+    if let Some(model) = &diarization.model {
+        check("diarization", model)?;
+        return Ok(diarization.clone());
+    }
+    let segmentation = diarization.segmentation.as_ref().ok_or_else(|| {
+        ModelError::InvalidPipeline("diarization segmentation is required".into())
+    })?;
+    let speaker_embedding = diarization.speaker_embedding.as_ref().ok_or_else(|| {
+        ModelError::InvalidPipeline("diarization speaker embedding is required".into())
+    })?;
+    let clustering = diarization
+        .clustering
+        .as_ref()
+        .ok_or_else(|| ModelError::InvalidPipeline("diarization clustering is required".into()))?;
+    check("diarization segmentation", segmentation)?;
+    check("diarization speaker_embedding", speaker_embedding)?;
+    check("diarization clustering", clustering)?;
+    Ok(diarization.clone())
 }
 
 fn resolve(
@@ -469,12 +689,14 @@ async fn build_diarizer(
     diarization: &ValidatedDiarization,
     backends: &BackendRegistry,
     internal_token: Option<&str>,
+    weights: &BTreeMap<String, PathBuf>,
 ) -> Result<Box<dyn Diarizer>, ModelError> {
     if let Some(whole) = &diarization.model {
         let factory = bindings_factory(backends, &whole.model, StageKind::Diarization)?;
         let options = BackendOptions {
             internal_token: internal_token.map(str::to_owned),
             base_url: whole.url.clone(),
+            weights_path: weights.get(&weight_key(&whole.model)).cloned(),
         };
         let stage = factory
             .build_diarization(whole.model.clone(), &options)
@@ -493,6 +715,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: segmentation_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&segmentation_spec.model)).cloned(),
             },
         )
         .await?;
@@ -507,6 +730,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: embedding_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&embedding_spec.model)).cloned(),
             },
         )
         .await?;
@@ -522,6 +746,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: clustering_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&clustering_spec.model)).cloned(),
             },
         )
         .await?;
@@ -535,6 +760,7 @@ async fn build_diarizer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compliance::ComplianceLevel;
     use crate::registry::{BackendKind, CompliancePolicy, ModelError, ModelManifest};
     use crate::stages::{
         AsrStage, BackendFactory, BackendOptions, BackendRegistry, ClusteringStage,
@@ -603,6 +829,14 @@ sha256 = "{checksum}"
 
         let cases = [
             ("asr = []", "at least one ASR"),
+            (
+                "asr = [{ model = \"asr\", url = \"http://sidecar\", share = 0.5 }]",
+                "cannot set shadow share",
+            ),
+            (
+                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\nshadow = [{ model = \"asr\", url = \"http://sidecar\", share = 1.5 }]",
+                "share must be between",
+            ),
             ("asr = [{ model = \"missing\" }]", "unknown model 'missing'"),
             (
                 "asr = [{ model = \"diar\" }]",
@@ -648,6 +882,90 @@ sha256 = "{checksum}"
         }
     }
 
+    fn manifest_with_compliance(
+        id: &str,
+        level: &str,
+        zero_retention: bool,
+        foreign_residency: bool,
+    ) -> String {
+        manifest_toml(id, "sidecar", Some("onnx_asr"), &["asr"]).replace(
+            "[weights]",
+            &format!(
+                "[compliance]\nlevel = \"{level}\"\nzero_retention = {zero_retention}\nforeign_residency = {foreign_residency}\n\n[weights]"
+            ),
+        )
+    }
+
+    #[test]
+    fn compliance_filters_backends_and_rejects_missing_stages() {
+        let manifests = vec![
+            ModelManifest::parse(&manifest_with_compliance("clean", "private", true, false))
+                .unwrap(),
+            ModelManifest::parse(&manifest_with_compliance(
+                "third-party",
+                "open",
+                false,
+                true,
+            ))
+            .unwrap(),
+        ];
+        let registry =
+            ModelRegistry::from_manifests(manifests, CompliancePolicy::default()).unwrap();
+        let backends = BackendRegistry::with_sidecar();
+        let pipeline = ValidatedPipeline::from_toml(
+            "asr = [\n  { model = \"clean\", url = \"http://clean\" },\n  { model = \"third-party\", url = \"http://third\" }\n]",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+
+        let private = pipeline
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
+            .unwrap();
+        assert_eq!(private.asr.len(), 1);
+        assert_eq!(private.asr[0].model.id, "clean");
+        let open = pipeline
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Open))
+            .unwrap();
+        assert_eq!(open.asr.len(), 2);
+
+        let only_third_party = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"third-party\", url = \"http://third\" }]",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+        let error = only_third_party
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
+            .unwrap_err();
+        assert!(matches!(error, ModelError::NoPermittedBackend { .. }));
+        assert!(error.to_string().contains("no permitted backend"));
+
+        let qualifier_registry = ModelRegistry::from_manifests(
+            vec![
+                ModelManifest::parse(&manifest_with_compliance(
+                    "retaining",
+                    "private",
+                    false,
+                    false,
+                ))
+                .unwrap(),
+            ],
+            CompliancePolicy::default(),
+        )
+        .unwrap();
+        let retaining = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"retaining\", url = \"http://retaining\" }]",
+            &qualifier_registry,
+            &backends,
+        )
+        .unwrap();
+        let denied = retaining
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
+            .unwrap_err();
+        assert!(denied.to_string().contains("zero retention"));
+    }
+
     struct FakeAsr(ModelBinding);
     struct FakeDiarizer(ModelBinding);
     struct FakeSeg(ModelBinding);
@@ -671,6 +989,9 @@ sha256 = "{checksum}"
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -857,7 +1178,7 @@ clustering = { model = "native-cluster" }
         );
         // The composite sub-stage diarizer is still a Diarizer behind the same pipeline.
         let built_diarization = validated.diarization.as_ref().unwrap();
-        let boxed = build_diarizer(built_diarization, &backends, None)
+        let boxed = build_diarizer(built_diarization, &backends, None, &BTreeMap::new())
             .await
             .unwrap();
         let turns = boxed
@@ -873,6 +1194,35 @@ clustering = { model = "native-cluster" }
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].speaker, "speaker-0");
         assert_eq!(builds.load(Ordering::SeqCst), 9);
+    }
+
+    struct CapturingFactory {
+        seen: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    }
+
+    #[async_trait]
+    impl BackendFactory for CapturingFactory {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &ModelBinding,
+            _stage: StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn build_asr(
+            &self,
+            binding: ModelBinding,
+            options: &BackendOptions,
+        ) -> Result<Box<dyn AsrStage>, ModelError> {
+            *self.seen.lock().unwrap() = options.weights_path.clone();
+            Ok(Box::new(FakeAsr(binding)))
+        }
     }
 
     struct PreviewAsr {
@@ -898,6 +1248,9 @@ clustering = { model = "native-cluster" }
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -934,6 +1287,27 @@ clustering = { model = "native-cluster" }
     }
 
     #[tokio::test]
+    async fn build_with_weights_passes_cached_path_to_native_backend() {
+        let registry = registry(&[("native-asr", "native", None, &["asr"])]);
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let mut backends = BackendRegistry::new();
+        backends.register(Arc::new(CapturingFactory { seen: seen.clone() }));
+        let validated = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"native-asr\" }]",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+        let path = PathBuf::from("/tmp/cached-model.tar");
+        let weights = BTreeMap::from([("native-asr@1.0.0".to_owned(), path.clone())]);
+        validated
+            .build_with_weights(&backends, None, 30_000, &weights)
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), Some(path));
+    }
+
+    #[tokio::test]
     async fn live_preview_uses_only_the_first_asr_model() {
         let registry = registry(&[
             ("first", "native", None, &["asr"]),
@@ -966,7 +1340,11 @@ asr = [
         assert_eq!(*calls.lock().unwrap(), vec!["first".to_owned()]);
 
         calls.lock().unwrap().clear();
-        let wav = crate::pcm16k_to_wav(&[0; 160]).unwrap();
+        let samples: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        let wav = crate::pcm16k_to_wav(&samples).unwrap();
         let _ = built
             .transcriber
             .transcribe(
@@ -1012,5 +1390,54 @@ asr = [
         assert_eq!(second.asr[0].model.version, "1.1.0");
         assert_eq!(second.asr[0].model.checksum, "b".repeat(64));
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn shadow_models_build_and_select_sessions_by_configured_share() {
+        let registry = registry(&[
+            ("asr", "sidecar", Some("onnx_asr"), &["asr"]),
+            ("shadow", "native", None, &["asr"]),
+        ]);
+        let mut backends = BackendRegistry::with_sidecar();
+        backends.register(Arc::new(FakeFactory {
+            kind: BackendKind::Native,
+            builds: Arc::new(AtomicUsize::new(0)),
+        }));
+        let source = r#"
+asr = [{ model = "asr", url = "http://127.0.0.1:9" }]
+shadow = [
+  { model = "shadow", share = 0.5 },
+  { model = "shadow", share = 0.0 },
+]
+"#;
+        let validated = ValidatedPipeline::from_toml(source, &registry, &backends).unwrap();
+        let built = validated.build(&backends, None, 30_000).await.unwrap();
+        assert_eq!(built.shadow.len(), 2);
+        let mut selected = 0_usize;
+        let mut skipped = 0_usize;
+        for index in 0..100 {
+            let chosen = built.shadow_for_session(&format!("session-{index}"));
+            assert!(chosen.iter().all(|slot| slot.share > 0.0));
+            if chosen
+                .iter()
+                .any(|slot| (slot.share - 0.5).abs() < f64::EPSILON)
+            {
+                selected += 1;
+            } else {
+                skipped += 1;
+            }
+            let repeat = built.shadow_for_session(&format!("session-{index}"));
+            assert_eq!(
+                chosen.len(),
+                repeat.len(),
+                "selection must be deterministic per session"
+            );
+        }
+        assert!(
+            selected > 0 && skipped > 0,
+            "0.5 share should select some and not others"
+        );
+        assert!(!selected_for_share(0.0, "any", "shadow"));
+        assert!(selected_for_share(1.0, "any", "shadow"));
     }
 }

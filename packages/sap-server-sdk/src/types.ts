@@ -1,10 +1,67 @@
 export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 
+export type KeytermEntry = string | { keys: string[] };
+
+export interface FindReplaceEntry {
+  key: string;
+  value: string;
+  replace?: boolean;
+  keys?: string[] | null;
+}
+
+export interface KeytermMatch {
+  key: string;
+  value: string;
+  start_index: number;
+  end_index: number;
+  confidence: number;
+  replaced: boolean;
+}
+
+export interface ChannelSpeakers {
+  min_speakers?: number | null;
+  max_speakers?: number | null;
+  speaker_ids?: string[] | null;
+  speaker_match_threshold?: number | null;
+  speaker_labels?: Record<string, string> | null;
+  replace_labels_in_transcript?: boolean | null;
+}
+
+export interface TranscribePolicy {
+  language?: string | null;
+  min_speakers?: number | null;
+  max_speakers?: number | null;
+  stream_id?: number | null;
+  channel_index?: number | null;
+  speaker_ids?: string[];
+  speaker_match_threshold?: number | null;
+  speaker_labels?: Record<string, string> | null;
+  replace_labels_in_transcript?: boolean;
+  channel_speakers?: ChannelSpeakers[] | null;
+  draft_hints?: boolean;
+  /** Up to 128 entries, 128 characters per spelling, 2048 characters total. */
+  keyterms?: KeytermEntry[] | null;
+  /** Short scene-setting description, up to 512 characters. */
+  prompt?: string | null;
+  /** Agreement review threshold override in [0, 1]. */
+  qa_flag_threshold?: number | null;
+  /**
+   * Find/replace rules applied to final transcript text: up to 128 rules, 128
+   * characters per key or alternate spelling, 512 per value, 2048 total.
+   */
+  find_replace?: FindReplaceEntry[] | null;
+  /** Premade mode name: "pharmaceutical" or "legal". */
+  mode?: string | null;
+  /** Remove standalone filler words from final transcript text. Defaults to false. */
+  filter_filler_words?: boolean;
+  [key: string]: unknown;
+}
+
 export type BinaryBody = Uint8Array | ArrayBuffer | Blob;
 
 export interface CreateJobInput {
   audio_id: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
   queue?: string;
   priority?: number;
 }
@@ -23,11 +80,19 @@ export interface Job {
   error: string | null;
 }
 
+export interface RollingCorrectionConfig {
+  enabled: boolean;
+  mode?: "window_lifetime" | "turn_count";
+  window_lifetime_seconds?: number | null;
+  turn_count?: number | null;
+}
+
 export interface CreateSessionInput {
   destination?: string;
   draft_mode?: "server" | "client";
   media_type?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
+  rolling_correction?: RollingCorrectionConfig | null;
 }
 
 export interface CreatedSession {
@@ -37,23 +102,49 @@ export interface CreatedSession {
   session_stream_url: string;
 }
 
+export type ComplianceLevel = "local" | "private" | "baa" | "open";
+
+export interface CompliancePolicy {
+  level: ComplianceLevel;
+  zero_retention: boolean;
+  allow_foreign_residency: boolean;
+  overridden: boolean;
+  reason?: string;
+}
+
+export type CompliancePolicyInput =
+  | ComplianceLevel
+  | {
+      level?: ComplianceLevel;
+      zero_retention?: boolean;
+      allow_foreign_residency?: boolean;
+      reason?: string;
+    };
+
 export interface Session {
   id: string;
   destination: string;
   draft_mode: string;
   status: string;
   final_job_id: string | null;
+  policy?: {
+    compliance?: CompliancePolicy;
+    [key: string]: unknown;
+  };
+  rolling_correction?: RollingCorrectionConfig | null;
 }
 
 export interface CreateSpeakerInput {
   external_id: string;
   display_name?: string | null;
+  candidate_names?: string[] | null;
   grant?: CreateRecordingGrantInput | null;
 }
 
 export interface CreatedSpeaker {
   id: string;
   external_id: string;
+  candidate_names: string[];
   grant?: CreatedRecordingGrant;
 }
 
@@ -73,13 +164,15 @@ export interface Speaker {
   id: string;
   external_id: string;
   display_name: string | null;
+  candidate_names: string[];
   samples: SpeakerSample[];
 }
 
 export interface CreateConversationInput {
   destination?: string;
   media_type?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
+  rolling_correction?: RollingCorrectionConfig | null;
   voice?: string;
   language?: string;
   wake_phrases?: string[];
@@ -98,6 +191,18 @@ export interface CreatedConversation {
   grant?: CreatedRecordingGrant;
 }
 
+export type ModelPurpose = "asr" | "diarization" | "embedding";
+export type ModelStatus = "succeeded" | "failed" | "skipped";
+
+export interface ModelProvenance {
+  model: string;
+  version: string;
+  purpose: ModelPurpose;
+  status: ModelStatus;
+  error: string | null;
+  manifest_id: string | null;
+}
+
 export interface TranscriptSpeaker {
   id: string;
   external_id: string | null;
@@ -112,6 +217,15 @@ export interface TranscriptWord {
   estimated: boolean;
 }
 
+export interface TranscriptContestedSpan {
+  start_word: number;
+  end_word: number;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  margin: number;
+}
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -119,12 +233,18 @@ export interface TranscriptUtterance {
   text: string;
   speaker: TranscriptSpeaker | null;
   words: TranscriptWord[];
+  agreement_score: number | null;
+  flagged_for_review: boolean;
+  contested_spans: TranscriptContestedSpan[];
+  keyterms?: KeytermMatch[];
 }
 
 export interface Transcript {
   status: "provisional" | "final" | "superseded";
   language: string | null;
   utterances: TranscriptUtterance[];
+  model_provenance: ModelProvenance[];
+  warnings?: string[];
 }
 
 export interface RecordingPart {
@@ -150,7 +270,7 @@ export interface Recording {
   session_id?: string;
   destination?: string;
   media_type?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
   draft_mode?: string;
   expected_size_bytes?: number | null;
   checksum_sha256?: string | null;
@@ -170,7 +290,8 @@ export interface CreateRecordingInput {
   title?: string | null;
   destination?: string;
   media_type?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
+  rolling_correction?: RollingCorrectionConfig | null;
   draft_mode?: "server" | "client";
   expected_size_bytes?: number | null;
   checksum_sha256?: string | null;
@@ -224,6 +345,7 @@ export interface SessionTranscript {
   transcript: Transcript | null;
   transcripts: SessionTranscriptEntry[];
   provisional: Transcript | null;
+  provisional_transcripts?: SessionTranscriptEntry[];
 }
 
 export interface RecordingPage {
@@ -407,6 +529,46 @@ export interface ModelDescriptor {
 
 export interface ModelManifest {
   models: ModelDescriptor[];
+}
+
+export interface ModelAuditCompliance {
+  level: ComplianceLevel;
+  zero_retention: boolean;
+  allow_foreign_residency: boolean;
+  overridden: boolean;
+  override_reason_hash: string | null;
+}
+
+export interface ModelAuditRecord {
+  seq: number;
+  id: string;
+  event_id: string;
+  session_id: string | null;
+  job_id: string | null;
+  model_id: string;
+  model_version: string;
+  checksum: string;
+  purpose: string;
+  compliance: ModelAuditCompliance;
+  subject_hash: string | null;
+  parameters: Record<string, unknown>;
+  prev_hash: string;
+  record_hash: string;
+  created_at: string;
+}
+
+export interface ModelAuditRecordList {
+  records: ModelAuditRecord[];
+}
+
+export interface AuditRecordQuery {
+  sessionId?: string;
+  model?: string;
+  checksum?: string;
+  override?: boolean;
+  overrideReason?: string;
+  purpose?: string;
+  limit?: number;
 }
 
 export interface RotateWebhookSecretResult {

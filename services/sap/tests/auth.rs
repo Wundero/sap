@@ -76,10 +76,12 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -87,12 +89,57 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = reqwest::Client::new();
     let base = format!("http://{address}");
+
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/v1/recordings"))
+        .header("Origin", "https://app.example")
+        .header("Access-Control-Request-Method", "POST")
+        .header(
+            "Access-Control-Request-Headers",
+            "authorization,content-type,idempotency-key",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), 200);
+    assert_eq!(
+        preflight.headers()["access-control-allow-origin"],
+        "https://app.example"
+    );
+    assert_eq!(
+        preflight.headers()["access-control-allow-credentials"],
+        "true"
+    );
+    assert_eq!(
+        preflight.headers()["access-control-allow-headers"],
+        "authorization,content-type,idempotency-key"
+    );
+
+    let cors_get = client
+        .get(format!("{base}/v1/recordings"))
+        .header("Origin", "https://app.example")
+        .header("Cookie", "session=test")
+        .bearer_auth(&full_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cors_get.status(), 200);
+    assert_eq!(
+        cors_get.headers()["access-control-allow-origin"],
+        "https://app.example"
+    );
+    assert_eq!(
+        cors_get.headers()["access-control-allow-credentials"],
+        "true"
+    );
 
     let no_auth = client
         .get(format!("{base}/v1/recordings"))

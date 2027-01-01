@@ -18,18 +18,95 @@
         ],
         "type": "object"
       },
+      "CandidateNames": {
+        "items": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "maxItems": 128,
+        "type": "array"
+      },
+      "ChannelSpeakers": {
+        "additionalProperties": true,
+        "description": "Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings.",
+        "properties": {
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "replace_labels_in_transcript": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ChunkAck": {
         "properties": {
           "bytes_acked": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "sequence_index": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "type": {
@@ -39,6 +116,8 @@
             "type": "string"
           },
           "watermark": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -51,6 +130,75 @@
           "bytes_acked"
         ],
         "type": "object"
+      },
+      "CompliancePolicy": {
+        "properties": {
+          "allow_foreign_residency": {
+            "type": "boolean"
+          },
+          "level": {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "zero_retention": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "level",
+          "zero_retention",
+          "allow_foreign_residency",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "CompliancePolicyInput": {
+        "oneOf": [
+          {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        ]
       },
       "Conversation": {
         "properties": {
@@ -67,6 +215,7 @@
             "type": "string"
           },
           "state": {
+            "description": "Lifecycle of a conversational agent session.",
             "enum": [
               "active",
               "stopped"
@@ -75,10 +224,144 @@
           }
         },
         "required": [
+          "config",
           "id",
           "session_id",
-          "state",
-          "config"
+          "state"
+        ],
+        "type": "object"
+      },
+      "CorrectionEvent": {
+        "description": "Durable correction payload attached to a recording event.",
+        "properties": {
+          "session_id": {
+            "description": "Session owning the transcript.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "spans": {
+            "description": "Spans to apply to the provisional transcript.",
+            "items": {
+              "$ref": "#/components/schemas/CorrectionSpan"
+            },
+            "type": "array"
+          },
+          "window": {
+            "$ref": "#/components/schemas/CorrectionRange",
+            "description": "Audio range covered by the correction pass."
+          },
+          "window_id": {
+            "description": "Identifier of the correction window that produced this event.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_id",
+          "session_id",
+          "window",
+          "spans"
+        ],
+        "type": "object"
+      },
+      "CorrectionKind": {
+        "description": "The edit operation encoded by a correction span.",
+        "enum": [
+          "replace",
+          "insert",
+          "delete"
+        ],
+        "type": "string"
+      },
+      "CorrectionRange": {
+        "description": "A time range covered by one correction pass.",
+        "properties": {
+          "end_ms": {
+            "description": "Exclusive end offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_ms": {
+            "description": "Inclusive start offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start_ms",
+          "end_ms"
+        ],
+        "type": "object"
+      },
+      "CorrectionSpan": {
+        "description": "A correction span anchored to a stable utterance and optional word IDs.\n\n`from_word_index` is inclusive and `to_word_index` is exclusive for replace and\ndelete spans. Insert spans have `from_word_index == to_word_index` and insert\nbefore the word at that index.",
+        "properties": {
+          "from_ms": {
+            "description": "Start timestamp of the affected words in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from_word_id": {
+            "description": "Stable identifier of the first affected word, when available.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from_word_index": {
+            "description": "Inclusive starting word index within the utterance.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CorrectionKind",
+            "description": "Kind of correction."
+          },
+          "old_text": {
+            "description": "Fast-tier text being replaced or removed.",
+            "type": "string"
+          },
+          "text": {
+            "description": "Corrected text; empty for delete spans.",
+            "type": "string"
+          },
+          "to_ms": {
+            "description": "End timestamp of the affected words in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to_word_id": {
+            "description": "Stable identifier of the last affected word, when available.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_word_index": {
+            "description": "Exclusive ending word index within the utterance.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "utterance_id": {
+            "description": "Stable utterance identifier in the provisional transcript.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "utterance_id",
+          "from_word_index",
+          "to_word_index",
+          "from_ms",
+          "to_ms",
+          "text",
+          "kind"
         ],
         "type": "object"
       },
@@ -89,15 +372,17 @@
             "type": "string"
           },
           "end_of_thought_silence_ms": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           },
@@ -108,8 +393,17 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
+          },
+          "rolling_correction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              }
+            ]
           },
           "voice": {
             "type": "string"
@@ -118,6 +412,7 @@
             "type": "string"
           },
           "wake_phrase_tolerance": {
+            "format": "double",
             "type": "number"
           },
           "wake_phrases": {
@@ -137,10 +432,10 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "priority": {
+            "format": "int32",
             "type": "integer"
           },
           "queue": {
@@ -169,7 +464,10 @@
                 "type": "string"
               },
               "resource_kind": {
-                "const": "recording"
+                "enum": [
+                  "recording"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -183,14 +481,20 @@
             "additionalProperties": false,
             "properties": {
               "operation": {
-                "const": "stream"
+                "enum": [
+                  "stream"
+                ],
+                "type": "string"
               },
               "resource_id": {
                 "format": "uuid",
                 "type": "string"
               },
               "resource_kind": {
-                "const": "conversation"
+                "enum": [
+                  "conversation"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -204,6 +508,7 @@
       },
       "CreateRecording": {
         "additionalProperties": false,
+        "description": "Creates a recording and its internal input session.",
         "properties": {
           "checksum_sha256": {
             "pattern": "^[0-9a-fA-F]{64}$",
@@ -216,6 +521,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -223,6 +529,7 @@
             "type": "string"
           },
           "expected_size_bytes": {
+            "format": "int64",
             "minimum": 0,
             "type": [
               "integer",
@@ -230,12 +537,12 @@
             ]
           },
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           },
@@ -243,10 +550,20 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
+          },
+          "rolling_correction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              }
+            ]
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -272,6 +589,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -282,8 +600,17 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
+          },
+          "rolling_correction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              }
+            ]
           }
         },
         "type": "object"
@@ -291,6 +618,16 @@
       "CreateSpeaker": {
         "additionalProperties": false,
         "properties": {
+          "candidate_names": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CandidateNames"
+              }
+            ]
+          },
           "display_name": {
             "type": [
               "string",
@@ -302,12 +639,12 @@
             "type": "string"
           },
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           }
@@ -321,12 +658,12 @@
         "additionalProperties": false,
         "properties": {
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           }
@@ -427,6 +764,7 @@
             "type": "string"
           },
           "priority": {
+            "format": "int32",
             "type": "integer"
           },
           "queue": {
@@ -459,6 +797,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -472,12 +811,14 @@
             "type": "array"
           },
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "events_url": {
             "type": "string"
           },
           "expected_size_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -503,16 +844,15 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -521,6 +861,7 @@
             "type": "string"
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -528,6 +869,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -548,6 +890,7 @@
             ]
           },
           "uploaded_bytes": {
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -603,6 +946,9 @@
       },
       "CreatedSpeaker": {
         "properties": {
+          "candidate_names": {
+            "$ref": "#/components/schemas/CandidateNames"
+          },
           "external_id": {
             "type": "string"
           },
@@ -616,7 +962,8 @@
         },
         "required": [
           "id",
-          "external_id"
+          "external_id",
+          "candidate_names"
         ],
         "type": "object"
       },
@@ -693,11 +1040,16 @@
         "type": "object"
       },
       "DraftAnnotation": {
+        "description": "An untrusted provisional transcript range supplied by a client.",
         "properties": {
           "channel_index": {
+            "description": "Channel within the stream.",
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "draft_id": {
+            "description": "Stable client-owned draft identifier. Older clients may omit it.",
             "format": "uuid",
             "type": [
               "string",
@@ -705,21 +1057,34 @@
             ]
           },
           "end_ms": {
+            "description": "End offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "revision": {
+            "description": "Replaces the previous content for this draft when greater.",
+            "format": "int64",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
             ]
           },
           "start_ms": {
+            "description": "Start offset in milliseconds from the start of the session audio.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "stream_id": {
+            "description": "Stream within the session.",
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "text": {
+            "description": "Draft text. Never authoritative and never passed to agent tools.",
             "type": "string"
           }
         },
@@ -744,6 +1109,39 @@
         },
         "type": "object"
       },
+      "FindReplaceEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "value": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
       "Job": {
         "properties": {
           "audio_id": {
@@ -762,6 +1160,7 @@
           },
           "result": {},
           "status": {
+            "description": "Lifecycle of a durable job.",
             "enum": [
               "queued",
               "running",
@@ -829,9 +1228,67 @@
         ],
         "type": "object"
       },
+      "KeytermEntry": {
+        "oneOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "keys": {
+                "items": {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "keys"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "KeytermMatch": {
+        "properties": {
+          "confidence": {
+            "type": "number"
+          },
+          "end_index": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "replaced": {
+            "type": "boolean"
+          },
+          "start_index": {
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "start_index",
+          "end_index",
+          "confidence",
+          "replaced"
+        ],
+        "type": "object"
+      },
       "LiveTicket": {
         "properties": {
           "expires_in_seconds": {
+            "format": "int64",
             "type": "integer"
           },
           "ticket": {
@@ -845,6 +1302,136 @@
           "ticket",
           "url",
           "expires_in_seconds"
+        ],
+        "type": "object"
+      },
+      "ModelAuditRecord": {
+        "properties": {
+          "checksum": {
+            "type": "string"
+          },
+          "compliance": {
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "overridden": {
+                "type": "boolean"
+              },
+              "override_reason_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "level",
+              "zero_retention",
+              "allow_foreign_residency",
+              "overridden",
+              "override_reason_hash"
+            ],
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "prev_hash": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "record_hash": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "id",
+          "event_id",
+          "session_id",
+          "job_id",
+          "model_id",
+          "model_version",
+          "checksum",
+          "purpose",
+          "compliance",
+          "subject_hash",
+          "parameters",
+          "prev_hash",
+          "record_hash",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ModelAuditRecordList": {
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ModelAuditRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
         ],
         "type": "object"
       },
@@ -881,6 +1468,7 @@
             ]
           },
           "memory_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -918,6 +1506,7 @@
             "type": "string"
           },
           "size_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -950,26 +1539,98 @@
         ],
         "type": "object"
       },
-      "NewGrant": {
-        "additionalProperties": false,
+      "ModelProvenance": {
+        "description": "Provenance for one model involved in producing a transcript.",
         "properties": {
-          "role": {
-            "enum": [
-              "member",
-              "viewer"
-            ],
+          "error": {
+            "description": "Failure or skip reason when the model did not succeed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest_id": {
+            "description": "Optional model manifest identifier when a model registry is configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "Model identifier, such as the service or model family name.",
             "type": "string"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/ModelPurpose",
+            "description": "Processing stage the model served."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus",
+            "description": "Whether the model succeeded, failed, or was skipped."
+          },
+          "version": {
+            "description": "Model version or revision.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "version",
+          "purpose",
+          "status",
+          "error",
+          "manifest_id"
+        ],
+        "type": "object"
+      },
+      "ModelPurpose": {
+        "description": "The processing stage a model contributed to.",
+        "enum": [
+          "asr",
+          "diarization",
+          "embedding"
+        ],
+        "type": "string"
+      },
+      "ModelStatus": {
+        "description": "Outcome of one model for a transcript.",
+        "enum": [
+          "succeeded",
+          "failed",
+          "skipped"
+        ],
+        "type": "string"
+      },
+      "NewGrant": {
+        "additionalProperties": false,
+        "description": "Parameters for issuing a delegated resource grant.",
+        "properties": {
+          "role": {
+            "description": "Optional grant role; defaults to member.",
+            "oneOf": [
+              {
+                "enum": [
+                  "member",
+                  "viewer"
+                ],
+                "type": "string"
+              }
+            ]
+          },
           "scopes": {
+            "description": "Optional scopes; defaults depend on the resource.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "ttl_seconds": {
+            "description": "Optional lifetime in seconds, clamped to one minute through one day.",
+            "format": "int64",
             "type": "integer"
           },
           "user_ref": {
+            "description": "App-local user reference.",
             "maxLength": 512,
             "minLength": 1,
             "type": "string"
@@ -982,6 +1643,294 @@
       },
       "OpenApiDocument": {
         "additionalProperties": true,
+        "type": "object"
+      },
+      "Policy": {
+        "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicy"
+          },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "filter_filler_words": {
+            "default": false,
+            "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
+          "speaker_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PolicyInput": {
+        "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicyInput"
+          },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "filter_filler_words": {
+            "default": false,
+            "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
+          "speaker_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "Recording": {
@@ -1003,6 +1952,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -1016,12 +1966,14 @@
             "type": "array"
           },
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "events_url": {
             "type": "string"
           },
           "expected_size_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -1044,16 +1996,15 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -1062,6 +2013,7 @@
             "type": "string"
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -1069,6 +2021,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -1089,6 +2042,7 @@
             ]
           },
           "uploaded_bytes": {
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -1119,8 +2073,12 @@
       },
       "RecordingEvent": {
         "properties": {
-          "data": {},
+          "data": {
+            "additionalProperties": true,
+            "type": "object"
+          },
           "id": {
+            "format": "int64",
             "type": "integer"
           },
           "type": {
@@ -1137,6 +2095,7 @@
       "RecordingEvents": {
         "properties": {
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "events": {
@@ -1177,6 +2136,7 @@
       "RecordingPart": {
         "properties": {
           "acked_chunks": {
+            "format": "int64",
             "type": "integer"
           },
           "audio_id": {
@@ -1187,9 +2147,12 @@
             ]
           },
           "bytes_acked": {
+            "format": "int64",
             "type": "integer"
           },
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "job_id": {
@@ -1206,12 +2169,15 @@
             ]
           },
           "next_sequence": {
+            "format": "int64",
             "type": "integer"
           },
           "revision": {
+            "format": "int64",
             "type": "integer"
           },
           "status": {
+            "description": "Lifecycle of one recording stream/channel part.",
             "enum": [
               "awaiting_upload",
               "uploading",
@@ -1222,15 +2188,17 @@
             "type": "string"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "transcript": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           }
@@ -1257,6 +2225,7 @@
             "type": "string"
           },
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "id": {
@@ -1267,9 +2236,12 @@
             "items": {
               "properties": {
                 "channel_index": {
+                  "format": "int32",
+                  "minimum": 0,
                   "type": "integer"
                 },
                 "status": {
+                  "description": "Lifecycle of one recording stream/channel part.",
                   "enum": [
                     "awaiting_upload",
                     "uploading",
@@ -1280,6 +2252,8 @@
                   "type": "string"
                 },
                 "stream_id": {
+                  "format": "int32",
+                  "minimum": 0,
                   "type": "integer"
                 }
               },
@@ -1293,6 +2267,7 @@
             "type": "array"
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -1300,6 +2275,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -1343,12 +2319,12 @@
             "type": "array"
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -1357,6 +2333,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -1380,12 +2357,16 @@
       "RecordingTranscriptPart": {
         "properties": {
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "revision": {
+            "format": "int64",
             "type": "integer"
           },
           "status": {
+            "description": "Lifecycle of one recording stream/channel part.",
             "enum": [
               "awaiting_upload",
               "uploading",
@@ -1396,15 +2377,17 @@
             "type": "string"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "transcript": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           }
@@ -1434,8 +2417,7 @@
         "additionalProperties": false,
         "properties": {
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           }
         },
         "type": "object"
@@ -1451,9 +2433,51 @@
         ],
         "type": "object"
       },
+      "RollingCorrectionConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RollingCorrectionMode"
+          },
+          "turn_count": {
+            "format": "int64",
+            "maximum": 50,
+            "minimum": 5,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_lifetime_seconds": {
+            "default": 30,
+            "format": "int64",
+            "maximum": 900,
+            "minimum": 15,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "RollingCorrectionMode": {
+        "enum": [
+          "window_lifetime",
+          "turn_count"
+        ],
+        "type": "string"
+      },
       "RotateWebhookSecretResult": {
         "properties": {
           "previous_secret_expires_in": {
+            "format": "int64",
             "type": "integer"
           },
           "secret": {
@@ -1485,7 +2509,21 @@
             "format": "uuid",
             "type": "string"
           },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
+          "rolling_correction": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              }
+            ]
+          },
           "status": {
+            "description": "Lifecycle of a live session.",
             "enum": [
               "open",
               "closed"
@@ -1498,7 +2536,9 @@
           "destination",
           "draft_mode",
           "status",
-          "final_job_id"
+          "final_job_id",
+          "policy",
+          "rolling_correction"
         ],
         "type": "object"
       },
@@ -1525,20 +2565,27 @@
             ]
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
+          },
+          "provisional_transcripts": {
+            "items": {
+              "$ref": "#/components/schemas/SessionTranscriptEntry"
+            },
+            "type": "array"
           },
           "session_id": {
             "format": "uuid",
             "type": "string"
           },
           "status": {
+            "description": "Lifecycle of a live session.",
             "enum": [
               "open",
               "closed"
@@ -1546,12 +2593,12 @@
             "type": "string"
           },
           "transcript": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -1575,12 +2622,16 @@
       "SessionTranscriptEntry": {
         "properties": {
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
             ]
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -1599,6 +2650,9 @@
       },
       "Speaker": {
         "properties": {
+          "candidate_names": {
+            "$ref": "#/components/schemas/CandidateNames"
+          },
           "display_name": {
             "type": [
               "string",
@@ -1627,6 +2681,7 @@
                   "type": "string"
                 },
                 "size_bytes": {
+                  "format": "int64",
                   "type": "integer"
                 }
               },
@@ -1645,29 +2700,221 @@
           "id",
           "external_id",
           "display_name",
+          "candidate_names",
           "samples"
         ],
         "type": "object"
       },
-      "Transcript": {
+      "SpeakerSourceSelection": {
         "properties": {
+          "name": {
+            "type": "string"
+          },
+          "user_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "TranscribePolicy": {
+        "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicyInput"
+          },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "filter_filler_words": {
+            "default": false,
+            "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "language": {
             "type": [
               "string",
               "null"
             ]
           },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
+          "speaker_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Transcript": {
+        "description": "A complete transcript for an audio object or session.",
+        "properties": {
+          "language": {
+            "description": "Detected or requested language.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_provenance": {
+            "description": "Models that produced, failed, or were skipped for this result.",
+            "items": {
+              "$ref": "#/components/schemas/ModelProvenance"
+            },
+            "type": "array"
+          },
+          "skipped_speaker_ids": {
+            "description": "Speaker or user identifiers whose reference snippets were missing or undecodable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "status": {
-            "enum": [
-              "provisional",
-              "final",
-              "superseded"
-            ],
-            "type": "string"
+            "description": "Lifecycle of this result.",
+            "oneOf": [
+              {
+                "description": "Whether a transcript is still a live estimate or an authoritative result.",
+                "enum": [
+                  "provisional",
+                  "final",
+                  "superseded"
+                ],
+                "type": "string"
+              }
+            ]
           },
           "utterances": {
+            "description": "Ordered spoken units.",
             "items": {
               "$ref": "#/components/schemas/TranscriptUtterance"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "description": "Non-fatal processing notes, such as models that ignored biasing options.",
+            "items": {
+              "type": "string"
             },
             "type": "array"
           }
@@ -1675,7 +2922,53 @@
         "required": [
           "status",
           "language",
-          "utterances"
+          "utterances",
+          "model_provenance"
+        ],
+        "type": "object"
+      },
+      "TranscriptContestedSpan": {
+        "description": "A run of words where consensus models disagreed.",
+        "properties": {
+          "end_ms": {
+            "description": "End offset of the span in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "end_word": {
+            "description": "Last word index in the utterance, inclusive.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "margin": {
+            "description": "Mean vote margin across the span, below `0.6`.",
+            "format": "double",
+            "type": "number"
+          },
+          "start_ms": {
+            "description": "Start offset of the span in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_word": {
+            "description": "First word index in the utterance, inclusive.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Text of the contested words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_word",
+          "end_word",
+          "start_ms",
+          "end_ms",
+          "text",
+          "margin"
         ],
         "type": "object"
       },
@@ -1700,6 +2993,8 @@
       "TranscriptRevision": {
         "properties": {
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "created_at": {
@@ -1707,6 +3002,7 @@
             "type": "string"
           },
           "revision": {
+            "format": "int64",
             "type": "integer"
           },
           "status": {
@@ -1717,6 +3013,8 @@
             "type": "string"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "transcript": {
@@ -1748,17 +3046,21 @@
         "type": "object"
       },
       "TranscriptSpeaker": {
+        "description": "How a speaker is identified in a transcript.",
         "properties": {
           "external_id": {
+            "description": "Optional caller-owned external identity resolved from snippets.",
             "type": [
               "string",
               "null"
             ]
           },
           "id": {
+            "description": "Cluster or identity label, stable within this transcript.",
             "type": "string"
           },
           "name": {
+            "description": "Optional display name resolved from a known speaker.",
             "type": [
               "string",
               "null"
@@ -1773,31 +3075,68 @@
         "type": "object"
       },
       "TranscriptUtterance": {
+        "description": "One contiguous spoken unit.",
         "properties": {
+          "agreement_score": {
+            "description": "Consensus agreement score in `[0.0, 1.0]`, or `None` when unscored.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "contested_spans": {
+            "description": "Contested word runs detected by multi-model consensus.",
+            "items": {
+              "$ref": "#/components/schemas/TranscriptContestedSpan"
+            },
+            "type": "array"
+          },
           "end_ms": {
+            "description": "End offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
+          "flagged_for_review": {
+            "description": "Whether agreement fell below the review threshold.",
+            "type": "boolean"
+          },
           "id": {
+            "description": "Stable identifier used to revise this unit without replacing the transcript.",
             "format": "uuid",
             "type": "string"
           },
+          "keyterms": {
+            "description": "Keyterm matches detected in this unit's text.",
+            "items": {
+              "$ref": "#/components/schemas/KeytermMatch"
+            },
+            "type": "array"
+          },
           "speaker": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TranscriptSpeaker"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TranscriptSpeaker",
+                "description": "Speaker assigned to this unit, when known."
               }
             ]
           },
           "start_ms": {
+            "description": "Start offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "text": {
+            "description": "Transcript text for this unit.",
             "type": "string"
           },
           "words": {
+            "description": "Words belonging to this unit.",
             "items": {
               "$ref": "#/components/schemas/TranscriptWord"
             },
@@ -1810,28 +3149,47 @@
           "end_ms",
           "text",
           "speaker",
-          "words"
+          "words",
+          "agreement_score",
+          "flagged_for_review",
+          "contested_spans"
         ],
         "type": "object"
       },
       "TranscriptWord": {
+        "description": "A recognized word with its time range.",
         "properties": {
           "confidence": {
+            "description": "Optional model confidence.",
+            "format": "float",
             "type": [
               "number",
               "null"
             ]
           },
           "end_ms": {
+            "description": "End offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "estimated": {
+            "description": "Whether the time range was estimated rather than reported by the model.",
             "type": "boolean"
           },
+          "id": {
+            "description": "Stable identifier used to reference this word in corrections.",
+            "format": "uuid",
+            "type": "string"
+          },
           "start_ms": {
+            "description": "Start offset in milliseconds from the start of the audio object.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "text": {
+            "description": "Recognized text, including leading whitespace when supplied by the model.",
             "type": "string"
           }
         },
@@ -1839,8 +3197,7 @@
           "start_ms",
           "end_ms",
           "text",
-          "confidence",
-          "estimated"
+          "confidence"
         ],
         "type": "object"
       },
@@ -1875,6 +3232,7 @@
             "type": "string"
           },
           "size_bytes": {
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -1915,6 +3273,7 @@
       "WebhookDelivery": {
         "properties": {
           "attempts": {
+            "format": "int64",
             "type": "integer"
           },
           "endpoint_id": {
@@ -1939,6 +3298,7 @@
             ]
           },
           "last_status": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -2066,6 +3426,11 @@
     }
   },
   "info": {
+    "description": "",
+    "license": {
+      "identifier": "MIT OR Apache-2.0",
+      "name": "MIT OR Apache-2.0"
+    },
     "title": "SAP API",
     "version": "1.0.0"
   },
@@ -2150,6 +3515,16 @@
     "/v1/audio": {
       "post": {
         "operationId": "uploadAudio",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "destination",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/octet-stream": {
@@ -2185,6 +3560,96 @@
         "summary": "Upload complete audio",
         "tags": [
           "audio"
+        ]
+      }
+    },
+    "/v1/audit-records": {
+      "get": {
+        "operationId": "listAuditRecords",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "checksum",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "override",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "override_reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "purpose",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAuditRecordList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List model audit records",
+        "tags": [
+          "audit"
         ]
       }
     },
@@ -2393,6 +3858,14 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -2761,7 +4234,6 @@
             "name": "model_id",
             "required": true,
             "schema": {
-              "format": "uuid",
               "type": "string"
             }
           },
@@ -2770,7 +4242,6 @@
             "name": "file_name",
             "required": true,
             "schema": {
-              "format": "uuid",
               "type": "string"
             }
           }
@@ -2806,6 +4277,26 @@
     "/v1/recordings": {
       "get": {
         "operationId": "listRecordings",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2967,6 +4458,26 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "stream_id",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel_index",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -3061,6 +4572,24 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -3100,6 +4629,23 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -3248,6 +4794,23 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3323,6 +4886,26 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stream_id",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel_index",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -3515,6 +5098,23 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -3775,6 +5375,14 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "destination",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -4101,6 +5709,17 @@
     "/v1/webhook-deliveries": {
       "get": {
         "operationId": "listWebhookDeliveries",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "endpoint_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

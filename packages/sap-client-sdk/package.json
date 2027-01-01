@@ -11,20 +11,34 @@
       "types": "./src/index.ts",
       "import": "./dist/index.js"
     },
-    "./sw": "./dist/sw.js"
+    "./sw": "./dist/sw.js",
+    "./zod": {
+      "types": "./src/zod.ts",
+      "import": "./dist/zod.js"
+    },
+    "./api-types": "./src/api-types.ts"
   },
   "scripts": {
-    "build": "bun build ./src/index.ts --outdir ./dist --target browser && bun build ./src/sw.ts --outdir ./dist --target browser",
+    "build": "bun build ./src/index.ts ./src/sw.ts ./src/zod.ts --outdir ./dist --target browser",
     "test": "bun test ./tests/*.test.ts",
     "test:browser": "playwright test",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src/"
+    "lint": "oxlint src/",
+    "generate:api": "openapi-typescript ../sap-server-sdk/openapi/public.json -o src/api-types.ts --default-non-nullable=false",
+    "generate:zod": "bun ../sap-server-sdk/scripts/generate-zod.mjs --input ../sap-server-sdk/openapi/public.json --output src/zod.ts",
+    "generate": "bun run generate:api && bun run generate:zod"
+  },
+  "dependencies": {
+    "zod": "catalog:"
   },
   "devDependencies": {
+    "@moonshine-ai/moonshine-wasm": "0.1.6",
     "@playwright/test": "1.66.1",
     "@types/bun": "latest",
     "cactus-needle": "0.3.0",
+    "openapi-typescript": "^7.13.0",
     "oxlint": "^1.99.0",
+    "parakeet.js": "1.4.4",
     "typescript": "catalog:"
   },
   "peerDependencies": {

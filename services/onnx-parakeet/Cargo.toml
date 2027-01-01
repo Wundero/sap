@@ -20,5 +20,9 @@ tower = { workspace = true, features = ["util"] }
 sherpa-onnx = { workspace = true }
 hound = { workspace = true }
 async-trait = { workspace = true }
+futures-util = "0.3"
 reqwest = { workspace = true }
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true
 

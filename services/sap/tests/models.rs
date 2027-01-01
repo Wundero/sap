@@ -53,10 +53,12 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store,
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -64,6 +66,8 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
         agent: None,
         acoustic_wake: None,
         models: Some(Arc::new(models)),
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

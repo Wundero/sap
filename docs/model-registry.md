@@ -16,6 +16,8 @@ name = "Qwen3-ASR 1.7B"
 architecture = "qwen3_asr"
 backend = "sidecar" # native | onnx | sidecar | vendor
 protocol = "qwen_chat" # sidecar only: qwen_chat | onnx_asr | onnx_diarization
+# memory_mb = 4096 # optional cluster placement runtime RAM requirement
+# gpu_memory_mb = 8192 # optional accelerator requirement; absent/0 means CPU-capable
 
 [capabilities]
 stages = ["asr"] # asr, diarization, segmentation, speaker_embedding, clustering
@@ -31,6 +33,11 @@ url = "https://example.test/licence"
 attribution = "Example attribution"
 commercial_use = "allowed" # allowed | not_allowed
 
+[compliance]
+level = "private" # local | private | baa | open
+zero_retention = true # promise not to retain input/output beyond the request
+foreign_residency = false # true if data may leave the local jurisdiction
+
 [weights]
 uri = "s3://sap-models/qwen3-asr/1.0.0/model.tar"
 sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -38,6 +45,10 @@ size_bytes = 123456789
 # filename = "model.tar" # optional; defaults to the final URI path segment
 ```
 
+- Optional `memory_mb` / `gpu_memory_mb` fields declare runtime host and accelerator
+  memory requirements for cluster placement. Without `memory_mb`, placement estimates
+  runtime host memory from the weight artifact size with runtime overhead; without
+  `gpu_memory_mb`, a model is CPU-capable unless the node explicitly targets a GPU device.
 - Checksums are 64 hexadecimal SHA-256 characters. A manifest missing a checksum,
   capability stage, licence, or safe weight path fails validation. `capabilities.source_url`
   is descriptive metadata for discovery/audit; the server's pipeline stages currently
@@ -47,6 +58,13 @@ size_bytes = 123456789
 - `commercial_use = "not_allowed"` models can be catalogued, but a pipeline that selects
   them is rejected while the deployment has commercial use enabled (the default). The
   error names the model, version, and licence and says what to do.
+- `[compliance]` declares how a backend may handle audio, hints, transcripts,
+  embeddings, rescorers and shadow models. Omitted fields default conservatively:
+  in-process `native`/`onnx` backends are `local` with zero retention and no foreign
+  residency; `sidecar`/`vendor` backends default to `open` with no zero-retention or
+  residency promise, so an operator must state `level = "private"` plus
+  `zero_retention = true` and `foreign_residency = false` to make a self-hosted sidecar
+  usable by a `private` session.
 
 ## Weights from S3
 
@@ -98,6 +116,9 @@ url = "http://onnx-diarization:8082"
 # segmentation = { model = "pyannote-seg" }
 # embedding = { model = "pyannote-embed" }
 # clustering = { model = "ahc" }
+
+# Optional shadow evaluation models (audited, compliance-checked, never affect output):
+# shadow = [{ model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084", share = 0.25 }]
 ```
 
 At load, SAP checks that:
@@ -121,14 +142,55 @@ fields remain supported when `[pipeline]` is omitted.
 - `DiarizationStage` sits on `Diarizer`; a diarization pipeline may also be composed from
   `SegmentationStage`, `SpeakerEmbeddingStage`, and `ClusteringStage`.
 - `native`, `onnx`, `sidecar`, and `vendor` are `BackendKind` values created through the
-  common `BackendFactory` trait. The built-in server supplies the `sidecar` adapter; other
-  runtimes register factories behind the same stage traits without changing pipeline or
-  server code.
+  common `BackendFactory` trait. The built-in server supplies the `sidecar` adapter and
+  the in-process Candle `native` adapter (`architecture = "whisper"`, `stages = ["asr"]`
+  with a tarred weight artifact or unpacked directory; see
+  [candle-inference.md](candle-inference.md)). Native stages run inference off the async
+  reactor under bounded concurrency (`SAP_CANDLE_CONCURRENCY`,
+  `SAP_CANDLE_QUEUE_TIMEOUT_MS`) and map model/panic failures to transcription errors;
+  an API-only process keeps live connections up if a model pipeline fails to load, while
+  worker and combined API+worker processes fail fast at startup. Other runtimes register
+  factories behind the same stage traits without changing pipeline or server code.
+
+## Compliance enforcement
+
+The deployment config sets `[compliance]` `default_level` and `loosest_level` (see
+[platform-configuration.md](platform-configuration.md)). Each session may tighten from
+the default; requesting a looser level or qualifier requires the `compliance:override`
+permission and, when configured, a non-empty reason. The effective policy is stored in
+the session/job policy under `policy.compliance` and is copied to all jobs derived from
+that session.
+
+When a session starts or a worker resolves a pipeline, models whose `level` is looser
+than the session or whose retention/residency qualifiers conflict are excluded. Multiple
+ASR slots may be filtered down to the permitted subset, but if an ASR or diarization
+stage has no permitted backend the pipeline fails to start or the job fails instead of
+dropping that stage. Legacy HTTP `[worker]` transcription and `embedding.url` endpoints
+have no manifest metadata and are treated as `open`/retained/foreign-residency, so strict
+sessions reject them rather than contacting an unknown third party.
+
+## Model audit trail
+
+Every session, recording, conversation and job records the models that will handle
+it before audio is processed, including shadow models and mid-session snapshot
+changes. Records are append-only, hash-chained (`sap audit verify`), keyed-hashed
+for patient-data fields, and exported through a transactional outbox. See
+[model-audit.md](model-audit.md).
 
 ## Manifest changes and sessions
 
 The active pipeline is an immutable snapshot of validated model bindings. The runtime
 watches manifest contents and rebuilds a new snapshot on change. Live sessions capture
 their snapshot when they start and workers resolve a snapshot per job, so a manifest edit
-only affects later sessions/jobs. Editing an existing version in place is refused and the
-last valid snapshot stays active.
+or promotion/rollback only affects later sessions/jobs. Editing an existing version in
+place is refused and the last valid snapshot stays active.
+
+## Promotion, rollback, shadow mode, and retired weights
+
+Use `sap models promote --manifest <candidate.toml> --manifest-dir <dir>` and
+`sap models rollback --model <id> --manifest-dir <dir>` to switch the active manifest
+for new sessions while recording manifest history in Postgres. Shadow slots support a
+`share` in `0.0..=1.0` (default `1.0`) selecting a deterministic share of sessions; they
+run after primary output is committed and never affect it. Retired weights stay cached
+and are pruned only after the audit retention period. See
+[model-evaluation.md](model-evaluation.md).

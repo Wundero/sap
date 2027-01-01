@@ -1,12 +1,16 @@
 //! Reloadable runtime snapshots for the configured model pipeline.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use sap_cluster::ModelKey;
 use sap_processing::{
-    AudioInput, BackendRegistry, BuiltPipeline, ModelCache, ModelError, ModelRegistry,
-    TranscribeError, TranscribePolicy, Transcriber, ValidatedPipeline, prepare_pipeline_weights,
+    AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
+    ModelBinding, ModelCache, ModelError, ModelRegistry, TranscribeError, TranscribePolicy,
+    Transcriber, ValidatedPipeline, prepare_pipeline_weights,
 };
 use tokio::sync::{Mutex, RwLock};
 
@@ -15,19 +19,26 @@ use crate::upload::sha256_hex;
 
 /// Holds the active immutable pipeline snapshot and observes manifest changes.
 ///
-/// Reloading validates the new manifests and builds a new snapshot. Existing
-/// sessions keep the snapshot they captured, so a manifest change only affects
-/// sessions started afterwards.
+/// In standalone mode the full pipeline is built eagerly. In cluster-managed mode
+/// models are loaded and unloaded through `load_model`/`unload_model` and the full
+/// pipeline snapshot exists only while every pipeline model is loaded.
 pub struct ModelPipelineRuntime {
     config: ModelPipelineConfig,
     cache: Arc<ModelCache>,
     backends: Arc<BackendRegistry>,
     internal_token: Option<String>,
-    current: RwLock<Arc<BuiltPipeline>>,
+    current: RwLock<Option<Arc<BuiltPipeline>>>,
+    permitted: RwLock<HashMap<ComplianceRequirements, (String, Arc<BuiltPipeline>)>>,
     registry: RwLock<ModelRegistry>,
+    pipeline: RwLock<ValidatedPipeline>,
     stamp: RwLock<String>,
     reload_lock: Mutex<()>,
+    compliance: DeploymentCompliance,
     supports_source: AtomicBool,
+    loaded: RwLock<BTreeSet<ModelKey>>,
+    weights: RwLock<BTreeMap<String, PathBuf>>,
+    operations: Mutex<()>,
+    managed: bool,
 }
 
 impl ModelPipelineRuntime {
@@ -35,43 +46,257 @@ impl ModelPipelineRuntime {
     pub async fn load(
         config: ModelPipelineConfig,
         internal_token: Option<String>,
+        compliance: DeploymentCompliance,
+    ) -> Result<Self, ModelError> {
+        Self::load_internal(config, internal_token, compliance, false).await
+    }
+
+    /// Validates manifests and pipeline without fetching weights or building models.
+    ///
+    /// Used when cluster placement decides which models this node loads.
+    pub async fn load_managed(
+        config: ModelPipelineConfig,
+        internal_token: Option<String>,
+        compliance: DeploymentCompliance,
+    ) -> Result<Self, ModelError> {
+        Self::load_internal(config, internal_token, compliance, true).await
+    }
+
+    async fn load_internal(
+        config: ModelPipelineConfig,
+        internal_token: Option<String>,
+        compliance: DeploymentCompliance,
+        managed: bool,
     ) -> Result<Self, ModelError> {
         let cache = Arc::new(ModelCache::from_s3(&config.cache_dir, &config.s3)?);
-        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let backends = Arc::new(crate::backends::registry());
         let registry = ModelRegistry::load_paths(&config.manifests, config.compliance)?;
         let pipeline = ValidatedPipeline::from_spec(&config.spec, &registry, &backends)?;
-        let built = build_snapshot_with_pipeline(
-            &config,
-            &pipeline,
-            &cache,
-            &backends,
-            internal_token.as_deref(),
-        )
-        .await?;
         let stamp = manifest_stamp(&config.manifests)?;
-        let supports_source = built.transcriber.supports_source();
+        let (current, weights, loaded, supports_source) = if managed {
+            (None, BTreeMap::new(), BTreeSet::new(), false)
+        } else {
+            let weights = prepare_pipeline_weights(&pipeline, &cache).await?;
+            let built = pipeline
+                .build_with_weights(
+                    &backends,
+                    internal_token.as_deref(),
+                    config.window_ms,
+                    &weights,
+                )
+                .await?;
+            let supports_source = built.transcriber.supports_source();
+            (
+                Some(Arc::new(built)),
+                weights,
+                pipeline_model_keys(&pipeline),
+                supports_source,
+            )
+        };
         Ok(Self {
             config,
             cache,
             backends,
             internal_token,
-            current: RwLock::new(Arc::new(built)),
+            current: RwLock::new(current),
+            permitted: RwLock::new(HashMap::new()),
             registry: RwLock::new(registry),
+            pipeline: RwLock::new(pipeline),
             stamp: RwLock::new(stamp),
             reload_lock: Mutex::new(()),
+            compliance,
             supports_source: AtomicBool::new(supports_source),
+            loaded: RwLock::new(loaded),
+            weights: RwLock::new(weights),
+            operations: Mutex::new(()),
+            managed,
         })
+    }
+
+    /// Returns the current ready snapshot, or an error when models are not fully loaded.
+    pub async fn current_snapshot(&self) -> Result<Arc<BuiltPipeline>, ModelError> {
+        if let Err(error) = self.refresh_if_changed().await {
+            tracing::warn!(%error, "model pipeline reload failed; keeping the previous snapshot");
+        }
+        if let Some(current) = self.current.read().await.clone() {
+            return Ok(current);
+        }
+        let required = self.required_models().await;
+        let loaded = self.loaded.read().await.clone();
+        let missing = required
+            .difference(&loaded)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        Err(ModelError::InvalidPipeline(format!(
+            "model pipeline is not loaded on this node (missing: {})",
+            if missing.is_empty() {
+                "unknown".to_owned()
+            } else {
+                missing.join(", ")
+            }
+        )))
+    }
+
+    /// Returns the deployment default compliance requirements.
+    #[must_use]
+    pub const fn default_requirements(&self) -> ComplianceRequirements {
+        self.compliance.default_requirements()
+    }
+
+    /// Returns the configured worker window bound in milliseconds.
+    #[must_use]
+    pub const fn window_ms(&self) -> u64 {
+        self.config.window_ms
     }
 
     /// Returns the current snapshot, reloading it first when manifests changed.
     ///
-    /// An invalid update is logged and ignored so a bad file edit cannot break
-    /// running or newly created sessions on this node.
+    /// Panics if cluster-managed models are not fully loaded; server callers use
+    /// [`Self::current_snapshot`] instead.
     pub async fn current(&self) -> Arc<BuiltPipeline> {
-        if let Err(error) = self.refresh_if_changed().await {
-            tracing::warn!(%error, "model pipeline reload failed; keeping the previous snapshot");
+        self.current_snapshot()
+            .await
+            .expect("model pipeline is not loaded; use current_snapshot")
+    }
+
+    /// Returns the immutable model keys required by the validated pipeline.
+    pub async fn required_models(&self) -> BTreeSet<ModelKey> {
+        let pipeline = self.pipeline.read().await;
+        pipeline_model_keys(&pipeline)
+    }
+
+    /// Returns the models currently loaded and ready on this node.
+    pub async fn loaded_models(&self) -> BTreeSet<ModelKey> {
+        self.loaded.read().await.clone()
+    }
+
+    /// Fetches and loads one model version, rebuilding the pipeline when complete.
+    pub async fn load_model(&self, key: &ModelKey) -> Result<(), ModelError> {
+        let _guard = self.operations.lock().await;
+        let pipeline = self.pipeline.read().await.clone();
+        let binding = binding_for_key(&pipeline, key).ok_or_else(|| {
+            ModelError::InvalidPipeline(format!(
+                "model '{}' version '{}' is not part of the configured pipeline",
+                key.id, key.version
+            ))
+        })?;
+        if self.loaded.read().await.contains(key) {
+            return Ok(());
         }
-        self.current.read().await.clone()
+        let path = self.cache.ensure_cached(binding).await?;
+        let weight_key = format!("{}@{}", key.id, key.version);
+        self.weights.write().await.insert(weight_key.clone(), path);
+        self.loaded.write().await.insert(key.clone());
+        if let Err(error) = self.rebuild_if_complete_locked(&pipeline).await {
+            self.loaded.write().await.remove(key);
+            self.weights.write().await.remove(&weight_key);
+            *self.current.write().await = None;
+            *self.permitted.write().await = HashMap::new();
+            self.supports_source.store(false, Ordering::Relaxed);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Unloads one model version and drops the pipeline snapshot until reloaded.
+    pub async fn unload_model(&self, key: &ModelKey) -> Result<(), ModelError> {
+        let _guard = self.operations.lock().await;
+        let removed = self.loaded.write().await.remove(key);
+        self.weights
+            .write()
+            .await
+            .remove(&format!("{}@{}", key.id, key.version));
+        if removed {
+            let pipeline = self.pipeline.read().await.clone();
+            self.rebuild_if_complete_locked(&pipeline).await?;
+        }
+        Ok(())
+    }
+
+    /// Loads every model required by the configured pipeline.
+    pub async fn load_all_models(&self) -> Result<(), ModelError> {
+        for key in self.required_models().await {
+            self.load_model(&key).await?;
+        }
+        Ok(())
+    }
+
+    async fn rebuild_if_complete_locked(
+        &self,
+        pipeline: &ValidatedPipeline,
+    ) -> Result<(), ModelError> {
+        let required = pipeline_model_keys(pipeline);
+        let loaded = self.loaded.read().await.clone();
+        if !required.is_subset(&loaded) {
+            *self.current.write().await = None;
+            *self.permitted.write().await = HashMap::new();
+            self.supports_source.store(false, Ordering::Relaxed);
+            return Ok(());
+        }
+        let weights = self.weights.read().await.clone();
+        let built = self.build_locked(pipeline, &weights).await?;
+        self.supports_source
+            .store(built.transcriber.supports_source(), Ordering::Relaxed);
+        *self.current.write().await = Some(Arc::new(built));
+        *self.permitted.write().await = HashMap::new();
+        Ok(())
+    }
+
+    async fn build_locked(
+        &self,
+        pipeline: &ValidatedPipeline,
+        weights: &BTreeMap<String, PathBuf>,
+    ) -> Result<BuiltPipeline, ModelError> {
+        pipeline
+            .build_with_weights(
+                &self.backends,
+                self.internal_token.as_deref(),
+                self.config.window_ms,
+                weights,
+            )
+            .await
+    }
+
+    /// Returns a snapshot containing only backends permitted by `requirements`.
+    ///
+    /// The full snapshot is reused when every configured backend is permitted.
+    /// Filtered snapshots are cached per compliance requirement set and cleared
+    /// whenever a reload produces a new manifest snapshot.
+    pub async fn pipeline_for(
+        &self,
+        requirements: &ComplianceRequirements,
+    ) -> Result<Arc<BuiltPipeline>, ModelError> {
+        let current = self.current_snapshot().await?;
+        let stamp = self.stamp.read().await.clone();
+        let permitted = current.bindings.permit(requirements)?;
+        if permitted == current.bindings {
+            return Ok(current);
+        }
+        if let Some((cached_stamp, cached)) = self.permitted.read().await.get(requirements).cloned()
+            && cached_stamp == stamp
+        {
+            return Ok(cached);
+        }
+        let built = Arc::new(
+            build_snapshot_with_pipeline(
+                &self.config,
+                &permitted,
+                &self.cache,
+                &self.backends,
+                self.internal_token.as_deref(),
+            )
+            .await?,
+        );
+        // Entries are tagged with the manifest stamp; a concurrent reload clears
+        // the map and changes the stamp, so an in-flight build from the old
+        // snapshot can never be served after the reload completes.
+        if *self.stamp.read().await == stamp {
+            self.permitted
+                .write()
+                .await
+                .insert(*requirements, (stamp, built.clone()));
+        }
+        Ok(built)
     }
 
     /// Reloads manifests if their contents changed, returning whether a new snapshot was built.
@@ -86,24 +311,43 @@ impl ModelPipelineRuntime {
             return Ok(false);
         }
         let result = async {
+            let _operations = self.operations.lock().await;
             let registry = {
                 let current = self.registry.read().await;
                 current.refresh(&self.config.manifests)?
             };
             let pipeline =
                 ValidatedPipeline::from_spec(&self.config.spec, &registry, &self.backends)?;
-            let built = build_snapshot_with_pipeline(
-                &self.config,
-                &pipeline,
-                &self.cache,
-                &self.backends,
-                self.internal_token.as_deref(),
-            )
-            .await?;
-            self.supports_source
-                .store(built.transcriber.supports_source(), Ordering::Relaxed);
-            *self.registry.write().await = registry;
-            *self.current.write().await = Arc::new(built);
+            if self.managed {
+                let keep: BTreeSet<ModelKey> = self
+                    .loaded
+                    .read()
+                    .await
+                    .intersection(&pipeline_model_keys(&pipeline))
+                    .cloned()
+                    .collect();
+                *self.loaded.write().await = keep;
+                *self.registry.write().await = registry;
+                *self.pipeline.write().await = pipeline.clone();
+                self.rebuild_if_complete_locked(&pipeline).await?;
+            } else {
+                let weights = prepare_pipeline_weights(&pipeline, &self.cache).await?;
+                let built = self.build_locked(&pipeline, &weights).await?;
+                let loaded = pipeline_model_keys(&pipeline);
+                let previous = self.current.read().await.clone();
+                if let Some(previous) = previous {
+                    self.retire_removed_weights(&previous.bindings, &built.bindings)
+                        .await;
+                }
+                self.supports_source
+                    .store(built.transcriber.supports_source(), Ordering::Relaxed);
+                *self.registry.write().await = registry;
+                *self.pipeline.write().await = pipeline;
+                *self.weights.write().await = weights;
+                *self.loaded.write().await = loaded;
+                *self.current.write().await = Some(Arc::new(built));
+            }
+            *self.permitted.write().await = HashMap::new();
             Ok(())
         }
         .await;
@@ -112,6 +356,105 @@ impl ModelPipelineRuntime {
         *self.stamp.write().await = stamp;
         result.map(|()| true)
     }
+
+    async fn retire_removed_weights(&self, previous: &ValidatedPipeline, next: &ValidatedPipeline) {
+        let keys: BTreeSet<(String, String, String)> = next
+            .model_bindings()
+            .into_iter()
+            .map(|binding| {
+                (
+                    binding.id.clone(),
+                    binding.version.clone(),
+                    binding.checksum.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        for binding in previous.model_bindings() {
+            let key = (
+                binding.id.clone(),
+                binding.version.clone(),
+                binding.checksum.to_ascii_lowercase(),
+            );
+            if keys.contains(&key) {
+                continue;
+            }
+            match self.cache.mark_retired(binding, now).await {
+                Ok(true) => tracing::info!(
+                    model_id = %binding.id,
+                    version = %binding.version,
+                    checksum = %binding.checksum,
+                    "retired model weights kept for audit retention"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    model_id = %binding.id,
+                    version = %binding.version,
+                    %error,
+                    "could not mark retired model weights"
+                ),
+            }
+        }
+    }
+
+    /// Prunes cached weights retired longer ago than `retention`.
+    pub async fn prune_retired_weights(
+        &self,
+        retention: std::time::Duration,
+    ) -> Result<usize, ModelError> {
+        let bindings: Vec<_> = self
+            .pipeline
+            .read()
+            .await
+            .model_bindings()
+            .into_iter()
+            .cloned()
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.cache.prune_retired(retention, &bindings, now).await
+    }
+}
+
+/// Periodically prunes retired model weights once audit retention expires.
+pub async fn run_weight_retention(runtime: Arc<ModelPipelineRuntime>, retention_seconds: u64) {
+    if retention_seconds == 0 {
+        return;
+    }
+    let retention = std::time::Duration::from_secs(retention_seconds);
+    loop {
+        match runtime.prune_retired_weights(retention).await {
+            Ok(deleted) if deleted > 0 => {
+                tracing::info!(deleted, "pruned retired model weights past audit retention");
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "model weight retention failed"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
+}
+
+fn pipeline_model_keys(pipeline: &ValidatedPipeline) -> BTreeSet<ModelKey> {
+    pipeline
+        .model_bindings()
+        .into_iter()
+        .map(|binding| ModelKey::new(binding.id.clone(), binding.version.clone()))
+        .collect()
+}
+
+fn binding_for_key<'a>(
+    pipeline: &'a ValidatedPipeline,
+    key: &ModelKey,
+) -> Option<&'a ModelBinding> {
+    pipeline
+        .model_bindings()
+        .into_iter()
+        .find(|binding| binding.id == key.id && binding.version == key.version)
 }
 
 async fn build_snapshot_with_pipeline(
@@ -121,9 +464,9 @@ async fn build_snapshot_with_pipeline(
     backends: &BackendRegistry,
     internal_token: Option<&str>,
 ) -> Result<BuiltPipeline, ModelError> {
-    prepare_pipeline_weights(pipeline, cache).await?;
+    let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build(backends, internal_token, config.window_ms)
+        .build_with_weights(backends, internal_token, config.window_ms, &weights)
         .await
 }
 
@@ -140,6 +483,57 @@ fn manifest_stamp(paths: &[std::path::PathBuf]) -> Result<String, ModelError> {
         combined.push('\n');
     }
     Ok(sha256_hex(combined.as_bytes()))
+}
+
+/// Loads the configured pipeline, swallowing failures only in API-only processes.
+///
+/// Worker and combined API+worker processes fail fast so they cannot start with an
+/// unusable worker transcriber. Public error strings keep the `model pipeline:` prefix.
+pub async fn load_optional_runtime(
+    config: Option<ModelPipelineConfig>,
+    api: bool,
+    worker: bool,
+    internal_token: Option<String>,
+    compliance: DeploymentCompliance,
+) -> Result<Option<Arc<ModelPipelineRuntime>>, String> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    match ModelPipelineRuntime::load(config, internal_token, compliance).await {
+        Ok(runtime) => Ok(Some(Arc::new(runtime))),
+        Err(error) if api && !worker => {
+            tracing::error!(
+                %error,
+                "model pipeline failed to load; API-only role will stay up without it"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(format!("model pipeline: {error}")),
+    }
+}
+
+/// Loads a cluster-managed runtime without fetching weights until placement assigns them.
+pub async fn load_optional_managed_runtime(
+    config: Option<ModelPipelineConfig>,
+    api: bool,
+    worker: bool,
+    internal_token: Option<String>,
+    compliance: DeploymentCompliance,
+) -> Result<Option<Arc<ModelPipelineRuntime>>, String> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    match ModelPipelineRuntime::load_managed(config, internal_token, compliance).await {
+        Ok(runtime) => Ok(Some(Arc::new(runtime))),
+        Err(error) if api && !worker => {
+            tracing::error!(
+                %error,
+                "model pipeline failed to load; API-only role will stay up without it"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(format!("model pipeline: {error}")),
+    }
 }
 
 /// Worker adapter that resolves the current full pipeline snapshot per job.
@@ -162,7 +556,14 @@ impl Transcriber for DynamicTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        let pipeline = self.runtime.current().await;
+        let requirements = policy
+            .compliance
+            .unwrap_or_else(|| self.runtime.default_requirements());
+        let pipeline = self
+            .runtime
+            .pipeline_for(&requirements)
+            .await
+            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
         pipeline.transcriber.transcribe(audio, policy).await
     }
 
@@ -175,18 +576,100 @@ impl Transcriber for DynamicTranscriber {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        let pipeline = self.runtime.current().await;
+        let requirements = policy
+            .compliance
+            .unwrap_or_else(|| self.runtime.default_requirements());
+        let pipeline = self
+            .runtime
+            .pipeline_for(&requirements)
+            .await
+            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
         pipeline.transcriber.transcribe_source(url, policy).await
     }
+}
+
+/// Spawns selected shadow model transcriptions without touching primary output.
+///
+/// The task is detached, errors are only logged, and the primary transcript is
+/// already committed before this is called. Returns the number of selected
+/// shadow models.
+pub fn spawn_shadow_evaluation(
+    pipeline: Arc<BuiltPipeline>,
+    session_key: String,
+    audio: Vec<u8>,
+    media_type: String,
+    policy: TranscribePolicy,
+) -> usize {
+    let selected: Vec<(String, String, String, Arc<dyn Transcriber>)> = pipeline
+        .shadow_for_session(&session_key)
+        .into_iter()
+        .map(|slot| {
+            (
+                slot.model.id.clone(),
+                slot.model.version.clone(),
+                slot.model.checksum.clone(),
+                slot.transcriber.clone(),
+            )
+        })
+        .collect();
+    let count = selected.len();
+    if count == 0 {
+        return 0;
+    }
+    tokio::spawn(async move {
+        let futures = selected
+            .into_iter()
+            .map(|(id, version, checksum, transcriber)| {
+                let audio = &audio;
+                let media_type = &media_type;
+                let policy = &policy;
+                let session_key = &session_key;
+                async move {
+                    let started = std::time::Instant::now();
+                    match transcriber
+                        .transcribe(
+                            AudioInput {
+                                bytes: audio,
+                                media_type,
+                            },
+                            policy,
+                        )
+                        .await
+                    {
+                        Ok(transcript) => tracing::info!(
+                            model_id = %id,
+                            model_version = %version,
+                            model_checksum = %checksum,
+                            session = %session_key,
+                            utterances = transcript.utterances.len(),
+                            latency_ms = started.elapsed().as_millis(),
+                            "shadow evaluation completed"
+                        ),
+                        Err(error) => tracing::warn!(
+                            model_id = %id,
+                            model_version = %version,
+                            session = %session_key,
+                            %error,
+                            "shadow evaluation failed"
+                        ),
+                    }
+                }
+            });
+        futures_util::future::join_all(futures).await;
+    });
+    count
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use sap_processing::{
-        CompliancePolicy, ModelError, PipelineSpec, S3WeightConfig, WeightSource,
+        ComplianceLevel, CompliancePolicy, ComplianceRequirements, ModelError, PipelineSpec,
+        S3WeightConfig, TranscribePolicy, WeightSource, pcm16k_to_wav,
     };
     use std::collections::BTreeMap;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     struct StaticSource {
         objects: BTreeMap<String, Vec<u8>>,
@@ -234,6 +717,41 @@ sha256 = "{checksum}"
 
     fn sha256(data: &[u8]) -> String {
         sha256_hex(data)
+    }
+
+    fn manifest_toml_for(
+        id: &str,
+        level: &str,
+        zero_retention: bool,
+        foreign_residency: bool,
+        uri: &str,
+        checksum: &str,
+    ) -> String {
+        format!(
+            r#"
+schema = 1
+id = "{id}"
+version = "1.0.0"
+backend = "sidecar"
+protocol = "onnx_asr"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "Apache-2.0"
+commercial_use = "allowed"
+
+[compliance]
+level = "{level}"
+zero_retention = {zero_retention}
+foreign_residency = {foreign_residency}
+
+[weights]
+uri = "{uri}"
+sha256 = "{checksum}"
+"#
+        )
     }
 
     #[tokio::test]
@@ -291,16 +809,24 @@ sha256 = "{checksum}"
             .await
             .unwrap();
         let stamp = manifest_stamp(&config.manifests).unwrap();
+        let loaded = pipeline_model_keys(&pipeline);
         let runtime = ModelPipelineRuntime {
             config,
             cache,
             backends,
             internal_token: None,
-            current: RwLock::new(Arc::new(built)),
+            current: RwLock::new(Some(Arc::new(built))),
+            permitted: RwLock::new(HashMap::new()),
             registry: RwLock::new(registry),
+            pipeline: RwLock::new(pipeline),
             stamp: RwLock::new(stamp),
             reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
             supports_source: AtomicBool::new(false),
+            loaded: RwLock::new(loaded),
+            weights: RwLock::new(BTreeMap::new()),
+            operations: Mutex::new(()),
+            managed: false,
         };
 
         let before = runtime.current().await;
@@ -353,6 +879,453 @@ sha256 = "{checksum}"
         }
         assert!(!runtime.refresh_if_changed().await.unwrap());
         assert_eq!(source.opens.load(Ordering::SeqCst), opens);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+    #[tokio::test]
+    async fn private_session_never_reaches_third_party_backend() {
+        let private_mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "private ok",
+                "tokens": []
+            })))
+            .mount(&private_mock)
+            .await;
+        let third_party = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "third party should not be called",
+                "tokens": []
+            })))
+            .mount(&third_party)
+            .await;
+
+        let directory =
+            std::env::temp_dir().join(format!("sap-compliance-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let private_path = directory.join("private.toml");
+        let third_path = directory.join("third-party.toml");
+        let private_bytes = b"private weights".to_vec();
+        let third_bytes = b"third party weights".to_vec();
+        let private_uri = "s3://models/private-asr/v1.bin";
+        let third_uri = "s3://models/third-party-asr/v1.bin";
+        std::fs::write(
+            &private_path,
+            manifest_toml_for(
+                "private-asr",
+                "private",
+                true,
+                false,
+                private_uri,
+                &sha256(&private_bytes),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &third_path,
+            manifest_toml_for(
+                "third-party-asr",
+                "open",
+                false,
+                true,
+                third_uri,
+                &sha256(&third_bytes),
+            ),
+        )
+        .unwrap();
+        let manifests = vec![private_path.clone(), third_path.clone()];
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([
+                (private_uri.to_owned(), private_bytes.clone()),
+                (third_uri.to_owned(), third_bytes.clone()),
+            ]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let spec: PipelineSpec = toml::from_str(&format!(
+            "asr = [\
+                {{ model = \"private-asr\", url = \"{}\" }},\
+                {{ model = \"third-party-asr\", url = \"{}\" }}\
+            ]",
+            private_mock.uri(),
+            third_party.uri(),
+        ))
+        .unwrap();
+        let registry = ModelRegistry::load_paths(&manifests, CompliancePolicy::default()).unwrap();
+        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let config = ModelPipelineConfig {
+            manifests,
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: pipeline.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
+        let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
+            .await
+            .unwrap();
+        let stamp = manifest_stamp(&config.manifests).unwrap();
+        let runtime = Arc::new(ModelPipelineRuntime {
+            config,
+            cache,
+            backends,
+            internal_token: None,
+            current: RwLock::new(Some(Arc::new(built))),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            loaded: RwLock::new(pipeline_model_keys(&pipeline)),
+            pipeline: RwLock::new(pipeline),
+            stamp: RwLock::new(stamp),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+            supports_source: AtomicBool::new(false),
+            weights: RwLock::new(BTreeMap::new()),
+            operations: Mutex::new(()),
+            managed: false,
+        });
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Private);
+        let selected = runtime.pipeline_for(&requirements).await.unwrap();
+        assert_eq!(selected.bindings.asr.len(), 1);
+        assert_eq!(selected.bindings.asr[0].model.id, "private-asr");
+
+        let transcriber = super::DynamicTranscriber::new(runtime);
+        let samples: Vec<i16> = (0..16_000)
+            .map(|index| {
+                let t = index as f32 / 16_000.0;
+                let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+                let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                    + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+                ((tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        let wav = pcm16k_to_wav(&samples).unwrap();
+        let transcript = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    compliance: Some(requirements),
+                    ..TranscribePolicy::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances[0].text, "private ok");
+        assert_eq!(private_mock.received_requests().await.unwrap().len(), 1);
+        assert!(
+            third_party.received_requests().await.unwrap().is_empty(),
+            "a private session must never reach a third-party backend"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+    struct GatedSource {
+        objects: BTreeMap<String, Vec<u8>>,
+        block_uri: String,
+        blocked: AtomicBool,
+        hit: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl WeightSource for GatedSource {
+        async fn open(
+            &self,
+            uri: &str,
+        ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>, ModelError> {
+            if uri == self.block_uri && !self.blocked.swap(true, Ordering::SeqCst) {
+                self.hit.notify_one();
+                self.release.notified().await;
+            }
+            let bytes = self
+                .objects
+                .get(uri)
+                .cloned()
+                .ok_or_else(|| ModelError::WeightSource(format!("missing fixture {uri}")))?;
+            Ok(Box::new(std::io::Cursor::new(bytes)))
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_reload_does_not_cache_stale_filtered_pipeline() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-runtime-race-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let private_path = directory.join("private.toml");
+        let open_path = directory.join("open.toml");
+        let old_bytes = b"private one".to_vec();
+        let new_bytes = b"private two".to_vec();
+        let open_bytes = b"open one".to_vec();
+        let old_uri = "s3://models/private/v1.bin";
+        let new_uri = "s3://models/private/v2.bin";
+        let open_uri = "s3://models/open/v1.bin";
+        let write_private = |version: &str, uri: &str, bytes: &[u8]| {
+            std::fs::write(
+                &private_path,
+                manifest_toml_for("private-asr", "private", true, false, uri, &sha256(bytes))
+                    .replace("version = \"1.0.0\"", &format!("version = \"{version}\"")),
+            )
+            .unwrap();
+        };
+        write_private("1.0.0", old_uri, &old_bytes);
+        std::fs::write(
+            &open_path,
+            manifest_toml_for(
+                "open-asr",
+                "open",
+                false,
+                true,
+                open_uri,
+                &sha256(&open_bytes),
+            ),
+        )
+        .unwrap();
+        let manifests = vec![private_path.clone(), open_path];
+        let source = Arc::new(GatedSource {
+            objects: BTreeMap::from([
+                (old_uri.to_owned(), old_bytes.clone()),
+                (new_uri.to_owned(), new_bytes),
+                (open_uri.to_owned(), open_bytes),
+            ]),
+            block_uri: old_uri.to_owned(),
+            blocked: AtomicBool::new(true),
+            hit: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let spec: PipelineSpec = toml::from_str(
+            "asr = [\
+                { model = \"private-asr\", url = \"http://127.0.0.1:9\" },\
+                { model = \"open-asr\", url = \"http://127.0.0.1:10\" }\
+            ]",
+        )
+        .unwrap();
+        let registry = ModelRegistry::load_paths(&manifests, CompliancePolicy::default()).unwrap();
+        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let config = ModelPipelineConfig {
+            manifests,
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: pipeline.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
+        let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
+            .await
+            .unwrap();
+        let stamp = manifest_stamp(&config.manifests).unwrap();
+        let runtime = Arc::new(ModelPipelineRuntime {
+            config,
+            cache,
+            backends,
+            internal_token: None,
+            current: RwLock::new(Some(Arc::new(built))),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            loaded: RwLock::new(pipeline_model_keys(&pipeline)),
+            pipeline: RwLock::new(pipeline),
+            stamp: RwLock::new(stamp),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+            supports_source: AtomicBool::new(false),
+            weights: RwLock::new(BTreeMap::new()),
+            operations: Mutex::new(()),
+            managed: false,
+        });
+        // Pre-populate the new version's cache so the reload does not need the
+        // cache lock held by the in-flight old filtered build, then drop only
+        // the old version's cache entries so that build blocks in the source.
+        write_private("1.1.0", new_uri, b"private two");
+        let new_registry =
+            ModelRegistry::load_paths(&runtime.config.manifests, CompliancePolicy::default())
+                .unwrap();
+        let new_pipeline =
+            ValidatedPipeline::from_spec(&runtime.config.spec, &new_registry, &runtime.backends)
+                .unwrap();
+        prepare_pipeline_weights(&new_pipeline, &runtime.cache)
+            .await
+            .unwrap();
+        write_private("1.0.0", old_uri, &old_bytes);
+        std::fs::remove_dir_all(runtime.cache.root().join("private-asr").join("1.0.0")).unwrap();
+        source.blocked.store(false, Ordering::SeqCst);
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Private);
+        let slow_runtime = runtime.clone();
+        let slow =
+            tokio::spawn(async move { slow_runtime.pipeline_for(&requirements).await.unwrap() });
+        source.hit.notified().await;
+
+        write_private("1.1.0", new_uri, b"private two");
+        assert!(runtime.refresh_if_changed().await.unwrap());
+        source.release.notify_one();
+        let stale = slow.await.unwrap();
+        assert_eq!(stale.bindings.asr[0].model.version, "1.0.0");
+
+        let fresh = runtime.pipeline_for(&requirements).await.unwrap();
+        assert_eq!(fresh.bindings.asr[0].model.version, "1.1.0");
+        assert_eq!(fresh.bindings.asr[0].model.id, "private-asr");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn pipeline_load_errors_fail_fast_except_in_api_only_role() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-runtime-role-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest_path = directory.join("asr.toml");
+        std::fs::write(
+            &manifest_path,
+            manifest_toml("1.0.0", "s3://models/asr/v1.bin", &"a".repeat(64)),
+        )
+        .unwrap();
+        let spec: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://127.0.0.1:9\" }]").unwrap();
+        let registry = ModelRegistry::load_paths(
+            std::slice::from_ref(&manifest_path),
+            CompliancePolicy::default(),
+        )
+        .unwrap();
+        let pipeline =
+            ValidatedPipeline::from_spec(&spec, &registry, &BackendRegistry::with_sidecar())
+                .unwrap();
+        let config = ModelPipelineConfig {
+            manifests: vec![manifest_path.clone()],
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline,
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        std::fs::remove_file(&manifest_path).unwrap();
+
+        assert!(
+            load_optional_runtime(
+                Some(config.clone()),
+                true,
+                false,
+                None,
+                DeploymentCompliance::default(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        for (api, worker) in [(false, true), (true, true)] {
+            let error = load_optional_runtime(
+                Some(config.clone()),
+                api,
+                worker,
+                None,
+                DeploymentCompliance::default(),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(error.starts_with("model pipeline:"), "{error}");
+        }
+        assert!(
+            load_optional_runtime(None, true, true, None, DeploymentCompliance::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn managed_runtime_loads_and_unloads_models_on_demand() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-runtime-managed-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest_path = directory.join("asr.toml");
+        let bytes = b"model version one".to_vec();
+        let uri = "s3://models/asr/v1.bin";
+        std::fs::write(&manifest_path, manifest_toml("1.0.0", uri, &sha256(&bytes))).unwrap();
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([(uri.to_owned(), bytes)]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let spec: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://127.0.0.1:9\" }]").unwrap();
+        let registry = ModelRegistry::load_paths(
+            std::slice::from_ref(&manifest_path),
+            CompliancePolicy::default(),
+        )
+        .unwrap();
+        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let config = ModelPipelineConfig {
+            manifests: vec![manifest_path.clone()],
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: pipeline.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        let stamp = manifest_stamp(&config.manifests).unwrap();
+        let runtime = ModelPipelineRuntime {
+            config,
+            cache: Arc::new(ModelCache::new(directory.join("cache"), source)),
+            backends,
+            internal_token: None,
+            current: RwLock::new(None),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            pipeline: RwLock::new(pipeline),
+            stamp: RwLock::new(stamp),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+            supports_source: AtomicBool::new(false),
+            loaded: RwLock::new(BTreeSet::new()),
+            weights: RwLock::new(BTreeMap::new()),
+            operations: Mutex::new(()),
+            managed: true,
+        };
+        let key = ModelKey::new("asr", "1.0.0");
+        assert!(runtime.current_snapshot().await.is_err());
+        runtime.load_model(&key).await.unwrap();
+        assert_eq!(runtime.loaded_models().await, BTreeSet::from([key.clone()]));
+        assert!(runtime.current_snapshot().await.is_ok());
+        runtime.unload_model(&key).await.unwrap();
+        assert!(runtime.loaded_models().await.is_empty());
+        assert!(runtime.current_snapshot().await.is_err());
         let _ = std::fs::remove_dir_all(directory);
     }
 }

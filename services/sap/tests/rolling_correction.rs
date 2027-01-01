@@ -76,6 +76,10 @@ fn utterance(id: Uuid, start_ms: u64, end_ms: u64, words: &[(&str, &str)]) -> Ut
                 estimated: false,
             })
             .collect(),
+        agreement_score: None,
+        flagged_for_review: false,
+        contested_spans: Vec::new(),
+        keyterms: Vec::new(),
     }
 }
 
@@ -305,7 +309,14 @@ impl Transcriber for FixedCorrector {
                 text: self.text.to_owned(),
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }
@@ -486,6 +497,9 @@ async fn late_correction_never_replaces_final_transcript() {
             4_500,
             &[(word.as_str(), "hello")],
         )],
+        model_provenance: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
+        warnings: Vec::new(),
     };
     let content = serde_json::to_value(&final_transcript).unwrap();
     sqlx::query(
@@ -621,10 +635,12 @@ async fn session_api_validates_and_exposes_rolling_correction() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = sap_server::api::router(sap_server::api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -632,6 +648,8 @@ async fn session_api_validates_and_exposes_rolling_correction() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

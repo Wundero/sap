@@ -6,13 +6,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
-use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
+use sap_domain::{
+    AudioObject, AudioObjectId, DraftAnnotation, ModelPurpose, SessionId, SessionStatus, WorkKind,
+};
 use sap_processing::{
-    AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, StageStore, TranscribeError,
-    TranscribePolicy, Transcriber, decode_to_wav, match_speakers,
+    AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
+    ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber, decode_to_wav,
+    ensure_model_provenance, match_speaker_embeddings, match_speakers, postprocess_transcript,
+    replace_names_in_transcript,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
+
+use crate::speaker_sources::SpeakerSource;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
@@ -22,6 +28,12 @@ struct TranscriptionHandler {
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
     embedder: Option<Arc<dyn Embedder>>,
+    speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
+    compliance_profile: Option<ModelCompliance>,
+    embedder_compliance: Option<ModelCompliance>,
+    default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
 }
 
 #[async_trait]
@@ -43,8 +55,10 @@ impl WorkHandler for TranscriptionHandler {
         let audio_store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
             HandlerError::new(format!("unknown destination {}", audio.destination))
         })?;
-        let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
-            .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
+        let policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
+            .map_err(|_| HandlerError::new("invalid processing policy"))?;
+        policy.validate().map_err(HandlerError::new)?;
+        let mut policy = policy.resolved().for_channel();
         let drafts = if policy.draft_hints {
             match self.store.get_job_session_id(owner, claim.job_id).await {
                 Ok(Some(session_id)) => self
@@ -57,10 +71,64 @@ impl WorkHandler for TranscriptionHandler {
         } else {
             Vec::new()
         };
+        validate_qa_flag_threshold(&policy)?;
         apply_draft_hints(&mut policy, &drafts);
+        if policy.speaker_source.is_some() && self.embedder.is_none() {
+            return Err(HandlerError::new(
+                "speaker source requires a configured embedding service",
+            ));
+        }
+        let requirements = policy.compliance.unwrap_or(self.default_requirements);
+        if let Some(profile) = &self.compliance_profile {
+            for data in [
+                ComplianceData::Audio,
+                ComplianceData::Hints,
+                ComplianceData::Transcripts,
+            ] {
+                profile
+                    .check(&requirements, data)
+                    .map_err(|reason| HandlerError::new(format!("compliance policy: {reason}")))?;
+            }
+        }
+        if self.embedder.is_some()
+            && let Some(profile) = &self.embedder_compliance
+        {
+            for data in [ComplianceData::Audio, ComplianceData::Embeddings] {
+                profile
+                    .check(&requirements, data)
+                    .map_err(|reason| HandlerError::new(format!("compliance policy: {reason}")))?;
+            }
+        }
         let user_ref = self
             .store
             .job_user_ref(claim.job_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let session_id = self
+            .store
+            .get_job_session_id(owner, claim.job_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let audit_records = crate::audit::plan_model_audit(
+            self.pipeline.as_deref(),
+            self.compliance_profile.as_ref(),
+            self.embedder_compliance.as_ref(),
+            &requirements,
+            &claim.input,
+            &user_ref,
+            session_id,
+            Some(claim.job_id),
+        )
+        .await
+        .map_err(|error| HandlerError::new(error.to_string()))?;
+        self.store
+            .ensure_model_audit(
+                owner,
+                session_id,
+                Some(claim.job_id),
+                &audit_records,
+                &self.audit_sinks,
+            )
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         let quota_id = uuid::Uuid::now_v7();
@@ -87,6 +155,7 @@ impl WorkHandler for TranscriptionHandler {
             audio: audio_identity(&audio),
             policy: stage_policy,
         };
+        let mut shadow_payload: Option<(Vec<u8>, String)> = None;
         let outcome: Result<HandlerOutcome, HandlerError> = async {
             let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
                 audio_store
@@ -97,7 +166,7 @@ impl WorkHandler for TranscriptionHandler {
             } else {
                 None
             };
-            let transcript = if let Some(url) = source_url {
+            let mut transcript = if let Some(url) = source_url {
                 self.transcriber
                     .transcribe_source(&url, &policy)
                     .await
@@ -125,9 +194,9 @@ impl WorkHandler for TranscriptionHandler {
                     Some(wav) => (wav.as_ref(), "audio/wav"),
                     None => (bytes.as_slice(), audio.media_type.as_str()),
                 };
-                let mut transcript = self
+                let output = self
                     .transcriber
-                    .transcribe_tracked(
+                    .transcribe_output(
                         AudioInput {
                             bytes: input_bytes,
                             media_type: input_media_type,
@@ -137,24 +206,8 @@ impl WorkHandler for TranscriptionHandler {
                     )
                     .await
                     .map_err(|error| HandlerError::new(error.to_string()))?;
+                let mut transcript = output.transcript;
                 if let Some(embedder) = &self.embedder {
-                    let speakers = self
-                        .store
-                        .list_speakers_with_embeddings(owner)
-                        .await
-                        .map_err(|error| HandlerError::new(error.to_string()))?;
-                    let candidates: Vec<SpeakerCandidate> = speakers
-                        .into_iter()
-                        .filter(|entry| {
-                            policy.speaker_ids.is_empty()
-                                || policy.speaker_ids.contains(&entry.speaker.external_id)
-                        })
-                        .map(|entry| SpeakerCandidate {
-                            external_id: entry.speaker.external_id,
-                            display_name: entry.speaker.display_name,
-                            embeddings: entry.embeddings,
-                        })
-                        .collect();
                     let threshold = policy
                         .speaker_match_threshold
                         .unwrap_or(DEFAULT_MATCH_THRESHOLD);
@@ -163,21 +216,98 @@ impl WorkHandler for TranscriptionHandler {
                             "speaker_match_threshold must be between 0 and 1",
                         ));
                     }
-                    match_speakers(
-                        AudioInput {
-                            bytes: input_bytes,
-                            media_type: input_media_type,
-                        },
-                        &mut transcript,
-                        &candidates,
-                        embedder.as_ref(),
-                        threshold,
-                    )
-                    .await
-                    .map_err(|error| HandlerError::new(error.to_string()))?;
+                    let resolution = if let Some(selected) = &policy.speaker_source {
+                        if !self
+                            .store
+                            .speaker_source_allowed(owner.app_id, &selected.name)
+                            .await
+                            .map_err(|error| HandlerError::new(error.to_string()))?
+                        {
+                            return Err(HandlerError::new(format!(
+                                "speaker source '{}' is not allowed for this app",
+                                selected.name
+                            )));
+                        }
+                        let source = self.speaker_sources.get(&selected.name).ok_or_else(|| {
+                            HandlerError::new(format!("unknown speaker source '{}'", selected.name))
+                        })?;
+                        for data in [ComplianceData::Audio, ComplianceData::Embeddings] {
+                            source
+                                .compliance()
+                                .check(&requirements, data)
+                                .map_err(|reason| {
+                                    HandlerError::new(format!("compliance policy: {reason}"))
+                                })?;
+                        }
+                        source
+                            .resolve(owner, &selected.user_ids, embedder.as_ref(), requirements)
+                            .await
+                            .map_err(|error| HandlerError::new(error.to_string()))?
+                    } else {
+                        let stored =
+                            crate::speaker_sources::StoredSpeakerSource::new(self.store.clone());
+                        stored
+                            .resolve(owner, &policy.speaker_ids, embedder.as_ref(), requirements)
+                            .await
+                            .map_err(|error| HandlerError::new(error.to_string()))?
+                    };
+                    transcript
+                        .skipped_speaker_ids
+                        .extend(resolution.skipped_speaker_ids);
+                    let candidates = resolution.candidates;
+                    let embedding_model_id = embedder.model_id();
+                    let use_precomputed = !output.speaker_embeddings.is_empty()
+                        && output.embedding_model_id.as_deref()
+                            == Some(embedding_model_id.as_str());
+                    let matched = if use_precomputed {
+                        let embeddings = output
+                            .speaker_embeddings
+                            .into_iter()
+                            .map(|entry| (entry.speaker, entry.embedding))
+                            .collect();
+                        match_speaker_embeddings(
+                            &mut transcript,
+                            &embeddings,
+                            &candidates,
+                            threshold,
+                            &embedder.model(),
+                            policy.speaker_labels.as_ref(),
+                        )
+                        .map_err(|error| HandlerError::new(error.to_string()))?
+                    } else {
+                        match_speakers(
+                            AudioInput {
+                                bytes: input_bytes,
+                                media_type: input_media_type,
+                            },
+                            &mut transcript,
+                            &candidates,
+                            embedder.as_ref(),
+                            threshold,
+                            policy.speaker_labels.as_ref(),
+                        )
+                        .await
+                        .map_err(|error| HandlerError::new(error.to_string()))?
+                    };
+                    if policy.replace_labels_in_transcript {
+                        replace_names_in_transcript(&mut transcript, &matched);
+                    }
                 }
+                shadow_payload = Some((bytes, audio.media_type.clone()));
                 transcript
             };
+            ensure_model_provenance(
+                &mut transcript,
+                &self.transcriber.models(),
+                ModelPurpose::Asr,
+            );
+            postprocess_transcript(&mut transcript, &policy);
+            if !transcript.warnings.is_empty() {
+                tracing::warn!(
+                    warnings = %transcript.warnings.join("; "),
+                    "ASR biasing options were not supported by every model"
+                );
+            }
             let duration_ms = transcript
                 .utterances
                 .iter()
@@ -198,9 +328,36 @@ impl WorkHandler for TranscriptionHandler {
         .await;
         if outcome.is_err() {
             let _ = self.store.release_quota(quota_id).await;
+        } else if let (Some(runtime), Some((bytes, media_type))) = (&self.pipeline, shadow_payload)
+            && let Ok(built) = runtime.pipeline_for(&requirements).await
+        {
+            let session_key = session_id
+                .map(|session| session.to_string())
+                .unwrap_or_else(|| claim.job_id.to_string());
+            let selected = crate::model_pipeline::spawn_shadow_evaluation(
+                built,
+                session_key,
+                bytes,
+                media_type,
+                policy.clone(),
+            );
+            if selected > 0 {
+                tracing::debug!(selected, "spawned shadow model evaluations");
+            }
         }
         outcome
     }
+}
+
+fn validate_qa_flag_threshold(policy: &TranscribePolicy) -> Result<(), HandlerError> {
+    if let Some(threshold) = policy.qa_flag_threshold
+        && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+    {
+        return Err(HandlerError::new(
+            "qa_flag_threshold must be between 0 and 1",
+        ));
+    }
+    Ok(())
 }
 
 struct JobStageStore {
@@ -300,13 +457,20 @@ fn apply_draft_hints(policy: &mut TranscribePolicy, drafts: &[DraftAnnotation]) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     store: Store,
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
     embedder: Option<Arc<dyn Embedder>>,
+    speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     queues: Vec<String>,
     worker_id: String,
+    compliance_profile: Option<ModelCompliance>,
+    embedder_compliance: Option<ModelCompliance>,
+    default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
     shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = TranscriptionHandler {
@@ -314,6 +478,12 @@ pub async fn run(
         audio_stores,
         transcriber,
         embedder,
+        speaker_sources,
+        compliance_profile,
+        embedder_compliance,
+        default_requirements,
+        pipeline,
+        audit_sinks,
     };
     let options = WorkerOptions {
         worker_id,
@@ -463,7 +633,8 @@ mod tests {
     use sap_domain::DraftMode;
     use sap_domain::{AudioObject, AudioObjectId};
     use sap_processing::{
-        ChunkedTranscriber, DiarizationTurn, Diarizer, ProcessingPipeline, SecondaryHttpTranscriber,
+        ChunkedTranscriber, DiarizationTurn, Diarizer, PrimaryHttpTranscriber, ProcessingPipeline,
+        SecondaryHttpTranscriber,
     };
     use sap_store::Store;
     use sap_worker::run_once;
@@ -531,8 +702,58 @@ mod tests {
                     text: "ok".into(),
                     speaker: None,
                     words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
             })
+        }
+    }
+
+    struct StaticTranscriber;
+
+    #[async_trait]
+    impl Transcriber for StaticTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![sap_domain::Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "ok".into(),
+                    speaker: None,
+                    words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    struct ConstantEmbedder;
+
+    #[async_trait]
+    impl Embedder for ConstantEmbedder {
+        async fn embed(
+            &self,
+            _audio: AudioInput<'_>,
+        ) -> Result<Vec<f32>, sap_processing::TranscribeError> {
+            Ok(vec![1.0, 0.0])
         }
     }
 
@@ -618,6 +839,14 @@ mod tests {
                 calls: calls.clone(),
             }),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "quota-test".into(),
@@ -698,6 +927,14 @@ mod tests {
                 calls: denied_calls.clone(),
             }),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(run_once(&store, &denied_handler, &options).await.unwrap());
         assert_eq!(
@@ -764,6 +1001,14 @@ mod tests {
             audio_stores,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "test-worker".into(),
@@ -780,7 +1025,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
-        assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "hello");
+        assert_eq!(result["model_provenance"][0]["model"], "whisper-large-v3");
+        assert_eq!(result["model_provenance"][0]["version"], "large-v3");
+        assert_eq!(result["model_provenance"][0]["purpose"], "asr");
+        assert_eq!(result["model_provenance"][0]["status"], "succeeded");
         let final_transcripts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM transcripts WHERE job_id = $1 AND status = 'final'",
         )
@@ -789,6 +1039,793 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(final_transcripts, 1);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    struct SpeakerTranscriber;
+
+    #[async_trait]
+    impl Transcriber for SpeakerTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![sap_domain::Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 800,
+                    text: "thanks Dr. Alice Smith".into(),
+                    speaker: Some(sap_domain::Speaker {
+                        id: "speaker_00".into(),
+                        external_id: None,
+                        name: None,
+                    }),
+                    words: vec![
+                        sap_domain::Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 200,
+                            text: "thanks".into(),
+                            confidence: None,
+                            estimated: false,
+                        },
+                        sap_domain::Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 200,
+                            end_ms: 400,
+                            text: " Dr.".into(),
+                            confidence: None,
+                            estimated: false,
+                        },
+                        sap_domain::Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 400,
+                            end_ms: 600,
+                            text: " Alice".into(),
+                            confidence: None,
+                            estimated: false,
+                        },
+                        sap_domain::Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 600,
+                            end_ms: 800,
+                            text: " Smith".into(),
+                            confidence: None,
+                            estimated: false,
+                        },
+                    ],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    fn wav_16k() -> Vec<u8> {
+        let data_len: u32 = 16_000;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&32_000_u32.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(44 + data_len as usize, 0);
+        bytes
+    }
+
+    async fn queue_speaker_job(
+        store: &Store,
+        local: &Arc<LocalAudioStore>,
+        policy: serde_json::Value,
+        label: &str,
+    ) -> sap_domain::JobId {
+        let id = AudioObjectId::new();
+        let key = format!("{label}-{id}");
+        let wav = wav_16k();
+        let mut bytes: &[u8] = &wav;
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: wav.len() as i64,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .create_job(crate::auth::LOCAL_OWNER, id, policy)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn worker_applies_speaker_labels_name_replacement_and_channel_settings() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root =
+            std::env::temp_dir().join(format!("sap-worker-speaker-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let external_id = format!("alice-{}", uuid::Uuid::new_v4());
+        let speaker_id = store
+            .create_speaker(
+                crate::auth::LOCAL_OWNER,
+                &external_id,
+                Some("Alice"),
+                &["Dr. Alice Smith".into()],
+            )
+            .await
+            .unwrap();
+        let sample = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: "unused-sample".into(),
+            media_type: "audio/wav".into(),
+            size_bytes: 1,
+        };
+        store
+            .add_speaker_sample(
+                crate::auth::LOCAL_OWNER,
+                speaker_id,
+                &sample,
+                &[1.0, 0.0],
+                "unknown@unknown",
+            )
+            .await
+            .unwrap();
+
+        let options = WorkerOptions {
+            worker_id: "speaker-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: Arc::new(SpeakerTranscriber),
+            embedder: Some(Arc::new(ConstantEmbedder)),
+            speaker_sources: crate::speaker_sources::SpeakerSourceRegistry::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Local,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+
+        // Top-level label override + default replacement.
+        let mut labels = serde_json::Map::new();
+        labels.insert(external_id.clone(), serde_json::json!("Clinician"));
+        let job = queue_speaker_job(
+            &store,
+            &local,
+            serde_json::json!({
+                "language": "en",
+                "speaker_labels": labels
+            }),
+            "top-level",
+        )
+        .await;
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let result = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        let utterance = &result["utterances"][0];
+        assert_eq!(utterance["speaker"]["name"], "Clinician");
+        assert_eq!(utterance["text"], "thanks Clinician");
+        let words = utterance["words"].as_array().unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word["text"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["thanks", " Clinician"]
+        );
+        assert_eq!(words[1]["start_ms"], 200);
+        assert_eq!(words[1]["end_ms"], 800);
+
+        // Channel 1 overrides the label; replacement flag falls back to top level.
+        let mut channel_labels = serde_json::Map::new();
+        channel_labels.insert(external_id.clone(), serde_json::json!("ChannelClinician"));
+        let job = queue_speaker_job(
+            &store,
+            &local,
+            serde_json::json!({
+                "language": "en",
+                "channel_index": 1,
+                "speaker_labels": labels,
+                "channel_speakers": [
+                    {},
+                    { "speaker_labels": channel_labels }
+                ]
+            }),
+            "channel",
+        )
+        .await;
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let result = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        let utterance = &result["utterances"][0];
+        assert_eq!(utterance["speaker"]["name"], "ChannelClinician");
+        assert_eq!(utterance["text"], "thanks ChannelClinician");
+
+        // Opting out of replacement still resolves the speaker label.
+        let mut labels = serde_json::Map::new();
+        labels.insert(external_id.clone(), serde_json::json!("Clinician"));
+        let job = queue_speaker_job(
+            &store,
+            &local,
+            serde_json::json!({
+                "language": "en",
+                "speaker_labels": labels,
+                "replace_labels_in_transcript": false
+            }),
+            "no-replace",
+        )
+        .await;
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let result = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        let utterance = &result["utterances"][0];
+        assert_eq!(utterance["speaker"]["name"], "Clinician");
+        assert_eq!(utterance["text"], "thanks Dr. Alice Smith");
+
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn worker_resolves_named_api_source_and_reports_skipped_ids() {
+        let server = MockServer::start().await;
+        let wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 1600]).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/api/user-audio-snippets/u1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "audio/wav")
+                    .insert_header("Cache-Control", "max-age=3600")
+                    .set_body_bytes(wav),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/user-audio-snippets/bad"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "audio/wav")
+                    .set_body_bytes(b"not audio".to_vec()),
+            )
+            .mount(&server)
+            .await;
+
+        let (_guard, store, _db_lock) = test_store().await;
+        store
+            .allow_speaker_source(crate::auth::LOCAL_APP_ID, "directory")
+            .await
+            .unwrap();
+        let root = std::env::temp_dir().join(format!("sap-source-worker-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let id = AudioObjectId::new();
+        let key = id.to_string();
+        let audio_wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 1600]).unwrap();
+        let mut bytes: &[u8] = &audio_wav;
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: i64::try_from(audio_wav.len()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        let job = store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({
+                    "language": "en",
+                    "speaker_source": {
+                        "name": "directory",
+                        "user_ids": ["u1", "missing", "bad"]
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        let source = crate::speaker_sources::ExternalApiSource::new(
+            "directory",
+            &server.uri(),
+            &[],
+            None,
+            7200,
+            None,
+            sap_processing::ComplianceDeclaration::default(),
+        )
+        .unwrap();
+        let registry =
+            crate::speaker_sources::SpeakerSourceRegistry::new(std::collections::HashMap::from([
+                (
+                    "directory".to_owned(),
+                    Arc::new(source) as Arc<dyn crate::speaker_sources::SpeakerSource>,
+                ),
+            ]));
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(StaticTranscriber),
+            embedder: Some(Arc::new(ConstantEmbedder)),
+            speaker_sources: registry,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        let options = WorkerOptions {
+            worker_id: "source-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        assert_eq!(
+            snapshot.result.unwrap()["skipped_speaker_ids"],
+            serde_json::json!(["missing", "bad"])
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn worker_rejects_external_source_disallowed_by_job_compliance() {
+        let server = MockServer::start().await;
+        let (_guard, store, _db_lock) = test_store().await;
+        store
+            .allow_speaker_source(crate::auth::LOCAL_APP_ID, "directory")
+            .await
+            .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("sap-source-compliance-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let id = AudioObjectId::new();
+        let key = id.to_string();
+        let audio_wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 1600]).unwrap();
+        let mut bytes: &[u8] = &audio_wav;
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: i64::try_from(audio_wav.len()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        let job = store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({
+                    "language": "en",
+                    "speaker_source": {
+                        "name": "directory",
+                        "user_ids": ["u1"]
+                    },
+                    "compliance": {
+                        "level": "private",
+                        "zero_retention": true,
+                        "allow_foreign_residency": false
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        let source = crate::speaker_sources::ExternalApiSource::new(
+            "directory",
+            &server.uri(),
+            &[],
+            None,
+            7200,
+            None,
+            sap_processing::ComplianceDeclaration::default(),
+        )
+        .unwrap();
+        let registry =
+            crate::speaker_sources::SpeakerSourceRegistry::new(std::collections::HashMap::from([
+                (
+                    "directory".to_owned(),
+                    Arc::new(source) as Arc<dyn crate::speaker_sources::SpeakerSource>,
+                ),
+            ]));
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(StaticTranscriber),
+            embedder: Some(Arc::new(ConstantEmbedder)),
+            speaker_sources: registry,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        let options = WorkerOptions {
+            worker_id: "source-compliance-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        assert!(
+            snapshot
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("compliance policy")),
+            "job error should explain compliance rejection: {:?}",
+            snapshot.last_error
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "disallowed source must not be fetched"
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn worker_annotates_keyterms_and_reports_unsupported_models() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "um the secretterm report",
+                "language": "en",
+                "tokens": [
+                    {"text": "the", "confidence": 0.9, "start": 0.0, "end": 0.2},
+                    {"text": " secretterm", "confidence": 0.8, "start": 0.2, "end": 0.6},
+                    {"text": " report", "confidence": 0.9, "start": 0.6, "end": 1.0}
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_guard, store, _db_lock) = test_store().await;
+        let root =
+            std::env::temp_dir().join(format!("sap-worker-keyterm-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let id = AudioObjectId::new();
+        let key = id.to_string();
+        let mut bytes: &[u8] = b"audio";
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        let job = store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({
+                    "language": "en",
+                    "prompt": "A board meeting.",
+                    "keyterms": ["secretterm", {"keys": ["secretterm", "secret term"]}],
+                    "find_replace": [{"key": "report", "value": "summary", "replace": true}],
+                    "filter_filler_words": true
+                }),
+            )
+            .await
+            .unwrap();
+
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        let options = WorkerOptions {
+            worker_id: "keyterm-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "the secretterm summary");
+        let words = result["utterances"][0]["words"].as_array().unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word["text"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["the", "secretterm", "summary"]
+        );
+        assert_eq!(words[2]["start_ms"], 600);
+        assert_eq!(words[2]["end_ms"], 1000);
+        let keyterms = result["utterances"][0]["keyterms"].as_array().unwrap();
+        assert_eq!(keyterms.len(), 2);
+        let keyterm = keyterms
+            .iter()
+            .find(|entry| entry["key"] == "secretterm")
+            .unwrap();
+        assert_eq!(keyterm["value"], "secretterm");
+        assert_eq!(keyterm["start_index"], 4);
+        assert_eq!(keyterm["end_index"], 14);
+        assert_eq!(keyterm["confidence"], 1.0);
+        assert_eq!(keyterm["replaced"], false);
+        let rewritten = keyterms
+            .iter()
+            .find(|entry| entry["key"] == "report")
+            .unwrap();
+        assert_eq!(rewritten["value"], "summary");
+        assert_eq!(rewritten["start_index"], 15);
+        assert_eq!(rewritten["end_index"], 22);
+        assert_eq!(rewritten["replaced"], true);
+        let warnings = result["warnings"].as_array().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.as_str().unwrap().contains("keyterm biasing"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.as_str().unwrap().contains("prompts"))
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.as_str().unwrap().contains("secretterm"))
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn worker_resolves_mode_biasing_and_find_replace_end_to_end() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "see § 5 cf. foo"},
+                    "logprobs": []
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-worker-mode-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let id = AudioObjectId::new();
+        let key = id.to_string();
+        let mut bytes: &[u8] = b"audio";
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        let job = store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({
+                    "mode": "legal",
+                    "find_replace": [{"key": "foo", "value": "bar", "replace": true}]
+                }),
+            )
+            .await
+            .unwrap();
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(PrimaryHttpTranscriber::new(server.uri())),
+            embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        let options = WorkerOptions {
+            worker_id: "mode-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts[1],
+            "Legal domain: transcribe case law and citations precisely."
+        );
+        assert_eq!(
+            texts[2],
+            "Use these key terms for guidance: amicus curiae,subpoena,jury selection,voir dire"
+        );
+
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "see section 5 cf. bar");
+        let words = result["utterances"][0]["words"].as_array().unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word["text"].as_str().unwrap())
+                .collect::<Vec<_>>()
+                .concat(),
+            "see section 5 cf. bar"
+        );
+        let keyterms = result["utterances"][0]["keyterms"].as_array().unwrap();
+        let section = keyterms.iter().find(|entry| entry["key"] == "§").unwrap();
+        assert_eq!(section["value"], "section");
+        assert_eq!(section["replaced"], true);
+        assert_eq!(
+            (
+                section["start_index"].as_i64(),
+                section["end_index"].as_i64()
+            ),
+            (Some(4), Some(11))
+        );
+        let compare = keyterms.iter().find(|entry| entry["key"] == "cf.").unwrap();
+        assert_eq!(compare["value"], "compare");
+        assert_eq!(compare["replaced"], false);
+        assert_eq!(
+            (
+                compare["start_index"].as_i64(),
+                compare["end_index"].as_i64()
+            ),
+            (Some(14), Some(17))
+        );
+        let bar = keyterms.iter().find(|entry| entry["key"] == "foo").unwrap();
+        assert_eq!(bar["value"], "bar");
+        assert_eq!(bar["replaced"], true);
+        assert_eq!(
+            (bar["start_index"].as_i64(), bar["end_index"].as_i64()),
+            (Some(18), Some(21))
+        );
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -885,6 +1922,14 @@ mod tests {
             audio_stores: registry,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let transcribe_options = WorkerOptions {
             worker_id: "transcribe-test".into(),
@@ -933,7 +1978,14 @@ mod tests {
                     text: format!("window-{call}"),
                     speaker: None,
                     words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
             })
         }
 
@@ -945,6 +1997,7 @@ mod tests {
     struct StageDiarizer {
         calls: Arc<AtomicUsize>,
         fail_at: Option<usize>,
+        embedding_model: Option<&'static str>,
     }
 
     #[async_trait]
@@ -963,6 +2016,32 @@ mod tests {
                 end_ms: 3000,
                 speaker: "speaker_00".into(),
             }])
+        }
+
+        async fn diarize_output(
+            &self,
+            audio: AudioInput<'_>,
+            policy: &TranscribePolicy,
+        ) -> Result<sap_processing::diarization::DiarizationOutput, sap_processing::TranscribeError>
+        {
+            let turns = self.diarize(audio, policy).await?;
+            let speaker_embeddings = self
+                .embedding_model
+                .map(|_| {
+                    vec![sap_processing::diarization::SpeakerEmbedding {
+                        speaker: "speaker_00".into(),
+                        embedding: vec![1.0, 0.0],
+                    }]
+                })
+                .unwrap_or_default();
+            Ok(sap_processing::diarization::DiarizationOutput {
+                turns,
+                speaker_embeddings,
+            })
+        }
+
+        fn embedding_model_id(&self) -> Option<&str> {
+            self.embedding_model
         }
 
         fn model_identity(&self) -> serde_json::Value {
@@ -987,6 +2066,10 @@ mod tests {
             }
             Ok(vec![1.0, 0.0])
         }
+
+        fn model(&self) -> sap_processing::ModelInfo {
+            sap_processing::ModelInfo::new("test-embedder", "1")
+        }
     }
 
     fn stage_transcriber(
@@ -994,6 +2077,22 @@ mod tests {
         asr_fail_at: Option<usize>,
         diarize_calls: Arc<AtomicUsize>,
         diarize_fail_at: Option<usize>,
+    ) -> Arc<dyn Transcriber> {
+        stage_transcriber_with_embeddings(
+            asr_calls,
+            asr_fail_at,
+            diarize_calls,
+            diarize_fail_at,
+            None,
+        )
+    }
+
+    fn stage_transcriber_with_embeddings(
+        asr_calls: Arc<AtomicUsize>,
+        asr_fail_at: Option<usize>,
+        diarize_calls: Arc<AtomicUsize>,
+        diarize_fail_at: Option<usize>,
+        embedding_model: Option<&'static str>,
     ) -> Arc<dyn Transcriber> {
         Arc::new(ProcessingPipeline::new(
             Box::new(ChunkedTranscriber::new(
@@ -1006,6 +2105,7 @@ mod tests {
             Some(Box::new(StageDiarizer {
                 calls: diarize_calls,
                 fail_at: diarize_fail_at,
+                embedding_model,
             })),
         ))
     }
@@ -1017,7 +2117,18 @@ mod tests {
     ) -> sap_domain::JobId {
         let id = AudioObjectId::new();
         let key = format!("{label}-{id}.wav");
-        let wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 40_000]).unwrap();
+        let samples: Vec<i16> = (0..40_000)
+            .map(|index| {
+                let t = (index % 16_000) as f32 / 16_000.0;
+                let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+                let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                    + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+                ((tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        let wav = sap_processing::pcm16k_to_wav(&samples).unwrap();
         let mut bytes: &[u8] = &wav;
         local.put(&key, &mut bytes).await.unwrap();
         store
@@ -1078,6 +2189,14 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), Some(1), diarize_calls.clone(), None),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = transcribe_options("stage-asr-a");
         assert!(run_once(&store, &first, &options).await.unwrap());
@@ -1098,6 +2217,14 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-asr-b"))
@@ -1141,6 +2268,14 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), Some(0)),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &first, &transcribe_options("stage-dia-a"))
@@ -1164,6 +2299,14 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
             embedder: None,
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-dia-b"))
@@ -1197,7 +2340,7 @@ mod tests {
         let audio_stores = local_registry(&local);
         let external_id = format!("speaker-{}", uuid::Uuid::new_v4());
         let speaker_id = store
-            .create_speaker(crate::auth::LOCAL_OWNER, &external_id, Some("Alex"))
+            .create_speaker(crate::auth::LOCAL_OWNER, &external_id, Some("Alex"), &[])
             .await
             .unwrap();
         let sample_audio = AudioObject {
@@ -1213,6 +2356,7 @@ mod tests {
                 speaker_id,
                 &sample_audio,
                 &[1.0, 0.0],
+                "test-embedder@1",
             )
             .await
             .unwrap();
@@ -1228,6 +2372,14 @@ mod tests {
                 calls: embed_calls.clone(),
                 fail_at: Some(0),
             })),
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &first, &transcribe_options("stage-match-a"))
@@ -1246,6 +2398,14 @@ mod tests {
                 calls: embed_calls.clone(),
                 fail_at: None,
             })),
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-match-b"))
@@ -1272,6 +2432,160 @@ mod tests {
         let speaker = &snapshot.result.unwrap()["utterances"][0]["speaker"];
         assert_eq!(speaker["external_id"].as_str(), Some(external_id.as_str()));
         assert_eq!(speaker["name"], "Alex");
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn precomputed_diarization_embeddings_match_without_reembedding() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root =
+            std::env::temp_dir().join(format!("sap-stage-precomputed-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let external_id = format!("speaker-{}", uuid::Uuid::new_v4());
+        let speaker_id = store
+            .create_speaker(crate::auth::LOCAL_OWNER, &external_id, Some("Alex"), &[])
+            .await
+            .unwrap();
+        let sample_audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("sample-{}.wav", uuid::Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 1,
+        };
+        store
+            .add_speaker_sample(
+                crate::auth::LOCAL_OWNER,
+                speaker_id,
+                &sample_audio,
+                &[1.0, 0.0],
+                "test-embedder@1",
+            )
+            .await
+            .unwrap();
+        let job = queue_wav_audio_job(&store, &local, "precomputed").await;
+        let asr_calls = Arc::new(AtomicUsize::new(0));
+        let diarize_calls = Arc::new(AtomicUsize::new(0));
+        let embed_calls = Arc::new(AtomicUsize::new(0));
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber_with_embeddings(
+                asr_calls,
+                None,
+                diarize_calls,
+                None,
+                Some("test-embedder@1"),
+            ),
+            embedder: Some(Arc::new(StageEmbedder {
+                calls: embed_calls.clone(),
+                fail_at: None,
+            })),
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        assert!(
+            run_once(&store, &handler, &transcribe_options("stage-precomputed"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(embed_calls.load(Ordering::SeqCst), 0);
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let speaker = &snapshot.result.unwrap()["utterances"][0]["speaker"];
+        assert_eq!(speaker["external_id"].as_str(), Some(external_id.as_str()));
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn stale_model_samples_are_excluded_from_matching() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-stage-stale-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        for (external_id, embedding, model) in [
+            (
+                format!("legacy-{}", uuid::Uuid::new_v4()),
+                [1.0, 0.0],
+                "old-model",
+            ),
+            (
+                format!("current-{}", uuid::Uuid::new_v4()),
+                [0.0, 1.0],
+                "test-embedder@1",
+            ),
+        ] {
+            let speaker_id = store
+                .create_speaker(crate::auth::LOCAL_OWNER, &external_id, None, &[])
+                .await
+                .unwrap();
+            let sample_audio = AudioObject {
+                id: AudioObjectId::new(),
+                destination: "local".into(),
+                object_key: format!("sample-{}.wav", uuid::Uuid::new_v4()),
+                media_type: "audio/wav".into(),
+                size_bytes: 1,
+            };
+            store
+                .add_speaker_sample(
+                    crate::auth::LOCAL_OWNER,
+                    speaker_id,
+                    &sample_audio,
+                    &embedding,
+                    model,
+                )
+                .await
+                .unwrap();
+        }
+        let job = queue_wav_audio_job(&store, &local, "stale").await;
+        let embed_calls = Arc::new(AtomicUsize::new(0));
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber(
+                Arc::new(AtomicUsize::new(0)),
+                None,
+                Arc::new(AtomicUsize::new(0)),
+                None,
+            ),
+            embedder: Some(Arc::new(StageEmbedder {
+                calls: embed_calls.clone(),
+                fail_at: None,
+            })),
+            speaker_sources: Default::default(),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
+        };
+        assert!(
+            run_once(&store, &handler, &transcribe_options("stage-stale"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(embed_calls.load(Ordering::SeqCst), 1);
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let speaker = &snapshot.result.unwrap()["utterances"][0]["speaker"];
+        assert!(speaker["external_id"].is_null());
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }
@@ -1323,5 +2637,21 @@ mod hint_tests {
         let mut policy: TranscribePolicy = serde_json::from_value(json).unwrap();
         apply_draft_hints(&mut policy, &[draft(0, 0, "draft")]);
         assert!(policy.hints.is_empty());
+    }
+
+    #[test]
+    fn validates_qa_flag_threshold_range() {
+        let policy = TranscribePolicy {
+            qa_flag_threshold: Some(0.9),
+            ..Default::default()
+        };
+        assert!(validate_qa_flag_threshold(&policy).is_ok());
+        for invalid in [-0.1, 1.1, f64::NAN] {
+            let policy = TranscribePolicy {
+                qa_flag_threshold: Some(invalid),
+                ..Default::default()
+            };
+            assert!(validate_qa_flag_threshold(&policy).is_err());
+        }
     }
 }

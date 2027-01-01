@@ -16,7 +16,7 @@ import {
 import { formatNumber, formatUsd, readParam, type SearchParams } from "@/lib/reporting";
 import { createPanelAdminClient } from "@/lib/server/admin-client";
 import { requirePageSession } from "@/lib/server/page-session";
-import { loadReport } from "@/lib/server/reporting";
+import { loadAllReport, loadReport } from "@/lib/server/reporting";
 import {
   activateTenantAction,
   allowDestinationAction,
@@ -136,47 +136,79 @@ export default async function TenantDetailPage({
     loadReport(() =>
       client.listAdminBudgetAlertHistory({ path: { tenant_id: tenantId } }),
     ),
-    loadReport(() =>
-      client.listApps({ query: { tenant_id: tenantId, limit: 50 } }),
+    loadAllReport(
+      (cursor) =>
+        client.listApps({
+          query: {
+            tenant_id: tenantId,
+            limit: 500,
+            ...(cursor ? { cursor } : {}),
+          },
+        }),
+      (page) => page.apps,
     ),
-    loadReport(() =>
-      client.listTenantKeys({
-        path: { tenant_id: tenantId },
-        query: { limit: 100 },
-      }),
+    loadAllReport(
+      (cursor) =>
+        client.listTenantKeys({
+          path: { tenant_id: tenantId },
+          query: { limit: 500, ...(cursor ? { cursor } : {}) },
+        }),
+      (page) => page.keys,
     ),
-    loadReport(() =>
-      client.listQuotas({ query: { tenant_id: tenantId, limit: 200 } }),
+    loadAllReport(
+      (cursor) =>
+        client.listQuotas({
+          query: {
+            tenant_id: tenantId,
+            limit: 500,
+            ...(cursor ? { cursor } : {}),
+          },
+        }),
+      (page) => page.policies,
     ),
     loadReport(() =>
       client.listOAuthClients({ query: { tenant_id: tenantId } }),
     ),
-    loadReport(() =>
-      client.listOidcIdentities({ query: { limit: 200, include_disabled: true } }),
+    loadAllReport(
+      (cursor) =>
+        client.listOidcIdentities({
+          query: {
+            limit: 500,
+            include_disabled: true,
+            ...(cursor ? { cursor } : {}),
+          },
+        }),
+      (page) => page.identities,
     ),
   ]);
 
   const appDetails = appsResult.ok
     ? await Promise.all(
-        appsResult.data.apps.map(async (app) => {
+        appsResult.data.map(async (app) => {
           const [keys, destinations, sources] = await Promise.all([
-            loadReport(() =>
-              client.listAppKeys({
-                path: { app_id: app.id },
-                query: { limit: 100 },
-              }),
+            loadAllReport(
+              (cursor) =>
+                client.listAppKeys({
+                  path: { app_id: app.id },
+                  query: { limit: 500, ...(cursor ? { cursor } : {}) },
+                }),
+              (page) => page.keys,
             ),
-            loadReport(() =>
-              client.listDestinations({
-                path: { app_id: app.id },
-                query: { limit: 200 },
-              }),
+            loadAllReport(
+              (cursor) =>
+                client.listDestinations({
+                  path: { app_id: app.id },
+                  query: { limit: 500, ...(cursor ? { cursor } : {}) },
+                }),
+              (page) => page.destinations,
             ),
-            loadReport(() =>
-              client.listSpeakerSources({
-                path: { app_id: app.id },
-                query: { limit: 200 },
-              }),
+            loadAllReport(
+              (cursor) =>
+                client.listSpeakerSources({
+                  path: { app_id: app.id },
+                  query: { limit: 500, ...(cursor ? { cursor } : {}) },
+                }),
+              (page) => page.sources,
             ),
           ]);
           return { app, keys, destinations, sources };
@@ -185,9 +217,7 @@ export default async function TenantDetailPage({
     : [];
 
   const tenantIdentities = identitiesResult.ok
-    ? identitiesResult.data.identities.filter(
-        (identity) => identity.tenant_id === tenant.id,
-      )
+    ? identitiesResult.data.filter((identity) => identity.tenant_id === tenant.id)
     : [];
 
   return (
@@ -663,7 +693,7 @@ export default async function TenantDetailPage({
           />
         ) : (
           <div className="space-y-3">
-            {tenantKeysResult.data.keys.length === 0 ? (
+            {tenantKeysResult.data.length === 0 ? (
               <EmptyState>No tenant-level API keys.</EmptyState>
             ) : (
               <TableWrap label="Tenant API keys">
@@ -679,7 +709,7 @@ export default async function TenantDetailPage({
                   {canWriteTenantsFlag ? <Th>Actions</Th> : null}
                 </TableHead>
                 <tbody>
-                  {tenantKeysResult.data.keys.map((key) => (
+                  {tenantKeysResult.data.map((key) => (
                     <tr key={key.id} className="border-t align-top">
                       <Td>
                         <IdValue value={key.id} />
@@ -772,7 +802,7 @@ export default async function TenantDetailPage({
           />
         ) : (
           <div className="space-y-4">
-            {appsResult.data.apps.length === 0 ? (
+            {appsResult.data.length === 0 ? (
               <EmptyState>No apps for this tenant.</EmptyState>
             ) : (
               appDetails.map(({ app, keys, destinations, sources }) => (
@@ -821,7 +851,7 @@ export default async function TenantDetailPage({
                         message={keys.error}
                         retryHref={returnHref}
                       />
-                    ) : keys.data.keys.length === 0 ? (
+                    ) : keys.data.length === 0 ? (
                       <p className="text-xs text-muted-foreground">No app keys.</p>
                     ) : (
                       <TableWrap label={`App keys ${app.id}`}>
@@ -834,7 +864,7 @@ export default async function TenantDetailPage({
                           {canWriteTenantsFlag ? <Th>Actions</Th> : null}
                         </TableHead>
                         <tbody>
-                          {keys.data.keys.map((key) => (
+                          {keys.data.map((key) => (
                             <tr key={key.id} className="border-t align-top">
                               <Td>
                                 <IdValue value={key.id} />
@@ -927,13 +957,13 @@ export default async function TenantDetailPage({
                           message={destinations.error}
                           retryHref={returnHref}
                         />
-                      ) : destinations.data.destinations.length === 0 ? (
+                      ) : destinations.data.length === 0 ? (
                         <p className="text-xs text-muted-foreground">
                           No destinations allowed; tenants cannot write recordings.
                         </p>
                       ) : (
                         <div className="flex flex-wrap gap-2">
-                          {destinations.data.destinations.map((destination) => (
+                          {destinations.data.map((destination) => (
                             <div
                               key={destination.name}
                               className="flex items-center gap-2 rounded-lg border px-2 py-1 text-xs"
@@ -980,13 +1010,13 @@ export default async function TenantDetailPage({
                           message={sources.error}
                           retryHref={returnHref}
                         />
-                      ) : sources.data.sources.length === 0 ? (
+                      ) : sources.data.length === 0 ? (
                         <p className="text-xs text-muted-foreground">
                           No speaker sources allowed.
                         </p>
                       ) : (
                         <div className="flex flex-wrap gap-2">
-                          {sources.data.sources.map((source) => (
+                          {sources.data.map((source) => (
                             <div
                               key={source.name}
                               className="flex items-center gap-2 rounded-lg border px-2 py-1 text-xs"
@@ -1180,8 +1210,8 @@ export default async function TenantDetailPage({
                     label="App ID"
                     placeholder="UUID"
                     hint={
-                      appsResult.ok && appsResult.data.apps.length > 0
-                        ? `Known app IDs: ${appsResult.data.apps.map((app) => app.id).join(", ")}`
+                      appsResult.ok && appsResult.data.length > 0
+                        ? `Known app IDs: ${appsResult.data.map((app) => app.id).join(", ")}`
                         : undefined
                     }
                   />
@@ -1274,7 +1304,7 @@ export default async function TenantDetailPage({
           />
         ) : (
           <div className="space-y-3">
-            {quotasResult.data.policies.length === 0 ? (
+            {quotasResult.data.length === 0 ? (
               <EmptyState>No quota policies for this tenant.</EmptyState>
             ) : (
               <TableWrap label="Quota policies">
@@ -1287,7 +1317,7 @@ export default async function TenantDetailPage({
                   {canWriteTenantsFlag ? <Th>Actions</Th> : null}
                 </TableHead>
                 <tbody>
-                  {quotasResult.data.policies.map((policy) => (
+                  {quotasResult.data.map((policy) => (
                     <tr key={policy.id} className="border-t align-top">
                       <Td>
                         <IdValue value={policy.id} />

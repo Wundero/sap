@@ -18,7 +18,7 @@ import {
 } from "../../src/lib/reporting";
 import { PANEL_ROLES } from "../../src/lib/roles";
 import { adminAuthHeaders } from "../../src/lib/server/admin-client-core";
-import { fetchReportCsv } from "../../src/lib/server/reporting";
+import { fetchReportCsv, loadAllReport } from "../../src/lib/server/reporting";
 
 const credentials = {
   viewer: "viewer-secret",
@@ -262,5 +262,21 @@ describe("role-scoped raw CSV transport", () => {
         },
       ).catch((error: Error) => error.message),
     ).toBe("SAP returned HTTP 403");
+  });
+});
+
+describe("loadAllReport", () => {
+  test("collects every page until the cursor is exhausted", async () => {
+    const cursors: Array<string | undefined> = [];
+    const result = await loadAllReport(
+      async (cursor) => {
+        cursors.push(cursor);
+        if (!cursor) return { items: [1, 2], next_cursor: "page-2" };
+        return { items: [3], next_cursor: null };
+      },
+      (page) => page.items,
+    );
+    expect(result).toEqual({ ok: true, data: [1, 2, 3] });
+    expect(cursors).toEqual([undefined, "page-2"]);
   });
 });

@@ -12,7 +12,7 @@ import {
 import { createPanelAdminClient } from "@/lib/server/admin-client";
 import { getDb } from "@/lib/server/db";
 import { requirePageSession } from "@/lib/server/page-session";
-import { loadReport } from "@/lib/server/reporting";
+import { loadAllReport } from "@/lib/server/reporting";
 import {
   createAdminCredentialAction,
   revokeAdminCredentialAction,
@@ -80,7 +80,13 @@ export default async function AdminAccessPage({
 
   const client = createPanelAdminClient(session);
   const [credentials, people] = await Promise.all([
-    loadReport(() => client.listAdminCredentials({ query: { limit: 200 } })),
+    loadAllReport(
+      (cursor) =>
+        client.listAdminCredentials({
+          query: { limit: 500, ...(cursor ? { cursor } : {}) },
+        }),
+      (page) => page.credentials,
+    ),
     loadPanelPeople(),
   ]);
 
@@ -253,7 +259,7 @@ export default async function AdminAccessPage({
             message={credentials.error}
             retryHref={href}
           />
-        ) : credentials.data.credentials.length === 0 ? (
+        ) : credentials.data.length === 0 ? (
           <EmptyState>No scoped admin credentials.</EmptyState>
         ) : (
           <TableWrap label="Admin credentials">
@@ -268,7 +274,7 @@ export default async function AdminAccessPage({
               <Th>Actions</Th>
             </TableHead>
             <tbody>
-              {credentials.data.credentials.map((credential) => (
+              {credentials.data.map((credential) => (
                 <tr key={credential.id} className="border-t align-top">
                   <Td>
                     <code className="text-[11px]">{credential.id}</code>

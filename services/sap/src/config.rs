@@ -1407,7 +1407,9 @@ fn build_smtp_secret_source(config: SmtpFileConfig) -> Result<SecretSource, Stri
     let env_file = env_nonempty("SAP_SMTP_PASSWORD_FILE").map(PathBuf::from);
     let env_command = env_nonempty("SAP_SMTP_PASSWORD_COMMAND");
     let configured = [
-        config.password_env.is_some(),
+        config.password_env.is_some()
+            && !(config.password_env.as_deref() == Some("SAP_SMTP_PASSWORD")
+                && env_password.is_some()),
         config.password_file.is_some(),
         config.password_command.is_some(),
     ]

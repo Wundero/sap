@@ -939,7 +939,8 @@ impl Store {
             .map_err(|_| StoreError::Validation("email retention is too long".into()))?;
         let result = sqlx::query(
             "DELETE FROM email_outbox \
-             WHERE created_at < now() - ($1 * interval '1 second')",
+             WHERE status IN ('sent', 'failed', 'blocked') \
+               AND created_at < now() - ($1 * interval '1 second')",
         )
         .bind(seconds)
         .execute(&self.pool)

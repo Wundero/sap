@@ -165,7 +165,7 @@ Send a test message through the configured backend and outbox:
 
 ```bash
 SAP_EMAIL_BACKEND=smtp SAP_SMTP_HOST=smtp.mailpit SAP_SMTP_PORT=1025 \
-  SAP_EMAIL_FROM=sap@localhost SAP_SMTP_CA_FILE=/etc/sap/email-ca.pem \
+  SAP_EMAIL_FROM=sap@localhost.test SAP_SMTP_CA_FILE=/etc/sap/email-ca.pem \
   DATABASE_URL=postgres://sap:sap@postgres:5432/sap \
   sap email test --to dev@example.com
 ```

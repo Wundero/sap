@@ -91,14 +91,53 @@ impl CorrectionHandler {
         let _run = scheduling.metrics.start_run(WorkClass::Correction);
         match self.process_window(&window).await {
             Ok(event) => {
+                let usage = event.as_ref().map(|_| {
+                    let (model, model_version) =
+                        crate::usage::transcriber_model(self.transcriber.as_ref());
+                    sap_store::NewUsageRecord::new(
+                        window.owner,
+                        "rolling_correction",
+                        sap_domain::usage_dimensions::AUDIO_SECONDS,
+                        (window.end_ms.saturating_sub(window.start_ms)) as f64 / 1000.0,
+                        sap_domain::UsageQuality::Measured,
+                    )
+                    .key(format!(
+                        "rolling_correction:{}:{}:audio_seconds",
+                        window.id, window.attempts
+                    ))
+                    .session(window.session_id.0)
+                    .stage("rolling_correction", window.attempts)
+                    .machine(worker_id)
+                    .model(model, model_version)
+                });
                 self.store
-                    .complete_correction_window(window_id, worker_id, event.as_ref())
+                    .complete_correction_window_with_usage(
+                        window_id,
+                        worker_id,
+                        event.as_ref(),
+                        usage.as_ref(),
+                    )
                     .await?;
             }
             Err(error) => {
                 tracing::warn!(%error, window_id = %window_id, "rolling correction skipped");
+                let usage = sap_store::NewUsageRecord::new(
+                    window.owner,
+                    "rolling_correction",
+                    sap_domain::usage_dimensions::ATTEMPTS,
+                    1.0,
+                    sap_domain::UsageQuality::Estimated,
+                )
+                .key(format!(
+                    "failed_attempt:rolling_correction:{}:{}:attempts",
+                    window.id, window.attempts
+                ))
+                .session(window.session_id.0)
+                .stage("rolling_correction", window.attempts)
+                .machine(worker_id)
+                .overhead(sap_domain::OverheadCause::FailedAttempt);
                 self.store
-                    .fail_correction_window(window_id, worker_id, &error)
+                    .fail_correction_window_with_usage(window_id, worker_id, &error, Some(&usage))
                     .await?;
                 scheduling
                     .metrics

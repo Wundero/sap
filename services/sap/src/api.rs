@@ -534,9 +534,12 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             )
             .await
         {
-            Ok(caller) => {
+            Ok(mut caller) => {
+                if let Err(error) = apply_user_reference(&mut caller, request.headers()) {
+                    return error.into_response();
+                }
                 if let Ok(owner) = caller.owner() {
-                    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+                    let user_ref = caller.user_ref().map(str::to_owned);
                     match state
                         .store
                         .check_rate_limit(
@@ -572,8 +575,11 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             if let Err(error) = apply_reported_actor(request.headers(), &mut caller) {
                 return error.into_response();
             }
+            if let Err(error) = apply_user_reference(&mut caller, request.headers()) {
+                return error.into_response();
+            }
             if let Ok(owner) = caller.owner() {
-                let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+                let user_ref = caller.user_ref().map(str::to_owned);
                 match state
                     .store
                     .check_rate_limit(
@@ -599,6 +605,30 @@ async fn authenticate(State(state): State<AppState>, mut request: Request, next:
             error.into_response()
         }
     }
+}
+
+fn apply_user_reference(
+    caller: &mut crate::auth::Caller,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
+    if caller.grant().is_some() {
+        return Ok(());
+    }
+    let Some(value) = headers.get(crate::auth::USER_REFERENCE_HEADER) else {
+        return Ok(());
+    };
+    let value = value
+        .to_str()
+        .map_err(|_| ApiError::BadRequest("invalid user reference".into()))?;
+    if value.trim().is_empty() || value.chars().count() > 512 {
+        return Err(ApiError::BadRequest(
+            "user reference must contain 1 to 512 characters".into(),
+        ));
+    }
+    if caller.user_reference.is_none() {
+        caller.user_reference = Some(value.to_owned());
+    }
+    Ok(())
 }
 
 fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static str)> {
@@ -737,10 +767,11 @@ async fn upload_audio(
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|value| *value >= 0)
         .ok_or_else(|| ApiError::BadRequest("content-length is required".into()))?;
+    let user_ref = caller.user_ref().map(str::to_owned);
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
-        None,
+        user_ref.as_deref(),
         "uploaded_bytes_month",
         content_length,
         300,
@@ -794,6 +825,16 @@ async fn upload_audio(
     for record in &mut audit_records {
         record.session_id = Some(session_id);
     }
+    if let Some(user_ref) = user_ref.as_deref()
+        && let Err(error) = state
+            .store
+            .set_session_user_ref(owner, session_id, user_ref)
+            .await
+    {
+        let _ = state.store.delete_session(owner, session_id).await;
+        let _ = audio_store.delete(&key).await;
+        return Err(error.into());
+    }
     if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await {
         crate::recordings::delete_session_and_objects(&state, owner, session_id).await;
         let _ = audio_store.delete(&key).await;
@@ -827,6 +868,23 @@ async fn upload_audio(
         let _ = audio_store.delete(&key).await;
         return Err(error.into());
     }
+    state
+        .store
+        .append_usage_record(
+            &sap_store::NewUsageRecord::new(
+                owner,
+                "upload_audio",
+                sap_domain::usage_dimensions::BYTES,
+                size_bytes as f64,
+                sap_domain::UsageQuality::Measured,
+            )
+            .key(format!("upload:{recording_id}:bytes"))
+            .user_ref(user_ref.as_deref())
+            .session(session_id.0)
+            .recording(recording_id.0)
+            .resource("recording", recording_id.0),
+        )
+        .await?;
     reservation.settle(size_bytes).await?;
     Ok(Json(json!({
         "id": id,
@@ -895,6 +953,7 @@ async fn create_job(
         crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None).await?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
+    let user_ref = caller.user_ref().map(str::to_owned);
     let Some(key) = key else {
         let reservation_id = Uuid::now_v7();
         let sinks = state.audit.sink_names();
@@ -908,7 +967,7 @@ async fn create_job(
             &mut tx,
             reservation_id,
             owner,
-            None,
+            user_ref.as_deref(),
             &[sap_store::QuotaRequest {
                 dimension: "concurrent_jobs".into(),
                 amount: 1,
@@ -916,10 +975,17 @@ async fn create_job(
             86_400,
         )
         .await?;
-        let id =
-            sap_store::create_job_in_tx(&mut tx, owner, request.audio_id, policy, &queue, priority)
-                .await
-                .map_err(map_job_error)?;
+        let id = sap_store::create_job_in_tx_with_user_ref(
+            &mut tx,
+            owner,
+            request.audio_id,
+            policy,
+            &queue,
+            priority,
+            user_ref.as_deref(),
+        )
+        .await
+        .map_err(map_job_error)?;
         for record in &mut audit_records {
             record.job_id = Some(id);
         }
@@ -936,12 +1002,13 @@ async fn create_job(
         .idempotent(owner, "jobs.create", &key, &fingerprint, |tx| {
             let audit_records = audit_records.clone();
             let sinks = sinks.clone();
+            let user_ref = user_ref.clone();
             Box::pin(async move {
                 sap_store::reserve_quota_in_tx(
                     tx,
                     reservation_id,
                     owner,
-                    None,
+                    user_ref.as_deref(),
                     &[sap_store::QuotaRequest {
                         dimension: "concurrent_jobs".into(),
                         amount: 1,
@@ -949,13 +1016,14 @@ async fn create_job(
                     86_400,
                 )
                 .await?;
-                let id = sap_store::create_job_in_tx(
+                let id = sap_store::create_job_in_tx_with_user_ref(
                     tx,
                     owner,
                     request.audio_id,
                     policy,
                     &queue,
                     priority,
+                    user_ref.as_deref(),
                 )
                 .await?;
                 let mut audit_records = audit_records;

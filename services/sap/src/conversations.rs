@@ -127,7 +127,10 @@ pub(crate) async fn create_conversation(
         .as_ref()
         .map(|grant| crate::grants::prepare_conversation_grant(&caller, grant))
         .transpose()?;
-    let grant_user_ref = prepared_grant.as_ref().map(|grant| grant.user_ref.clone());
+    let grant_user_ref = prepared_grant
+        .as_ref()
+        .map(|grant| grant.user_ref.clone())
+        .or_else(|| caller.user_ref().map(str::to_owned));
     let mut audit_records = crate::audit::plan_session_audit(
         &state,
         &requirements,
@@ -141,9 +144,7 @@ pub(crate) async fn create_conversation(
         let reservation = crate::quotas::Reservation::create(
             &state,
             owner,
-            prepared_grant
-                .as_ref()
-                .map(crate::grants::PreparedGrant::user_ref),
+            grant_user_ref.as_deref(),
             "concurrent_live_sessions",
             1,
             86_400,
@@ -180,7 +181,7 @@ pub(crate) async fn create_conversation(
             return Err(error.into());
         }
         let _ = reservation.disarm();
-        if let Some(user_ref) = prepared_grant.as_ref().map(|grant| grant.user_ref.as_str())
+        if let Some(user_ref) = grant_user_ref.as_deref()
             && let Err(error) = state
                 .store
                 .set_session_user_ref(owner, session_id, user_ref)
@@ -229,14 +230,13 @@ pub(crate) async fn create_conversation(
             let config = config.clone();
             let audit_records = audit_records.clone();
             let sinks = sinks.clone();
+            let grant_user_ref = grant_user_ref.clone();
             Box::pin(async move {
                 sap_store::reserve_quota_in_tx(
                     tx,
                     reservation_id,
                     owner,
-                    prepared_grant
-                        .as_ref()
-                        .map(crate::grants::PreparedGrant::user_ref),
+                    grant_user_ref.as_deref(),
                     &[sap_store::QuotaRequest {
                         dimension: "concurrent_live_sessions".into(),
                         amount: 1,
@@ -255,6 +255,9 @@ pub(crate) async fn create_conversation(
                     &[],
                 )
                 .await?;
+                if let Some(user_ref) = grant_user_ref.as_deref() {
+                    sap_store::set_session_user_ref_tx(tx, owner, session_id, user_ref).await?;
+                }
                 sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
                 sap_store::set_session_quota_reservation_tx(tx, owner, session_id, reservation_id)
                     .await?;
@@ -606,7 +609,7 @@ pub(crate) async fn create_turn(
         .get_conversation(owner, ConversationId(conversation_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
     let Some(key) = key else {
         if conversation.state != sap_domain::ConversationState::Active {
             return Err(ApiError::BadRequest("conversation is stopped".into()));
@@ -624,9 +627,19 @@ pub(crate) async fn create_turn(
             .map_err(ApiError::Upstream)?;
         let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
         llm_reservation.settle(tokens).await?;
+        let usage = sap_store::NewUsageRecord::new(
+            owner,
+            "chat",
+            sap_domain::usage_dimensions::TOKENS,
+            tokens as f64,
+            sap_domain::UsageQuality::Estimated,
+        )
+        .user_ref(user_ref.as_deref())
+        .conversation(conversation.id.0)
+        .model(Some(agent.model().to_owned()), None);
         let turn_id = state
             .store
-            .add_turn(owner, conversation.id, &request.text, &reply)
+            .add_turn_with_usage(owner, conversation.id, &request.text, &reply, Some(usage))
             .await?;
         return Ok(Json(json!({
             "turn_id": turn_id,
@@ -727,15 +740,34 @@ pub(crate) async fn create_turn(
                         .await;
                     return Err(error);
                 }
+                let model = agent.model().to_owned();
                 let result = state
                     .store
                     .complete_idempotent(owner, OPERATION, &key, claim_token, |tx| {
                         let text = request.text.clone();
                         let reply = reply.clone();
+                        let user_ref = user_ref.clone();
+                        let model = model.clone();
                         Box::pin(async move {
-                            let turn_id =
-                                sap_store::add_turn_tx(tx, owner, conversation.id, &text, &reply)
-                                    .await?;
+                            let usage = sap_store::NewUsageRecord::new(
+                                owner,
+                                "chat",
+                                sap_domain::usage_dimensions::TOKENS,
+                                tokens as f64,
+                                sap_domain::UsageQuality::Estimated,
+                            )
+                            .user_ref(user_ref.as_deref())
+                            .conversation(conversation.id.0)
+                            .model(Some(model), None);
+                            let turn_id = sap_store::add_turn_with_usage_tx(
+                                tx,
+                                owner,
+                                conversation.id,
+                                &text,
+                                &reply,
+                                Some(usage),
+                            )
+                            .await?;
                             let body = serde_json::to_vec(&json!({
                                 "turn_id": turn_id,
                                 "reply": reply,
@@ -799,13 +831,14 @@ pub(crate) async fn turn_audio(
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
     let voice = conversation.config.get("voice").and_then(Value::as_str);
     let language = conversation.config.get("language").and_then(Value::as_str);
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
+    let characters = turn.assistant_text.chars().count();
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
         user_ref.as_deref(),
         "tts_characters_month",
-        i64::try_from(turn.assistant_text.chars().count()).unwrap_or(i64::MAX),
+        i64::try_from(characters).unwrap_or(i64::MAX),
         300,
     )
     .await?;
@@ -818,6 +851,23 @@ pub(crate) async fn turn_audio(
             }
             TtsError::Store(error) => ApiError::from(error),
         })?;
+    state
+        .store
+        .append_usage_record(
+            &sap_store::NewUsageRecord::new(
+                owner,
+                "synthesize",
+                sap_domain::usage_dimensions::CHARACTERS,
+                characters as f64,
+                sap_domain::UsageQuality::Measured,
+            )
+            .key(format!("tts:{}:characters", result.request_id))
+            .user_ref(user_ref.as_deref())
+            .conversation(conversation_id)
+            .session(conversation.session_id.0)
+            .resource("speech_request", result.request_id),
+        )
+        .await?;
     reservation.commit().await?;
     Ok(crate::tts::tts_response(result))
 }
@@ -898,7 +948,7 @@ pub(crate) async fn attach_stream(
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
@@ -1392,6 +1442,23 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
         else {
             continue;
         };
+        let _ = state
+            .store
+            .append_usage_record(
+                &sap_store::NewUsageRecord::new(
+                    owner,
+                    "synthesize",
+                    sap_domain::usage_dimensions::CHARACTERS,
+                    sentence.chars().count() as f64,
+                    sap_domain::UsageQuality::Measured,
+                )
+                .key(format!("tts:{}:characters", audio.request_id))
+                .user_ref(user_ref)
+                .conversation(conversation.id.0)
+                .session(conversation.session_id.0)
+                .resource("speech_request", audio.request_id),
+            )
+            .await;
         if let Err(error) = tts_reservation.commit().await {
             let _ = crate::session::send(
                 socket,
@@ -1441,9 +1508,19 @@ async fn run_agent_turn<S: crate::forward::LiveSocket>(
         .await;
         return None;
     }
+    let usage = sap_store::NewUsageRecord::new(
+        owner,
+        "chat",
+        sap_domain::usage_dimensions::TOKENS,
+        tokens as f64,
+        sap_domain::UsageQuality::Estimated,
+    )
+    .user_ref(user_ref)
+    .conversation(conversation.id.0)
+    .model(Some(agent.model().to_owned()), None);
     if let Err(error) = state
         .store
-        .add_turn(owner, conversation.id, text, &reply)
+        .add_turn_with_usage(owner, conversation.id, text, &reply, Some(usage))
         .await
     {
         let _ = crate::session::send(

@@ -36,3 +36,20 @@ pub async fn run(
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
+
+/// Periodically prunes usage detail and rollup rows with separate retention.
+pub async fn run_usage(store: Store, detail_retention: Duration, rollup_retention: Duration) {
+    loop {
+        match store
+            .prune_usage_retention(detail_retention, rollup_retention)
+            .await
+        {
+            Ok((detail, rollups)) if detail > 0 || rollups > 0 => {
+                tracing::info!(detail, rollups, "usage retention pruned rows");
+            }
+            Ok((_, _)) => {}
+            Err(error) => tracing::error!(%error, "usage retention prune failed"),
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}

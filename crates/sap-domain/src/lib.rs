@@ -7,6 +7,7 @@ mod recording;
 mod session;
 mod speakers;
 mod transcript;
+mod usage;
 
 pub use correction::{
     CorrectionEvent, CorrectionKind, CorrectionMode, CorrectionRange, CorrectionSpan,
@@ -37,6 +38,10 @@ pub use transcript::{
     ContestedSpan, EchoInfo, FlagReason, InventedTextRemovals, LanguageEvidence, LanguageSource,
     ModelProvenance, ModelPurpose, ModelStatus, Speaker, SpeechDisagreementRange, Transcript,
     TranscriptStatus, Utterance, Word,
+};
+pub use usage::{
+    METERED_OPERATIONS, MeteredOperationSpec, OverheadCause, USAGE_DIMENSIONS, UsageBilling,
+    UsageEntryKind, UsageQuality, dimensions as usage_dimensions, metered_operation,
 };
 
 use serde::{Deserialize, Serialize};

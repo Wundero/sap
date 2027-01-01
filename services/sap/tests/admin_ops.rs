@@ -976,6 +976,7 @@ async fn shadow_spawn_records_safe_summary() {
         b"audio".to_vec(),
         "audio/wav".into(),
         sap_processing::TranscribePolicy::default(),
+        None,
     );
     assert_eq!(selected, 1);
     let mut found = Vec::new();

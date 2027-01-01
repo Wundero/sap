@@ -37,6 +37,10 @@ system_prompt = "You are a concise, helpful voice assistant."
 [retention]
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
+[usage]
+detail_retention_seconds = 2592000 # usage detail retention; 0/omitted keeps detail
+rollup_retention_seconds = 31536000 # hourly/daily rollup retention; 0/omitted keeps rollups
+
 [audit]
 retention_seconds = 189216000 # model audit retention; default six years
 
@@ -360,6 +364,11 @@ audio_snippet_column = "audio"
   [platform-kubernetes.md](platform-kubernetes.md) for the Helm setup.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
+- `[usage]` sets independent retention for durable usage detail records
+  (`SAP_USAGE_DETAIL_RETENTION_SECONDS`) and hourly/daily usage rollups
+  (`SAP_USAGE_ROLLUP_RETENTION_SECONDS`); `0` keeps that data. App-key requests can carry
+  the optional `Sap-User-Reference` header to attribute usage to an app-scoped end user;
+  delegated grants keep their existing `user_ref` binding.
 - `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
   recordings, conversations and jobs accept an optional `policy.compliance` object
   (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers, and

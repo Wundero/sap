@@ -349,7 +349,7 @@ pub(crate) async fn add_sample(
         .audio_stores
         .get(&destination)
         .ok_or_else(|| ApiError::BadRequest(format!("unknown destination '{destination}'")))?;
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
@@ -398,6 +398,31 @@ pub(crate) async fn add_sample(
             return Err(ApiError::from(error));
         }
     };
+    let embed_usage = sap_store::NewUsageRecord::new(
+        owner,
+        "embed",
+        sap_domain::usage_dimensions::AUDIO_SECONDS,
+        crate::usage::estimate_audio_seconds(audio.size_bytes as u64, &audio.media_type),
+        sap_domain::UsageQuality::Estimated,
+    )
+    .key(format!("embed:speaker_sample:{}:audio_seconds", audio_id.0))
+    .user_ref(user_ref.as_deref())
+    .resource("speaker", speaker_id.0)
+    .model(Some(embedder.model_id()), None);
+    let upload_usage = sap_store::NewUsageRecord::new(
+        owner,
+        "upload_audio",
+        sap_domain::usage_dimensions::BYTES,
+        audio.size_bytes as f64,
+        sap_domain::UsageQuality::Measured,
+    )
+    .key(format!("upload_audio:speaker_sample:{}:bytes", audio_id.0))
+    .user_ref(user_ref.as_deref())
+    .resource("speaker", speaker_id.0);
+    state
+        .store
+        .append_usage_records(&[embed_usage, upload_usage])
+        .await?;
     reservation.commit().await?;
     Ok(Json(json!({"id": sample_id, "audio_id": audio_id})))
 }

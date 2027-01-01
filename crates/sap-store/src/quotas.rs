@@ -369,7 +369,7 @@ async fn finish_reservation_in_tx(
     actual: Option<&[QuotaRequest]>,
 ) -> Result<(), StoreError> {
     let row = sqlx::query(
-        "SELECT tenant_id, app_id, user_ref, state FROM quota_reservations \
+        "SELECT tenant_id, state FROM quota_reservations \
          WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -381,8 +381,6 @@ async fn finish_reservation_in_tx(
         return Ok(());
     }
     let tenant: Uuid = row.try_get("tenant_id")?;
-    let app: Uuid = row.try_get("app_id")?;
-    let user_ref: Option<String> = row.try_get("user_ref")?;
     if commit {
         if let Some(requests) = actual {
             let items = sqlx::query(
@@ -417,21 +415,6 @@ async fn finish_reservation_in_tx(
                 .bind(&window_start)
                 .execute(&mut **tx)
                 .await?;
-                if amount > 0 {
-                    sqlx::query(
-                        "INSERT INTO usage_events \
-                         (tenant_id, app_id, user_ref, dimension, amount, reservation_id) \
-                         VALUES ($1, $2, $3, $4, $5, $6)",
-                    )
-                    .bind(tenant)
-                    .bind(app)
-                    .bind(&user_ref)
-                    .bind(&dimension)
-                    .bind(amount)
-                    .bind(id)
-                    .execute(&mut **tx)
-                    .await?;
-                }
                 sqlx::query(
                     "UPDATE quota_reservation_items SET amount = $6 \
                      WHERE reservation_id = $1 AND scope_kind = $2 AND scope_id = $3 \
@@ -457,18 +440,6 @@ async fn finish_reservation_in_tx(
             )
             .bind(id)
             .bind(tenant)
-            .execute(&mut **tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO usage_events \
-                 (tenant_id, app_id, user_ref, dimension, amount, reservation_id) \
-                 SELECT $2, $3, $4, dimension, amount, $1 \
-                 FROM quota_reservation_items WHERE reservation_id = $1",
-            )
-            .bind(id)
-            .bind(tenant)
-            .bind(app)
-            .bind(&user_ref)
             .execute(&mut **tx)
             .await?;
         }

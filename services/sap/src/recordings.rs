@@ -161,7 +161,8 @@ pub(crate) async fn create_recording(
         .transpose()?;
     let grant_user_ref = prepared_grant
         .as_ref()
-        .map(|grant| grant.user_ref().to_owned());
+        .map(|grant| grant.user_ref().to_owned())
+        .or_else(|| caller.user_ref().map(str::to_owned));
     let mut audit_records = crate::audit::plan_session_audit(
         &state,
         &requirements,
@@ -359,8 +360,9 @@ pub(crate) async fn create_recording(
                             "recording not found".into(),
                         ));
                     }
-                    sap_store::set_session_user_ref_tx(tx, owner, session_id, &grant.user_ref)
-                        .await?;
+                }
+                if let Some(user_ref) = grant_user_ref.as_deref() {
+                    sap_store::set_session_user_ref_tx(tx, owner, session_id, user_ref).await?;
                 }
                 let created_at: String = sqlx::query_scalar(
                     "SELECT created_at::text FROM recordings \
@@ -1107,7 +1109,7 @@ pub(crate) async fn upload_http_chunk(
             ApiError::BadRequest(format!("{}: {}", error.code, error.message))
         }
     })?;
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
     let ack = store_chunk(
         &state,
         owner,

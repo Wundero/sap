@@ -111,6 +111,35 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
         .unwrap();
     assert_eq!(audio.status(), reqwest::StatusCode::ACCEPTED);
     assert_eq!(audio.bytes().await.unwrap().as_ref(), b"reply-audio");
+    let conversation_id: uuid::Uuid = id.parse().unwrap();
+    let chat: (f64, String) = (
+        sqlx::query_scalar(
+            "SELECT amount FROM usage_records \
+             WHERE conversation_id = $1 AND operation = 'chat' AND dimension = 'tokens'",
+        )
+        .bind(conversation_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap(),
+        sqlx::query_scalar(
+            "SELECT quality FROM usage_records \
+             WHERE conversation_id = $1 AND operation = 'chat' AND dimension = 'tokens'",
+        )
+        .bind(conversation_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap(),
+    );
+    assert_eq!(chat, (4.0, "estimated".to_owned()));
+    let synth_chars: f64 = sqlx::query_scalar(
+        "SELECT SUM(amount)::float8 FROM usage_records \
+         WHERE conversation_id = $1 AND operation = 'synthesize' AND dimension = 'characters'",
+    )
+    .bind(conversation_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(synth_chars, 8.0);
 
     assert_eq!(
         client

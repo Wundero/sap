@@ -121,7 +121,7 @@ pub(crate) async fn attach_recording_stream(
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let user_ref = caller.user_ref().map(str::to_owned);
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,

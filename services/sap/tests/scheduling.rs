@@ -750,7 +750,16 @@ async fn live_and_uploaded_recordings_share_the_same_final_pass() {
             .unwrap();
     assert_eq!((live_queue.0.as_str(), live_queue.1), ("live-final", 2));
     assert_eq!((upload_queue.0.as_str(), upload_queue.1), ("recordings", 0));
-    let metrics = scheduling.prometheus_text();
+    let mut metrics = scheduling.prometheus_text();
+    for _ in 0..100 {
+        if metrics.contains("sap_work_run_seconds_count{class=\"recording\"} 2")
+            && metrics.contains("sap_work_run_seconds_count{class=\"live_final\"} 2")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        metrics = scheduling.prometheus_text();
+    }
     assert!(
         metrics.contains("sap_work_run_seconds_count{class=\"recording\"} 2"),
         "{metrics}"

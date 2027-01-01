@@ -145,6 +145,11 @@ impl Role {
     }
 }
 
+/// HTTP header carrying an optional app-local end user reference for app keys.
+///
+/// The value is scoped to the app, ignored for delegated grants, and never logged.
+pub const USER_REFERENCE_HEADER: &str = "Sap-User-Reference";
+
 /// A delegated credential bound to one resource.
 #[derive(Debug, Clone)]
 pub struct GrantBinding {
@@ -179,6 +184,8 @@ pub struct Caller {
     pub credential_id: Option<ApiKeyId>,
     /// Person identifier reported by the trusted admin panel; never used for authorization.
     pub reported_actor: Option<String>,
+    /// Explicit app-local user reference supplied by an app-key request or ticket.
+    pub user_reference: Option<String>,
 }
 
 impl Caller {
@@ -193,6 +200,17 @@ impl Caller {
     /// Returns the delegated resource binding, when present.
     pub fn grant(&self) -> Option<&GrantBinding> {
         self.grant.as_ref()
+    }
+
+    /// Returns the effective app-local user reference.
+    ///
+    /// Grants keep their own binding; app credentials use the explicit request input.
+    #[must_use]
+    pub fn user_ref(&self) -> Option<&str> {
+        self.grant
+            .as_ref()
+            .map(|grant| grant.user_ref.as_str())
+            .or(self.user_reference.as_deref())
     }
 
     /// Checks an operation that may only be performed with an app credential.
@@ -456,6 +474,7 @@ impl AuthService {
                 grant: None,
                 credential_id: None,
                 reported_actor: None,
+                user_reference: None,
             });
         }
         let token = authorization
@@ -483,6 +502,7 @@ impl AuthService {
                 grant: None,
                 credential_id: Some(principal.key_id),
                 reported_actor: None,
+                user_reference: None,
             });
         }
         if token.starts_with("sapg_") {
@@ -515,6 +535,7 @@ impl AuthService {
             grant: None,
             credential_id: None,
             reported_actor: None,
+            user_reference: None,
         })
     }
 
@@ -551,11 +572,16 @@ impl AuthService {
                 id,
                 resource_kind: ticket.resource_kind,
                 resource_id: ticket.resource_id,
-                user_ref: ticket.user_ref.unwrap_or_default(),
+                user_ref: ticket.user_ref.clone().unwrap_or_default(),
                 expires_in: Duration::from_secs(u64::try_from(expires_in).unwrap_or(0)),
             }),
             (None, None) => None,
             _ => return Err(AuthError::Unauthorized),
+        };
+        let user_reference = if grant.is_none() {
+            ticket.user_ref
+        } else {
+            None
         };
         Ok(Caller {
             principal_id: ticket.principal_id,
@@ -566,6 +592,7 @@ impl AuthService {
             grant,
             credential_id: None,
             reported_actor: None,
+            user_reference,
         })
     }
 
@@ -666,6 +693,7 @@ fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthErr
         }),
         credential_id: None,
         reported_actor: None,
+        user_reference: None,
     })
 }
 
@@ -784,6 +812,7 @@ mod tests {
             grant: None,
             credential_id: None,
             reported_actor: None,
+            user_reference: None,
         }
     }
 

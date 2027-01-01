@@ -41,6 +41,7 @@ pub mod speaker_sources;
 pub mod telemetry;
 pub mod tts;
 pub mod upload;
+pub mod usage;
 pub mod wake;
 pub mod webhooks;
 pub mod wire;

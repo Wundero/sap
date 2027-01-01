@@ -1223,6 +1223,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             retention::run(store, audio_stores, retention, retention_settings).await;
         });
     }
+    if config.usage.detail_retention_seconds > 0 || config.usage.rollup_retention_seconds > 0 {
+        let store = store.clone();
+        let detail = std::time::Duration::from_secs(config.usage.detail_retention_seconds);
+        let rollups = std::time::Duration::from_secs(config.usage.rollup_retention_seconds);
+        tokio::spawn(async move {
+            retention::run_usage(store, detail, rollups).await;
+        });
+    }
 
     shutdown_signal().await?;
     let grace = config.shutdown_timeout;

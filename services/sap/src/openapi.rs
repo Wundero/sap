@@ -361,6 +361,10 @@ struct ApiContract;
 
 impl Modify for ApiContract {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::Required;
+        use utoipa::openapi::path::{ParameterBuilder, ParameterIn};
+        use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
+
         let components = openapi.components.get_or_insert_with(Default::default);
         components.security_schemes.insert(
             "bearerAuth".to_owned(),
@@ -370,8 +374,37 @@ impl Modify for ApiContract {
             "bearerAuth",
             Vec::<String>::new(),
         )]);
+        let user_reference = ParameterBuilder::new()
+            .name(crate::auth::USER_REFERENCE_HEADER)
+            .parameter_in(ParameterIn::Header)
+            .required(Required::False)
+            .description(Some(
+                "Optional app-local end user reference for app credentials; ignored for \
+                 delegated grants and never logged.",
+            ))
+            .schema(Some(Schema::Object(
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .min_length(Some(1))
+                    .max_length(Some(512))
+                    .build(),
+            )))
+            .build();
+        let is_public = openapi.info.title == "SAP API";
         for path_item in openapi.paths.paths.values_mut() {
             for operation in operations_mut(path_item) {
+                if is_public
+                    && !operation.parameters.as_ref().is_some_and(|parameters| {
+                        parameters
+                            .iter()
+                            .any(|parameter| parameter.name == crate::auth::USER_REFERENCE_HEADER)
+                    })
+                {
+                    operation
+                        .parameters
+                        .get_or_insert_with(Vec::new)
+                        .push(user_reference.clone());
+                }
                 for (status, description) in [
                     ("400", "Invalid request"),
                     ("401", "Authentication failed"),
@@ -1284,6 +1317,30 @@ mod tests {
             !parameters("/v1/recordings/{recording_id}/finalize", "post")
                 .iter()
                 .any(|parameter| parameter["name"] == "Idempotency-Key")
+        );
+        for (path, method) in [
+            ("/v1/recordings", "post"),
+            ("/v1/audio", "post"),
+            ("/v1/tts/stream", "post"),
+            ("/v1/conversations/{conversation_id}/stream", "get"),
+        ] {
+            assert!(
+                parameters(path, method).iter().any(|parameter| {
+                    parameter["in"] == "header"
+                        && parameter["name"] == crate::auth::USER_REFERENCE_HEADER
+                }),
+                "missing user-reference header on {method} {path}"
+            );
+        }
+        let admin = admin_document();
+        let admin_parameters = admin["paths"]["/v1/admin/tenants"]["post"]["parameters"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !admin_parameters
+                .iter()
+                .any(|parameter| { parameter["name"] == crate::auth::USER_REFERENCE_HEADER })
         );
     }
 

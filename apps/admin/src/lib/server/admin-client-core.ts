@@ -21,6 +21,27 @@ export interface AdminClientConfig {
   fetchImpl?: AdminFetch;
 }
 
+export interface AdminAuthHeadersConfig {
+  credentials: CredentialMap;
+  role: PanelRole;
+  actor: string;
+}
+
+/**
+ * Server-only role-scoped auth headers for raw downloads (CSV) that the JSON
+ * generated client cannot return. Uses the same credential selection and
+ * reported-actor validation as the generated client seam.
+ */
+export function adminAuthHeaders(config: AdminAuthHeadersConfig): HeadersInit {
+  const credential = selectAdminCredential(config.role, config.credentials);
+  const actor = config.actor.trim();
+  if (!actor || actor.length > 512) throw new Error("invalid reported actor");
+  return {
+    authorization: `Bearer ${credential}`,
+    "x-sap-actor": actor,
+  };
+}
+
 /**
  * Server-only seam over the generated admin SDK. Selects the credential for
  * the signed-in panel role and reports the signed-in subject as the actor on

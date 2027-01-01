@@ -647,14 +647,19 @@ async fn restore_track_stream(
             }
         }
     }
-    if !decoder_failed && let Some(active) = &mut decoder {
-        active.end_input();
+    // Keep the input open: the session goes on feeding this decoder, and a closed one would
+    // silently drop everything said after the reconnect. Nothing marks the end of the
+    // replayed audio, so stop once the decoder has been quiet for a while.
+    if !decoder_failed
+        && !chunk_keys.is_empty()
+        && let Some(active) = &mut decoder
+    {
         loop {
-            match active.next_pcm().await {
-                Ok(Some(samples)) => {
+            match active.drain(Duration::from_millis(300)).await {
+                Ok(samples) if samples.is_empty() => break,
+                Ok(samples) => {
                     append_remaining_samples(&mut pending_pcm, &samples, &mut skip_samples);
                 }
-                Ok(None) => break,
                 Err(_) => {
                     decoder_failed = true;
                     break;
@@ -1391,14 +1396,20 @@ mod tests {
         let spool_path = root.join("restored.webm");
         let mut spool = tokio::fs::File::create(&spool_path).await.unwrap();
         let processed_samples = 1234_u64;
-        let (decoder, pending_pcm) =
+        let (decoder, mut pending_pcm) =
             restore_track_stream(Some(&store), &keys, &mut spool, processed_samples)
                 .await
                 .unwrap();
+        let mut decoder = decoder.expect(">30s compressed restore must not fall back");
         assert!(
-            decoder.is_some(),
-            ">30s compressed restore must not fall back to full decode"
+            pending_pcm.len() > 30 * 16_000,
+            "replayed audio must be ready before the session continues"
         );
+        // The decoder is still open, so its last samples only appear once input ends.
+        decoder.end_input();
+        while let Some(samples) = decoder.next_pcm().await.unwrap() {
+            pending_pcm.extend(samples);
+        }
 
         let mut reference = StreamingAudioDecoder::new().unwrap();
         let mut expected = Vec::new();

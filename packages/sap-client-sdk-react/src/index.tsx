@@ -18,6 +18,15 @@ import {
   type RecordingSnapshot,
   type RecordingSummary,
 } from "@sam-audio/client-sdk";
+import {
+  createLocalTranscriber,
+  type LocalTranscribeOptions,
+  type LocalTranscriber,
+  type LocalTranscriberAudio,
+  type LocalTranscriberOptions,
+  type LocalTranscriptionResult,
+  type ModelDownloadProgress,
+} from "@sam-audio/client-sdk/local";
 
 const ClientContext = createContext<RecordingsClient | null>(null);
 
@@ -204,4 +213,167 @@ export function useLocalTranscription(
     await session.close();
   }, [session]);
   return { session, updates, load, close };
+}
+
+export interface UseLocalTranscriberOptions extends LocalTranscriberOptions {
+  /** Start creating the transcriber on mount. Default true. */
+  autoCreate?: boolean;
+}
+
+export interface UseLocalTranscriberResult {
+  transcriber: LocalTranscriber | null;
+  loading: boolean;
+  progress: ModelDownloadProgress | null;
+  error: string | null;
+  transcribe(
+    audio: LocalTranscriberAudio,
+    options?: LocalTranscribeOptions,
+  ): Promise<LocalTranscriptionResult>;
+  close(): Promise<void>;
+}
+
+/**
+ * React binding for `createLocalTranscriber`: loads on mount, reports download
+ * progress/errors, keeps the latest transcriber, and closes it on unmount.
+ * Makes no sap server requests; only model downloads.
+ */
+export function useLocalTranscriber(
+  options: UseLocalTranscriberOptions = {},
+): UseLocalTranscriberResult {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const onProgressRef = useRef(options.onProgress);
+  onProgressRef.current = options.onProgress;
+  const generation = useRef(0);
+  const transcriberRef = useRef<LocalTranscriber | null>(null);
+  const [transcriber, setTranscriber] = useState<LocalTranscriber | null>(null);
+  const [loading, setLoading] = useState(options.autoCreate !== false);
+  const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const expectedKey = options.expectedLanguages?.join(",");
+  const termsKey = options.terms?.join("\u0000");
+  const {
+    autoCreate,
+    model,
+    language,
+    mode,
+    retainAudio,
+    registry,
+    assets,
+    direct,
+    fetch,
+    baseUrl,
+    mirrors,
+    cache,
+    cacheName,
+    signal,
+    validateChecksums,
+    threads,
+    beam,
+    lowCpu,
+    autoDetectMs,
+    wasmBaseUrl,
+    loadRuntimeAsset,
+    worker,
+    workerUrl,
+    createBackend,
+    tinyAsrBackend,
+    loadOptions,
+  } = options;
+
+  useEffect(() => {
+    const current = ++generation.current;
+    const previous = transcriberRef.current;
+    transcriberRef.current = null;
+    setTranscriber(null);
+    if (previous !== null) void previous.close();
+    if (autoCreate === false) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setProgress(null);
+    const currentOptions = optionsRef.current;
+    createLocalTranscriber({
+      ...currentOptions,
+      ...(expectedKey === undefined ? {} : { expectedLanguages: currentOptions.expectedLanguages }),
+      ...(termsKey === undefined ? {} : { terms: currentOptions.terms }),
+      onProgress: (entry) => {
+        if (generation.current !== current) return;
+        setProgress(entry);
+        onProgressRef.current?.(entry);
+      },
+    }).then(
+      (created) => {
+        if (generation.current !== current) {
+          void created.close();
+          return;
+        }
+        transcriberRef.current = created;
+        setTranscriber(created);
+        setLoading(false);
+      },
+      (cause: unknown) => {
+        if (generation.current !== current) return;
+        setError(cause instanceof Error ? cause.message : String(cause));
+        setLoading(false);
+      },
+    );
+    return () => {
+      if (generation.current === current) generation.current += 1;
+      const active = transcriberRef.current;
+      transcriberRef.current = null;
+      if (active !== null) void active.close();
+    };
+  }, [
+    autoCreate,
+    model,
+    language,
+    expectedKey,
+    termsKey,
+    mode,
+    retainAudio,
+    registry,
+    assets,
+    direct,
+    fetch,
+    baseUrl,
+    mirrors,
+    cache,
+    cacheName,
+    signal,
+    validateChecksums,
+    threads,
+    beam,
+    lowCpu,
+    autoDetectMs,
+    wasmBaseUrl,
+    loadRuntimeAsset,
+    worker,
+    workerUrl,
+    createBackend,
+    tinyAsrBackend,
+    loadOptions,
+  ]);
+
+  const transcribe = useCallback(
+    async (audio: LocalTranscriberAudio, callOptions?: LocalTranscribeOptions) => {
+      const active = transcriberRef.current;
+      if (active === null) throw new Error("local transcriber is not ready");
+      return active.transcribe(audio, callOptions);
+    },
+    [],
+  );
+  const close = useCallback(async () => {
+    generation.current += 1;
+    const active = transcriberRef.current;
+    transcriberRef.current = null;
+    setTranscriber(null);
+    setLoading(false);
+    setError(null);
+    await active?.close();
+  }, []);
+  return { transcriber, loading, progress, error, transcribe, close };
 }

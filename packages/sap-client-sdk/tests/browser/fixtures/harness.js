@@ -6,8 +6,10 @@
  */
 
 import * as sdk from "/dist/index.js";
+import * as localSdk from "/dist/local-entry.js";
 
 window.sdk = sdk;
+window.localSdk = localSdk;
 
 /**
  * Build a MediaStream carrying a real audio signal, without any microphone.

@@ -28,25 +28,58 @@ import {
   type ModelCatalogEntry,
 } from "../src/model-catalog";
 
-test("registry selects default models and stays on Whistle for unknown language", () => {
+test("registry defaults to tinyasr, falls back by capability, and validates explicit models", () => {
   const registry = new LocalModelRegistry();
-  expect(registry.select({ language: "fr", profile: "fast" }).model.id).toBe("cactus-whistle");
-  expect(registry.select({ language: "en", profile: "fast" }).model.id).toBe("moonshine-tiny");
-  // Moonshine 0.1.6 only publishes English streaming assets, so Spanish stays on Whistle.
-  expect(registry.select({ language: "es", profile: "fast" }).model.id).toBe("cactus-whistle");
-  expect(registry.select({ profile: "fast" })).toMatchObject({
-    model: { id: "cactus-whistle" },
+  expect(registry.select({ language: "fr", profile: "fast" }).model.id).toBe("tinyasr");
+  expect(registry.select({ language: "en", profile: "fast" }).model.id).toBe("tinyasr");
+  expect(registry.select({ language: "es", profile: "fast" }).model.id).toBe("tinyasr");
+  expect(registry.select({ language: "auto" })).toMatchObject({
+    model: { id: "tinyasr" },
     unknownLanguage: true,
   });
-  expect(registry.select({ language: "en", profile: "high", hasWebGpu: true }).model.id).toBe(
-    "parakeet-v3",
-  );
-  expect(registry.select({ language: "en", profile: "high", hasWebGpu: false }).model.id).toBe(
-    "moonshine-small",
-  );
+  expect(registry.select({ profile: "fast" })).toMatchObject({
+    model: { id: "tinyasr" },
+    unknownLanguage: true,
+  });
   expect(registry.select({ modelId: "moonshine-small", language: "en" }).model.id).toBe(
     "moonshine-small",
   );
+  expect(() => registry.select({ modelId: "moonshine-small", language: "fr" })).toThrow(
+    "does not support language",
+  );
+  expect(() => registry.select({ modelId: "moonshine-tiny", language: "auto" })).toThrow(
+    "cannot detect language",
+  );
+  expect(() => registry.select({ modelId: "moonshine-tiny" })).toThrow(
+    "cannot detect language",
+  );
+  expect(registry.select({ modelId: "tinyasr", language: "AUTO" }).model.id).toBe("tinyasr");
+  expect(() => registry.select({ modelId: "missing" })).toThrow(
+    "unknown local transcription model",
+  );
+
+  const withoutTinyAsr = new LocalModelRegistry(
+    builtInModels().filter((model) => model.id !== "tinyasr"),
+  );
+  expect(withoutTinyAsr.select({ language: "fr", profile: "fast" }).model.id).toBe(
+    "cactus-whistle",
+  );
+  expect(withoutTinyAsr.select({ language: "en", profile: "fast" }).model.id).toBe(
+    "cactus-whistle",
+  );
+  expect(withoutTinyAsr.select({ language: "es", profile: "fast" }).model.id).toBe(
+    "cactus-whistle",
+  );
+  expect(
+    withoutTinyAsr.select({ language: "en", profile: "high", hasWebGpu: true }).model.id,
+  ).toBe("parakeet-v3");
+  expect(
+    withoutTinyAsr.select({ language: "en", profile: "high", hasWebGpu: false }).model.id,
+  ).toBe("moonshine-small");
+  expect(withoutTinyAsr.select({ language: "xx", profile: "fast" })).toMatchObject({
+    model: { id: "cactus-whistle" },
+    unknownLanguage: true,
+  });
 });
 
 test("segment provider is lazy and drafts wait for committed audio", async () => {
@@ -160,21 +193,23 @@ test("detects WebGPU capability and selects Parakeet for high profile", async ()
     expect(await detectWebGpuCapability()).toBe(true);
     const loaded: string[] = [];
     const emitted: LocalTranscriptUpdate[] = [];
-    const models = builtInModels().map((model) =>
-      model.id === "parakeet-v3"
-        ? {
-            ...model,
-            load: async (): Promise<LocalTranscriberInstance> => {
-              loaded.push(model.id);
-              return {
-                async *transcribe() {
-                  yield { text: "parakeet", startMs: 0, endMs: 100 };
-                },
-              };
-            },
-          }
-        : model,
-    );
+    const models = builtInModels()
+      .filter((model) => model.id !== "tinyasr")
+      .map((model) =>
+        model.id === "parakeet-v3"
+          ? {
+              ...model,
+              load: async (): Promise<LocalTranscriberInstance> => {
+                loaded.push(model.id);
+                return {
+                  async *transcribe() {
+                    yield { text: "parakeet", startMs: 0, endMs: 100 };
+                  },
+                };
+              },
+            }
+          : model,
+      );
     const session = new LocalTranscriptionSession(
       {
         registry: new LocalModelRegistry(models),
@@ -216,7 +251,10 @@ test("model load and runtime failures fall back once to the fast model", async (
       }
     },
   };
-  const models = builtInModels().map((model) => {
+  const fallbackIds = new Set(["moonshine-small", "moonshine-tiny"]);
+  const models = builtInModels()
+    .filter((model) => fallbackIds.has(model.id))
+    .map((model) => {
     if (model.id === "parakeet-v3") {
       return {
         ...model,
@@ -266,7 +304,9 @@ test("model load and runtime failures fall back once to the fast model", async (
   expect(updates[0]?.text).toBe("fast model");
 
   loaded.length = 0;
-  const loadFailureModels = builtInModels().map((model) => {
+  const loadFailureModels = builtInModels()
+    .filter((model) => fallbackIds.has(model.id))
+    .map((model) => {
     if (model.id === "moonshine-small") {
       return {
         ...model,
@@ -344,6 +384,12 @@ test("pinned SDK asset metadata matches the shipped server manifest", async () =
     }>;
   };
   for (const model of builtInModels()) {
+    if (model.id === "tinyasr") {
+      expect(PINNED_MODEL_FILES.tinyasr).toHaveLength(catalogModel("tinyasr")!.files.length);
+      expect(model.languages).toContain("en");
+      expect(model.detectsLanguage).toBe(true);
+      continue;
+    }
     const shipped = manifest.models.find((entry) => entry.id === model.id);
     expect(shipped).toBeDefined();
     expect(shipped!.license).toBe(model.license);
@@ -367,7 +413,11 @@ test("built-in models pin real assets, sizes, languages, and licenses", () => {
       expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(file.sizeBytes).toBeGreaterThan(0);
     }
-    expect(files!.reduce((sum, file) => sum + file.sizeBytes, 0)).toBe(model.sizeBytes);
+    if (model.id !== "tinyasr") {
+      expect(files!.reduce((sum, file) => sum + file.sizeBytes, 0)).toBe(model.sizeBytes);
+    } else {
+      expect(model.sizeBytes).toBeUndefined();
+    }
     expect(model.license.length).toBeGreaterThan(0);
   }
   expect(models.find((model) => model.id === "moonshine-tiny")?.languages).toEqual(["en"]);
@@ -1446,6 +1496,24 @@ test("direct downloads send no credentials or custom headers; proxy keeps authen
   );
 });
 
+test("automatic selection failure with no fallback surfaces the original load error", async () => {
+  const only = {
+    ...builtInModels()[0]!,
+    id: "only-model",
+    languages: ["en"],
+    detectsLanguage: false,
+    load: async (): Promise<LocalTranscriberInstance> => {
+      throw new Error("boom");
+    },
+  };
+  await expect(
+    new LocalTranscriptionSession({
+      registry: new LocalModelRegistry([only]),
+      language: "en",
+    }).load(),
+  ).rejects.toThrow("boom");
+});
+
 test("custom local models load lazily without direct catalog entries", async () => {
   let loaded = 0;
   const custom: LocalModelDescriptor = {
@@ -1467,6 +1535,7 @@ test("custom local models load lazily without direct catalog entries", async () 
   const session = new LocalTranscriptionSession({
     registry: new LocalModelRegistry([custom]),
     modelId: custom.id,
+    language: "en",
   });
   await session.transcribeFrames(
     (async function* () {
@@ -1501,6 +1570,7 @@ test("custom local models load lazily without direct catalog entries", async () 
     new LocalTranscriptionSession({
       registry: new LocalModelRegistry([fallback, usingAssets]),
       modelId: usingAssets.id,
+      language: "en",
     }).load(),
   ).rejects.toThrow("unknown direct-download model 'custom-assets'");
 });

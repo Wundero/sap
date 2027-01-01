@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RecordingsClient, SdkTransport } from "@sam-audio/client-sdk";
-import { SapClientProvider, useRecordings } from "../src/index";
+import { SapClientProvider, useLocalTranscriber, useRecordings } from "../src/index";
 
 function Probe() {
   const { items } = useRecordings({ autoLoad: false });
@@ -21,4 +21,22 @@ test("react provider exposes the shared recordings client", () => {
     </SapClientProvider>,
   );
   expect(html).toBe("<span>0</span>");
+});
+
+function LocalProbe() {
+  const { loading, transcriber, error, progress } = useLocalTranscriber({
+    autoCreate: false,
+    language: "en",
+  });
+  return (
+    <span>
+      {String(loading)}|{transcriber === null ? "none" : "ready"}|
+      {error ?? "ok"}|{progress === null ? "idle" : "downloading"}
+    </span>
+  );
+}
+
+test("react local transcriber hook exposes an idle client-only transcriber state", () => {
+  const html = renderToStaticMarkup(<LocalProbe />);
+  expect(html).toBe("<span>false|none|ok|idle</span>");
 });

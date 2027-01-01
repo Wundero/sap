@@ -16,10 +16,14 @@
       "types": "./src/zod.ts",
       "import": "./dist/zod.js"
     },
-    "./api-types": "./src/api-types.ts"
+    "./api-types": "./src/api-types.ts",
+    "./local": {
+      "types": "./src/local-entry.ts",
+      "import": "./dist/local-entry.js"
+    }
   },
   "scripts": {
-    "build": "bun build ./src/index.ts ./src/sw.ts ./src/zod.ts --outdir ./dist --target browser",
+    "build": "bun build ./src/index.ts ./src/sw.ts ./src/zod.ts ./src/local-entry.ts ./src/tinyasr-worker.ts --outdir ./dist --target browser",
     "test": "bun test ./tests/*.test.ts",
     "test:browser": "playwright test",
     "typecheck": "tsc --noEmit",
@@ -27,7 +31,8 @@
     "generate:api": "openapi-typescript ../sap-server-sdk/openapi/public.json -o src/api-types.ts --default-non-nullable=false",
     "generate:zod": "bun ../sap-server-sdk/scripts/generate-zod.mjs --input ../sap-server-sdk/openapi/public.json --output src/zod.ts",
     "generate:models": "bun scripts/generate-model-catalog.mjs",
-    "generate": "bun run generate:api && bun run generate:zod && bun run generate:models"
+    "generate": "bun run generate:api && bun run generate:zod && bun run generate:models",
+    "check:bundle": "bun scripts/check-local-bundle.mjs --check"
   },
   "dependencies": {
     "zod": "catalog:"
@@ -57,5 +62,11 @@
     "parakeet.js": {
       "optional": true
     }
-  }
+  },
+  "files": [
+    "dist",
+    "src",
+    "assets",
+    "COMPAT.md"
+  ]
 }

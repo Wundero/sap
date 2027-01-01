@@ -158,6 +158,7 @@ function tinyAsrModel(config) {
   const seen = new Set();
   const seenFiles = new Set();
   const languages = [];
+  const packEntries = [];
   const toAsset = (entry, label, runtimeName) => {
     const name = safeName(runtimeName, `${label}.name`);
     if (seenFiles.has(name)) fail(`tinyasr repeats file '${name}'`);
@@ -198,15 +199,29 @@ function tinyAsrModel(config) {
         nonEmptyString(language, `${label}.languages[]`);
         if (!languages.includes(language)) languages.push(language);
       }
+      packEntries.push({ id, file: safeName(entry?.file, `${label}.file`), languages: packLanguages });
       return toAsset(entry, label, entry?.file);
     }),
   ];
+  const aliases = {};
+  if (config.aliases !== undefined) {
+    if (typeof config.aliases !== "object" || config.aliases === null || Array.isArray(config.aliases)) {
+      fail("tinyasr aliases must be an object");
+    }
+    for (const [alias, target] of Object.entries(config.aliases)) {
+      nonEmptyString(alias, "tinyasr aliases key");
+      nonEmptyString(target, `tinyasr aliases.${alias}`);
+      aliases[alias] = target;
+    }
+  }
   const repoName = modelUrl.pathname.replace(/^\/+/, "");
   return {
     id: "tinyasr",
     name: "tinyasr",
     version: `${repoName}@${modelCommit}`,
     languages,
+    ...(Object.keys(aliases).length === 0 ? {} : { aliases }),
+    packs: packEntries,
     license: nonEmptyString(source.license, "tinyasr source.license"),
     attribution: nonEmptyString(source.attribution, "tinyasr source.attribution"),
     ...(typeof source.license_url === "string"

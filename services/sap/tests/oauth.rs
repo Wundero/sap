@@ -2,14 +2,20 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hmac::{Hmac, KeyInit, Mac};
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_server::api;
 use sap_server::auth::{AuthMode, AuthService, all_scopes, app_scopes, hash_credential};
-use sap_server::oauth::{JwksFetcher, OAuthConfig};
+use sap_server::oauth::{
+    AWS_STS_GET_CALLER_IDENTITY_BODY, CLIENT_ASSERTION_TYPE_AWS_STS, JwksFetcher, OAuthConfig,
+};
 use sap_store::Store;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use wiremock::matchers::{body_string, header, header_regex, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const MODULUS: &str = "uyaJ1X1sXjdgtzm-sDyzOZXb2K0gvTnMQwicXlFV_fT6AGEGKew7W0StZFCTInLBgOQB8MevN16rtV2YIZRb2V7QSl6MOzVnGAzL6WNe6KiDSjZ67NkTYyy4kCkinRzniIX8zDjn9GgXXSvCx54E3pRRphRk5eGsm0CdCl35-iSZEsIaTrBd0lGnCyiun-cBEzaliSLymXRDlaqqH3SSuM1uRxr8XRsDWXPZ9RuI6Jvb88jH2w30nAnC5C-A_lwJ8e8dbMJ0H2rLudrMuLCGZ7GFw4gsu7riCU6wksa9XpW7Z5-JDZqHv50HiCH_FWw68znUt9B5HSZFdI6MLgJ67Q";
 
@@ -39,6 +45,7 @@ struct TestServer {
     store: Store,
     client: reqwest::Client,
     base: String,
+    aws_sts: MockServer,
     root: std::path::PathBuf,
     server: tokio::task::JoinHandle<()>,
     _lock: sqlx::pool::PoolConnection<sqlx::Postgres>,
@@ -185,6 +192,7 @@ async fn setup() -> TestServer {
     let fetcher = MockFetcher {
         set: JwkSet { keys: set_keys },
     };
+    let aws_sts = MockServer::start().await;
     let root = std::env::temp_dir().join(format!("sap-oauth-test-{}", uuid::Uuid::new_v4()));
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
@@ -193,6 +201,7 @@ async fn setup() -> TestServer {
         .with_oauth_config(OAuthConfig {
             issuer: "https://sap.test".into(),
             jwks_cache_ttl: std::time::Duration::from_secs(60),
+            aws_sts_endpoint: Some(format!("{}/", aws_sts.uri())),
         })
         .with_jwks_fetcher(Arc::new(fetcher));
     let state = api::AppState {
@@ -224,6 +233,7 @@ async fn setup() -> TestServer {
         store,
         client: reqwest::Client::new(),
         base: format!("http://{address}"),
+        aws_sts,
         root,
         server,
         _lock: db_lock,
@@ -282,6 +292,156 @@ async fn assertion_token(
         ],
     )
     .await
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+struct SignedStsFixture {
+    assertion: String,
+    authorization: String,
+    security_token: String,
+}
+
+fn signed_sts_fixture(
+    access_key: &str,
+    secret_key: &str,
+    security_token: &str,
+    region: &str,
+    host: &str,
+    amz_date: &str,
+) -> SignedStsFixture {
+    let date = &amz_date[..8];
+    let content_type = "application/x-www-form-urlencoded";
+    let signed_headers = "content-type;host;x-amz-date;x-amz-security-token";
+    let canonical_headers = format!(
+        "content-type:{content_type}\nhost:{host}\nx-amz-date:{amz_date}\nx-amz-security-token:{security_token}\n"
+    );
+    let canonical_request = format!(
+        "POST\n/\n\n{canonical_headers}\n{signed_headers}\n{}",
+        sha256_hex(AWS_STS_GET_CALLER_IDENTITY_BODY.as_bytes())
+    );
+    let scope = format!("{date}/{region}/sts/aws4_request");
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
+        sha256_hex(canonical_request.as_bytes())
+    );
+    let mut key = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date.as_bytes());
+    key = hmac_sha256(&key, region.as_bytes());
+    key = hmac_sha256(&key, b"sts");
+    key = hmac_sha256(&key, b"aws4_request");
+    let signature: String = hmac_sha256(&key, string_to_sign.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    );
+    let assertion = json!({
+        "authorization": authorization,
+        "headers": {
+            "content-type": content_type,
+            "x-amz-date": amz_date,
+            "x-amz-security-token": security_token,
+        }
+    })
+    .to_string();
+    SignedStsFixture {
+        assertion,
+        authorization,
+        security_token: security_token.to_owned(),
+    }
+}
+
+fn aws_sts_host(test: &TestServer) -> String {
+    test.aws_sts
+        .uri()
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+fn sts_date(offset_seconds: i64) -> String {
+    let now = chrono::Utc::now() + chrono::Duration::seconds(offset_seconds);
+    now.format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+fn sts_identity_xml(arn: &str, account: &str) -> String {
+    format!(
+        "<GetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\">\
+         <GetCallerIdentityResult>\
+         <Arn>{arn}</Arn>\
+         <UserId>AROAIAMROLE:session</UserId>\
+         <Account>{account}</Account>\
+         </GetCallerIdentityResult>\
+         <ResponseMetadata><RequestId>req-1</RequestId></ResponseMetadata>\
+         </GetCallerIdentityResponse>"
+    )
+}
+
+async fn mount_sts_ok(test: &TestServer, fixture: &SignedStsFixture, arn: &str, account: &str) {
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header_regex(
+            "authorization",
+            fixture.authorization.as_str(),
+        ))
+        .and(header(
+            "x-amz-security-token",
+            fixture.security_token.as_str(),
+        ))
+        .and(body_string(AWS_STS_GET_CALLER_IDENTITY_BODY))
+        .respond_with(ResponseTemplate::new(200).set_body_string(sts_identity_xml(arn, account)))
+        .mount(&test.aws_sts)
+        .await;
+}
+
+async fn mount_sts_status(test: &TestServer, fixture: &SignedStsFixture, status: u16, body: &str) {
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header_regex(
+            "authorization",
+            fixture.authorization.as_str(),
+        ))
+        .and(header(
+            "x-amz-security-token",
+            fixture.security_token.as_str(),
+        ))
+        .respond_with(ResponseTemplate::new(status).set_body_string(body))
+        .mount(&test.aws_sts)
+        .await;
+}
+
+async fn aws_token_form(test: &TestServer, client_id: &str, assertion: &str) -> reqwest::Response {
+    test.token_form(
+        None,
+        &[
+            ("grant_type", "client_credentials"),
+            ("client_id", client_id),
+            ("client_assertion_type", CLIENT_ASSERTION_TYPE_AWS_STS),
+            ("client_assertion", assertion),
+        ],
+    )
+    .await
+}
+
+fn sts_fixture(test: &TestServer, security_token: &str, date: &str) -> SignedStsFixture {
+    signed_sts_fixture(
+        "TESTFIXTUREACCESSKEY",
+        "fixture-secret-access-key",
+        security_token,
+        "us-east-1",
+        &aws_sts_host(test),
+        date,
+    )
 }
 
 #[tokio::test]
@@ -1517,6 +1677,664 @@ async fn failed_attempts_are_rate_limited_without_locking_out_valid_client() {
     assert_eq!(response.status(), 200);
     let body: Value = response.json().await.unwrap();
     assert!(body["access_token"].as_str().unwrap().starts_with("sapa_"));
+
+    test.cleanup().await;
+}
+
+#[tokio::test]
+async fn aws_role_allowlist_exchange_scopes_isolation_audit_and_revocation() {
+    let test = setup().await;
+    let admin = test.admin_key().await;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tenant = test
+        .create_tenant(&admin, &format!("oauth-aws-{suffix}"))
+        .await;
+    let (app_a, app_key_a) = test
+        .create_app(&admin, &tenant, &format!("oauth-aws-app-a-{suffix}"))
+        .await;
+    let (app_b, _) = test
+        .create_app(&admin, &tenant, &format!("oauth-aws-app-b-{suffix}"))
+        .await;
+
+    // Invalid and broad role mappings are rejected.
+    for role_arn in [
+        "arn:aws:iam::111122223333:role/*",
+        "arn:aws:iam::111122223333:role/sap-*",
+        "arn:aws:iam::111122223333:role/../sap",
+        "arn:aws:iam::111122223333:user/sap",
+        "arn:aws:iam::111122223333:role/",
+        "arn:example:iam::111122223333:role/sap",
+        "*",
+    ] {
+        let response = test
+            .client
+            .post(format!("{}/v1/admin/oauth-clients", test.base))
+            .bearer_auth(&admin)
+            .json(&json!({
+                "app_id": app_a,
+                "name": "bad-role",
+                "client_type": "aws_role",
+                "allowed_scopes": ["jobs:read"],
+                "aws_role_arn": role_arn,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "accepted bad role ARN {role_arn}");
+    }
+    let trailing = test
+        .client
+        .post(format!("{}/v1/admin/oauth-clients", test.base))
+        .bearer_auth(&admin)
+        .json(&json!({
+            "app_id": app_a,
+            "name": "role-with-algs",
+            "client_type": "aws_role",
+            "allowed_scopes": ["jobs:read"],
+            "aws_role_arn": "arn:aws:iam::111122223333:role/sap-app",
+            "allowed_algorithms": ["RS256"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trailing.status(), 400);
+
+    let role_name_1 = format!("sap-app-{suffix}");
+    let role_name_2 = format!("sap-app-2-{suffix}");
+    let other_role_name = format!("other-app-{suffix}");
+    let role_arn_1 = format!("arn:aws:iam::111122223333:role/team/{role_name_1}");
+    let role_arn_2 = format!("arn:aws:iam::111122223333:role/{role_name_2}");
+    let other_role_arn = format!("arn:aws:iam::111122223333:role/{other_role_name}");
+    let created = test
+        .create_client(
+            &admin,
+            json!({
+                "app_id": app_a,
+                "name": "aws-role-assume",
+                "client_type": "aws_role",
+                "allowed_scopes": ["jobs:read", "live:use"],
+                "aws_role_arn": role_arn_1,
+            }),
+        )
+        .await;
+    let role_client_1 = created["client"]["id"].as_str().unwrap().to_owned();
+    assert!(created.get("secret").is_none());
+    assert_eq!(created["client"]["aws_role_arn"], role_arn_1.as_str());
+    let duplicate = test
+        .client
+        .post(format!("{}/v1/admin/oauth-clients", test.base))
+        .bearer_auth(&admin)
+        .json(&json!({
+            "app_id": app_b,
+            "name": "duplicate-role",
+            "client_type": "aws_role",
+            "allowed_scopes": ["jobs:read"],
+            "aws_role_arn": role_arn_1,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), 409);
+
+    // Several roles can map to the same app.
+    let role2 = test
+        .create_client(
+            &admin,
+            json!({
+                "app_id": app_a,
+                "name": "aws-role-secondary",
+                "client_type": "aws_role",
+                "allowed_scopes": ["jobs:read"],
+                "aws_role_arn": role_arn_2,
+            }),
+        )
+        .await;
+    let role_client_2 = role2["client"]["id"].as_str().unwrap().to_owned();
+    let other = test
+        .create_client(
+            &admin,
+            json!({
+                "app_id": app_b,
+                "name": "aws-role-other-app",
+                "client_type": "aws_role",
+                "allowed_scopes": ["jobs:read"],
+                "aws_role_arn": other_role_arn,
+            }),
+        )
+        .await;
+    let other_client = other["client"]["id"].as_str().unwrap().to_owned();
+
+    let audit_role_arn: Option<String> = sqlx::query_scalar(
+        "SELECT details #>> '{after,aws_role_arn}' FROM admin_audit \
+         WHERE action = 'oauth_client.create' AND target_type = 'oauth_client' \
+           AND target_id = $1",
+    )
+    .bind(&role_client_1)
+    .fetch_optional(test.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(audit_role_arn.as_deref(), Some(role_arn_1.as_str()));
+
+    // Exchange a signed STS GetCallerIdentity request for a normal sap token.
+    let date = sts_date(0);
+    let fixture1 = sts_fixture(&test, "session-token-role-1", &date);
+    let assumed_1 =
+        format!("arn:aws:sts::111122223333:assumed-role/{role_name_1}/worker-session-1");
+    mount_sts_ok(&test, &fixture1, &assumed_1, "111122223333").await;
+    let response = aws_token_form(&test, &role_client_1, &fixture1.assertion).await;
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(status, 200, "token exchange failed: {text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    let role_token_1 = body["access_token"].as_str().unwrap().to_owned();
+    assert!(role_token_1.starts_with("sapa_"));
+    assert_eq!(body["expires_in"], 900);
+    assert_eq!(body["scope"], "jobs:read live:use");
+
+    // No AWS secrets or client secret/key rows are stored for the role client.
+    let secret_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM oauth_client_secrets WHERE client_id = $1")
+            .bind(role_client_1.parse::<uuid::Uuid>().unwrap())
+            .fetch_one(test.store.pool())
+            .await
+            .unwrap();
+    let key_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM oauth_client_keys WHERE client_id = $1")
+            .bind(role_client_1.parse::<uuid::Uuid>().unwrap())
+            .fetch_one(test.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(secret_rows, 0);
+    assert_eq!(key_rows, 0);
+    let replay_rows: Vec<String> =
+        sqlx::query_scalar("SELECT jti FROM oauth_assertion_replays WHERE client_id = $1")
+            .bind(role_client_1.parse::<uuid::Uuid>().unwrap())
+            .fetch_all(test.store.pool())
+            .await
+            .unwrap();
+    assert!(!replay_rows.is_empty());
+    assert!(
+        replay_rows
+            .iter()
+            .all(|jti| jti.starts_with("aws-sts:") && !jti.contains("ASIAFIXTURE"))
+    );
+    let stored_tokens: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT token_hash FROM oauth_tokens WHERE client_id = $1")
+            .bind(role_client_1.parse::<uuid::Uuid>().unwrap())
+            .fetch_all(test.store.pool())
+            .await
+            .unwrap();
+    assert!(stored_tokens.iter().all(|hash| hash.len() == 32));
+
+    // Tokens use normal app isolation, scopes, and never reach admin routes.
+    let recording: Value = test
+        .client
+        .post(format!("{}/v1/recordings", test.base))
+        .bearer_auth(&app_key_a)
+        .json(&json!({"source": "live", "destination": "local"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let recording_id = recording["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        test.client
+            .get(format!("{}/v1/recordings/{recording_id}", test.base))
+            .bearer_auth(&role_token_1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        test.client
+            .get(format!("{}/v1/admin/tenants", test.base))
+            .bearer_auth(&role_token_1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let limited = test
+        .token_form(
+            None,
+            &[
+                ("grant_type", "client_credentials"),
+                ("client_id", &role_client_1),
+                ("client_assertion_type", CLIENT_ASSERTION_TYPE_AWS_STS),
+                ("client_assertion", &fixture1.assertion),
+                ("scope", "jobs:read"),
+            ],
+        )
+        .await;
+    // Replaying the same signed STS request is rejected even with a different scope.
+    assert_eq!(limited.status(), 401);
+    let date2 = sts_date(0);
+    let fixture_scoped = sts_fixture(&test, "session-token-role-1b", &date2);
+    mount_sts_ok(
+        &test,
+        &fixture_scoped,
+        &format!("arn:aws:sts::111122223333:assumed-role/{role_name_1}/worker-session-1b"),
+        "111122223333",
+    )
+    .await;
+    let limited = test
+        .token_form(
+            None,
+            &[
+                ("grant_type", "client_credentials"),
+                ("client_id", &role_client_1),
+                ("client_assertion_type", CLIENT_ASSERTION_TYPE_AWS_STS),
+                ("client_assertion", &fixture_scoped.assertion),
+                ("scope", "jobs:read"),
+            ],
+        )
+        .await;
+    assert_eq!(limited.status(), 200);
+    let limited_body: Value = limited.json().await.unwrap();
+    assert_eq!(limited_body["scope"], "jobs:read");
+    let read_token = limited_body["access_token"].as_str().unwrap();
+    assert_eq!(
+        test.client
+            .post(format!("{}/v1/recordings", test.base))
+            .bearer_auth(read_token)
+            .json(&json!({"source": "live", "destination": "local"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let fixture_bad_scope = sts_fixture(&test, "session-token-bad-scope", &sts_date(0));
+    mount_sts_ok(
+        &test,
+        &fixture_bad_scope,
+        &format!("arn:aws:sts::111122223333:assumed-role/{role_name_1}/worker-bad-scope"),
+        "111122223333",
+    )
+    .await;
+    let denied_scope = test
+        .token_form(
+            None,
+            &[
+                ("grant_type", "client_credentials"),
+                ("client_id", &role_client_1),
+                ("client_assertion_type", CLIENT_ASSERTION_TYPE_AWS_STS),
+                ("client_assertion", &fixture_bad_scope.assertion),
+                ("scope", "tts:use"),
+            ],
+        )
+        .await;
+    assert_eq!(denied_scope.status(), 400);
+    assert_eq!(
+        denied_scope.json::<Value>().await.unwrap()["error"],
+        "invalid_scope"
+    );
+
+    // The second role mapping issues tokens for the same app; another app is isolated.
+    let fixture2 = sts_fixture(&test, "session-token-role-2", &sts_date(0));
+    mount_sts_ok(
+        &test,
+        &fixture2,
+        &format!("arn:aws:sts::111122223333:assumed-role/{role_name_2}/worker-session-2"),
+        "111122223333",
+    )
+    .await;
+    let role2_response = aws_token_form(&test, &role_client_2, &fixture2.assertion).await;
+    assert_eq!(role2_response.status(), 200);
+    let role2_token: Value = role2_response.json().await.unwrap();
+    let role2_access = role2_token["access_token"].as_str().unwrap();
+    assert_eq!(role2_token["scope"], "jobs:read");
+    assert_eq!(
+        test.client
+            .get(format!("{}/v1/recordings/{recording_id}", test.base))
+            .bearer_auth(role2_access)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let other_fixture = sts_fixture(&test, "session-token-other-app", &sts_date(0));
+    mount_sts_ok(
+        &test,
+        &other_fixture,
+        &format!("arn:aws:sts::111122223333:assumed-role/{other_role_name}/worker-other"),
+        "111122223333",
+    )
+    .await;
+    let other_response = aws_token_form(&test, &other_client, &other_fixture.assertion).await;
+    assert_eq!(other_response.status(), 200);
+    let other_token: Value = other_response.json().await.unwrap();
+    assert_eq!(
+        test.client
+            .get(format!("{}/v1/recordings/{recording_id}", test.base))
+            .bearer_auth(other_token["access_token"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+
+    // Role mappings have no rotating credential.
+    let rotate = test
+        .client
+        .post(format!(
+            "{}/v1/admin/oauth-clients/{role_client_1}/rotate",
+            test.base
+        ))
+        .bearer_auth(&admin)
+        .json(&json!({"overlap_seconds": 0}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rotate.status(), 400);
+
+    // Revoking the role client stops existing and new tokens immediately.
+    assert_eq!(
+        test.client
+            .delete(format!(
+                "{}/v1/admin/oauth-clients/{role_client_1}",
+                test.base
+            ))
+            .bearer_auth(&admin)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        test.client
+            .get(format!("{}/v1/recordings/{recording_id}", test.base))
+            .bearer_auth(&role_token_1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let revoked_fixture = sts_fixture(&test, "session-token-revoked", &sts_date(0));
+    mount_sts_ok(
+        &test,
+        &revoked_fixture,
+        &format!("arn:aws:sts::111122223333:assumed-role/{role_name_1}/worker-revoked"),
+        "111122223333",
+    )
+    .await;
+    assert_eq!(
+        aws_token_form(&test, &role_client_1, &revoked_fixture.assertion)
+            .await
+            .status(),
+        401
+    );
+    let revoked_audit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM admin_audit \
+         WHERE action = 'oauth_client.revoke' AND target_type = 'oauth_client' AND target_id = $1",
+    )
+    .bind(&role_client_1)
+    .fetch_one(test.store.pool())
+    .await
+    .unwrap();
+    assert!(revoked_audit >= 1);
+    let audit_text: String = sqlx::query_scalar(
+        "SELECT coalesce(string_agg(details::text, ' '), '') FROM admin_audit \
+         WHERE target_type = 'oauth_client' AND target_id = $1",
+    )
+    .bind(&role_client_1)
+    .fetch_one(test.store.pool())
+    .await
+    .unwrap();
+    assert!(!audit_text.contains("session-token"));
+    assert!(!audit_text.contains("sapa_"));
+
+    // Suspending the tenant blocks existing tokens and new issuance.
+    let tenant_id = tenant.parse::<uuid::Uuid>().unwrap();
+    assert_eq!(
+        test.client
+            .post(format!(
+                "{}/v1/admin/tenants/{tenant_id}/suspend",
+                test.base
+            ))
+            .bearer_auth(&admin)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        test.client
+            .get(format!("{}/v1/recordings/{recording_id}", test.base))
+            .bearer_auth(role2_access)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let suspended_fixture = sts_fixture(&test, "session-token-suspended", &sts_date(0));
+    mount_sts_ok(
+        &test,
+        &suspended_fixture,
+        &format!("arn:aws:sts::111122223333:assumed-role/{role_name_2}/worker-suspended"),
+        "111122223333",
+    )
+    .await;
+    assert_eq!(
+        aws_token_form(&test, &role_client_2, &suspended_fixture.assertion)
+            .await
+            .status(),
+        401
+    );
+
+    test.cleanup().await;
+}
+
+#[tokio::test]
+async fn aws_role_rejects_replay_spoof_timestamp_and_expired_credentials() {
+    let test = setup().await;
+    let admin = test.admin_key().await;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tenant = test
+        .create_tenant(&admin, &format!("oauth-aws-reject-{suffix}"))
+        .await;
+    let (app, _) = test
+        .create_app(&admin, &tenant, &format!("oauth-aws-reject-app-{suffix}"))
+        .await;
+    let role_name = format!("sap-app-{suffix}");
+    let role_arn = format!("arn:aws:iam::222222222222:role/team/{role_name}");
+    let created = test
+        .create_client(
+            &admin,
+            json!({
+                "app_id": app,
+                "name": "aws-role-reject",
+                "client_type": "aws_role",
+                "allowed_scopes": ["jobs:read"],
+                "aws_role_arn": role_arn,
+            }),
+        )
+        .await;
+    let client_id = created["client"]["id"].as_str().unwrap().to_owned();
+
+    let fixture = sts_fixture(&test, "session-token-valid", &sts_date(0));
+    mount_sts_ok(
+        &test,
+        &fixture,
+        &format!("arn:aws:sts::222222222222:assumed-role/{role_name}/worker-1"),
+        "222222222222",
+    )
+    .await;
+    assert_eq!(
+        aws_token_form(&test, &client_id, &fixture.assertion)
+            .await
+            .status(),
+        200
+    );
+    let replay = aws_token_form(&test, &client_id, &fixture.assertion).await;
+    assert_eq!(replay.status(), 401);
+    assert_eq!(
+        replay.json::<Value>().await.unwrap()["error"],
+        "invalid_client"
+    );
+
+    // A stale or future-dated signed request is rejected before delivery.
+    let stale_date = sts_date(-600);
+    let stale = sts_fixture(&test, "session-token-stale", &stale_date);
+    mount_sts_ok(
+        &test,
+        &stale,
+        &format!("arn:aws:sts::222222222222:assumed-role/{role_name}/worker-stale"),
+        "222222222222",
+    )
+    .await;
+    assert_eq!(
+        aws_token_form(&test, &client_id, &stale.assertion)
+            .await
+            .status(),
+        401
+    );
+    let future = sts_fixture(&test, "session-token-future", &sts_date(600));
+    mount_sts_ok(
+        &test,
+        &future,
+        &format!("arn:aws:sts::222222222222:assumed-role/{role_name}/worker-future"),
+        "222222222222",
+    )
+    .await;
+    assert_eq!(
+        aws_token_form(&test, &client_id, &future.assertion)
+            .await
+            .status(),
+        401
+    );
+
+    // STS rejects expired temporary credentials; sap returns invalid_client.
+    let expired = sts_fixture(&test, "session-token-expired", &sts_date(0));
+    mount_sts_status(
+        &test,
+        &expired,
+        403,
+        "<ErrorResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\">\
+         <Error><Type>Sender</Type><Code>ExpiredToken</Code>\
+         <Message>The security token included in the request is expired</Message></Error>\
+         <RequestId>req-expired</RequestId></ErrorResponse>",
+    )
+    .await;
+    assert_eq!(
+        aws_token_form(&test, &client_id, &expired.assertion)
+            .await
+            .status(),
+        401
+    );
+
+    // STS identity for a different role, account, or non-role principal is rejected.
+    for (index, (arn, account)) in [
+        (
+            "arn:aws:sts::222222222222:assumed-role/other-role/session",
+            "222222222222",
+        ),
+        (
+            "arn:aws:sts::999999999999:assumed-role/sap-app/session",
+            "999999999999",
+        ),
+        ("arn:aws:iam::222222222222:user/sap-user", "222222222222"),
+        (
+            "arn:aws-cn:sts::222222222222:assumed-role/sap-app/session",
+            "222222222222",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let fixture = sts_fixture(&test, &format!("session-token-spoof-{index}"), &sts_date(0));
+        mount_sts_ok(&test, &fixture, arn, account).await;
+        let response = aws_token_form(&test, &client_id, &fixture.assertion).await;
+        assert_eq!(response.status(), 401, "accepted spoofed identity {arn}");
+    }
+
+    // Wrong client mapping, malformed authorization, and unsigned/extra headers fail.
+    let other = test
+        .create_client(
+            &admin,
+            json!({
+                "app_id": app,
+                "name": "aws-role-other",
+                "client_type": "aws_role",
+                "allowed_scopes": ["jobs:read"],
+                "aws_role_arn": format!("arn:aws:iam::222222222222:role/other-{suffix}"),
+            }),
+        )
+        .await;
+    let other_client = other["client"]["id"].as_str().unwrap();
+    let wrong_mapping = sts_fixture(&test, "session-token-wrong-mapping", &sts_date(0));
+    mount_sts_ok(
+        &test,
+        &wrong_mapping,
+        &format!("arn:aws:sts::222222222222:assumed-role/{role_name}/worker-wrong"),
+        "222222222222",
+    )
+    .await;
+    assert_eq!(
+        aws_token_form(&test, other_client, &wrong_mapping.assertion)
+            .await
+            .status(),
+        401
+    );
+    let malformed = json!({
+        "authorization": "AWS4-HMAC-SHA256 Credential=TESTFIXTUREACCESSKEY/20260101/us-east-1/ec2/aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token, Signature=0000000000000000000000000000000000000000000000000000000000000000",
+        "headers": {
+            "x-amz-date": "20260101T000000Z",
+            "x-amz-security-token": "token"
+        }
+    })
+    .to_string();
+    assert_eq!(
+        aws_token_form(&test, &client_id, &malformed).await.status(),
+        401
+    );
+    let mut tampered: Value = serde_json::from_str(&fixture.assertion).unwrap();
+    tampered["headers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("x-amz-security-token");
+    assert_eq!(
+        aws_token_form(&test, &client_id, &tampered.to_string())
+            .await
+            .status(),
+        401
+    );
+    let host_date = sts_date(0);
+    let expected_host = sts_fixture(&test, "session-token-host-mismatch", &host_date);
+    mount_sts_ok(
+        &test,
+        &expected_host,
+        &format!("arn:aws:sts::222222222222:assumed-role/{role_name}/worker-host"),
+        "222222222222",
+    )
+    .await;
+    let signed_host_mismatch = signed_sts_fixture(
+        "TESTFIXTUREACCESSKEY",
+        "fixture-secret-access-key",
+        "session-token-host-mismatch",
+        "us-east-1",
+        "sts.us-west-2.amazonaws.com",
+        &host_date,
+    );
+    assert_eq!(
+        aws_token_form(&test, &client_id, &signed_host_mismatch.assertion)
+            .await
+            .status(),
+        401
+    );
 
     test.cleanup().await;
 }

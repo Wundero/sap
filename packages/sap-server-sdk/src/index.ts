@@ -76,9 +76,14 @@ export {
   type SapApiErrorCode,
 } from "./transport";
 export {
+  OAUTH_AWS_STS_ASSERTION_TYPE,
+  createOAuthAwsRoleCredential,
   createOAuthClientSecretCredential,
   createOAuthPrivateKeyJwtCredential,
   createOAuthWorkloadCredential,
+  type OAuthAwsPartition,
+  type OAuthAwsRoleCredentials,
+  type OAuthAwsRoleOptions,
   type OAuthClientSecretOptions,
   type OAuthPrivateKeyAlgorithm,
   type OAuthPrivateKeyJwtOptions,

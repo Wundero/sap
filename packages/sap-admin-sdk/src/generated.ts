@@ -205,6 +205,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  createOAuthClient: {
+    operationId: "createOAuthClient",
+    method: "POST",
+    path: "/v1/admin/oauth-clients",
+    summary: "Register an OAuth client",
+    tag: "admin",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   createTenant: {
     operationId: "createTenant",
     method: "POST",
@@ -467,6 +482,21 @@ export const operations = {
     summary: "Get API key metadata",
     tag: "admin",
     pathParams: ["key_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  getOAuthClient: {
+    operationId: "getOAuthClient",
+    method: "GET",
+    path: "/v1/admin/oauth-clients/{client_id}",
+    summary: "Get an OAuth client",
+    tag: "admin",
+    pathParams: ["client_id"],
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
@@ -820,6 +850,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listOAuthClients: {
+    operationId: "listOAuthClients",
+    method: "GET",
+    path: "/v1/admin/oauth-clients",
+    summary: "List OAuth clients",
+    tag: "admin",
+    pathParams: [],
+    queryParams: ["tenant_id", "app_id"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listOidcIdentities: {
     operationId: "listOidcIdentities",
     method: "GET",
@@ -1075,6 +1120,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  revokeOAuthClient: {
+    operationId: "revokeOAuthClient",
+    method: "DELETE",
+    path: "/v1/admin/oauth-clients/{client_id}",
+    summary: "Revoke an OAuth client",
+    tag: "admin",
+    pathParams: ["client_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   revokeWorkerKey: {
     operationId: "revokeWorkerKey",
     method: "DELETE",
@@ -1127,6 +1187,21 @@ export const operations = {
     summary: "Rotate an API key with an overlap",
     tag: "admin",
     pathParams: ["key_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  rotateOAuthClient: {
+    operationId: "rotateOAuthClient",
+    method: "POST",
+    path: "/v1/admin/oauth-clients/{client_id}/rotate",
+    summary: "Rotate an OAuth client secret or signing key",
+    tag: "admin",
+    pathParams: ["client_id"],
     queryParams: [],
     headerParams: [],
     hasRequestBody: true,
@@ -1320,6 +1395,7 @@ export interface GeneratedClient {
   createAdminCredential(...args: OperationArgs<"createAdminCredential">): Promise<OperationResponse<"createAdminCredential">>;
   createApp(...args: OperationArgs<"createApp">): Promise<OperationResponse<"createApp">>;
   createAppKey(...args: OperationArgs<"createAppKey">): Promise<OperationResponse<"createAppKey">>;
+  createOAuthClient(...args: OperationArgs<"createOAuthClient">): Promise<OperationResponse<"createOAuthClient">>;
   createTenant(...args: OperationArgs<"createTenant">): Promise<OperationResponse<"createTenant">>;
   createTenantKey(...args: OperationArgs<"createTenantKey">): Promise<OperationResponse<"createTenantKey">>;
   createWorkerKey(...args: OperationArgs<"createWorkerKey">): Promise<OperationResponse<"createWorkerKey">>;
@@ -1338,6 +1414,7 @@ export interface GeneratedClient {
   getApp(...args: OperationArgs<"getApp">): Promise<OperationResponse<"getApp">>;
   getDestination(...args: OperationArgs<"getDestination">): Promise<OperationResponse<"getDestination">>;
   getKey(...args: OperationArgs<"getKey">): Promise<OperationResponse<"getKey">>;
+  getOAuthClient(...args: OperationArgs<"getOAuthClient">): Promise<OperationResponse<"getOAuthClient">>;
   getOidcIdentity(...args: OperationArgs<"getOidcIdentity">): Promise<OperationResponse<"getOidcIdentity">>;
   getQuota(...args: OperationArgs<"getQuota">): Promise<OperationResponse<"getQuota">>;
   getSettings(...args: OperationArgs<"getSettings">): Promise<OperationResponse<"getSettings">>;
@@ -1361,6 +1438,7 @@ export interface GeneratedClient {
   listApps(...args: OperationArgs<"listApps">): Promise<OperationResponse<"listApps">>;
   listDestinations(...args: OperationArgs<"listDestinations">): Promise<OperationResponse<"listDestinations">>;
   listKeys(...args: OperationArgs<"listKeys">): Promise<OperationResponse<"listKeys">>;
+  listOAuthClients(...args: OperationArgs<"listOAuthClients">): Promise<OperationResponse<"listOAuthClients">>;
   listOidcIdentities(...args: OperationArgs<"listOidcIdentities">): Promise<OperationResponse<"listOidcIdentities">>;
   listQuotas(...args: OperationArgs<"listQuotas">): Promise<OperationResponse<"listQuotas">>;
   listSettingsHistory(...args: OperationArgs<"listSettingsHistory">): Promise<OperationResponse<"listSettingsHistory">>;
@@ -1378,10 +1456,12 @@ export interface GeneratedClient {
   restoreSettings(...args: OperationArgs<"restoreSettings">): Promise<OperationResponse<"restoreSettings">>;
   revokeAdminCredential(...args: OperationArgs<"revokeAdminCredential">): Promise<OperationResponse<"revokeAdminCredential">>;
   revokeKey(...args: OperationArgs<"revokeKey">): Promise<OperationResponse<"revokeKey">>;
+  revokeOAuthClient(...args: OperationArgs<"revokeOAuthClient">): Promise<OperationResponse<"revokeOAuthClient">>;
   revokeWorkerKey(...args: OperationArgs<"revokeWorkerKey">): Promise<OperationResponse<"revokeWorkerKey">>;
   rollbackAdminModel(...args: OperationArgs<"rollbackAdminModel">): Promise<OperationResponse<"rollbackAdminModel">>;
   rotateAdminCredential(...args: OperationArgs<"rotateAdminCredential">): Promise<OperationResponse<"rotateAdminCredential">>;
   rotateKey(...args: OperationArgs<"rotateKey">): Promise<OperationResponse<"rotateKey">>;
+  rotateOAuthClient(...args: OperationArgs<"rotateOAuthClient">): Promise<OperationResponse<"rotateOAuthClient">>;
   rotateWorkerKey(...args: OperationArgs<"rotateWorkerKey">): Promise<OperationResponse<"rotateWorkerKey">>;
   saveSettings(...args: OperationArgs<"saveSettings">): Promise<OperationResponse<"saveSettings">>;
   setQuota(...args: OperationArgs<"setQuota">): Promise<OperationResponse<"setQuota">>;
@@ -1484,6 +1564,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     createAdminCredential: (...args) => executeOperation(options, "createAdminCredential", ...args),
     createApp: (...args) => executeOperation(options, "createApp", ...args),
     createAppKey: (...args) => executeOperation(options, "createAppKey", ...args),
+    createOAuthClient: (...args) => executeOperation(options, "createOAuthClient", ...args),
     createTenant: (...args) => executeOperation(options, "createTenant", ...args),
     createTenantKey: (...args) => executeOperation(options, "createTenantKey", ...args),
     createWorkerKey: (...args) => executeOperation(options, "createWorkerKey", ...args),
@@ -1502,6 +1583,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getApp: (...args) => executeOperation(options, "getApp", ...args),
     getDestination: (...args) => executeOperation(options, "getDestination", ...args),
     getKey: (...args) => executeOperation(options, "getKey", ...args),
+    getOAuthClient: (...args) => executeOperation(options, "getOAuthClient", ...args),
     getOidcIdentity: (...args) => executeOperation(options, "getOidcIdentity", ...args),
     getQuota: (...args) => executeOperation(options, "getQuota", ...args),
     getSettings: (...args) => executeOperation(options, "getSettings", ...args),
@@ -1525,6 +1607,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listApps: (...args) => executeOperation(options, "listApps", ...args),
     listDestinations: (...args) => executeOperation(options, "listDestinations", ...args),
     listKeys: (...args) => executeOperation(options, "listKeys", ...args),
+    listOAuthClients: (...args) => executeOperation(options, "listOAuthClients", ...args),
     listOidcIdentities: (...args) => executeOperation(options, "listOidcIdentities", ...args),
     listQuotas: (...args) => executeOperation(options, "listQuotas", ...args),
     listSettingsHistory: (...args) => executeOperation(options, "listSettingsHistory", ...args),
@@ -1542,10 +1625,12 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     restoreSettings: (...args) => executeOperation(options, "restoreSettings", ...args),
     revokeAdminCredential: (...args) => executeOperation(options, "revokeAdminCredential", ...args),
     revokeKey: (...args) => executeOperation(options, "revokeKey", ...args),
+    revokeOAuthClient: (...args) => executeOperation(options, "revokeOAuthClient", ...args),
     revokeWorkerKey: (...args) => executeOperation(options, "revokeWorkerKey", ...args),
     rollbackAdminModel: (...args) => executeOperation(options, "rollbackAdminModel", ...args),
     rotateAdminCredential: (...args) => executeOperation(options, "rotateAdminCredential", ...args),
     rotateKey: (...args) => executeOperation(options, "rotateKey", ...args),
+    rotateOAuthClient: (...args) => executeOperation(options, "rotateOAuthClient", ...args),
     rotateWorkerKey: (...args) => executeOperation(options, "rotateWorkerKey", ...args),
     saveSettings: (...args) => executeOperation(options, "saveSettings", ...args),
     setQuota: (...args) => executeOperation(options, "setQuota", ...args),

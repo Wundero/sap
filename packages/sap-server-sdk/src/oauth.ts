@@ -62,6 +62,41 @@ export interface OAuthWorkloadOptions extends OAuthCommonOptions {
   workloadToken: string | (() => string | Promise<string>);
 }
 
+export type OAuthAwsPartition =
+  | "aws"
+  | "aws-cn"
+  | "aws-us-gov"
+  | "aws-iso"
+  | "aws-iso-b"
+  | "aws-iso-e"
+  | "aws-iso-f";
+
+export interface OAuthAwsRoleCredentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken: string;
+}
+
+export interface OAuthAwsRoleOptions extends OAuthCommonOptions {
+  /** sap `aws_role` OAuth client id mapped to the exact IAM role ARN. */
+  clientId: string;
+  /** AWS region of the assumed role's STS endpoint. */
+  region: string;
+  /** AWS partition used to derive the default STS host. Defaults to `aws`. */
+  partition?: OAuthAwsPartition;
+  /** Explicit STS host used for signing, matching SAP's configured endpoint. */
+  stsHost?: string;
+  /** Temporary STS credentials, or a provider returning fresh credentials. */
+  credentials:
+    | OAuthAwsRoleCredentials
+    | (() => OAuthAwsRoleCredentials | Promise<OAuthAwsRoleCredentials>);
+}
+
+/** Client assertion type for SigV4-signed AWS STS GetCallerIdentity requests. */
+export const OAUTH_AWS_STS_ASSERTION_TYPE =
+  "urn:sap:oauth:client-assertion-type:aws-sigv4-sts";
+const AWS_STS_GET_CALLER_IDENTITY_BODY = "Action=GetCallerIdentity&Version=2011-06-15";
+
 interface TokenEndpointResponse {
   access_token?: unknown;
   token_type?: unknown;
@@ -88,6 +123,119 @@ function base64Url(bytes: Uint8Array): string {
 
 function base64UrlText(value: string): string {
   return base64Url(new TextEncoder().encode(value));
+}
+
+function utf8(value: string): Uint8Array<ArrayBuffer> {
+  const encoded = new TextEncoder().encode(value);
+  const bytes = new Uint8Array(new ArrayBuffer(encoded.length));
+  bytes.set(encoded);
+  return bytes;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", utf8(value));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let output = "";
+  for (const byte of bytes) output += byte.toString(16).padStart(2, "0");
+  return output;
+}
+
+async function hmacSha256(key: Uint8Array, value: string): Promise<Uint8Array<ArrayBuffer>> {
+  const keyBytes = new Uint8Array(new ArrayBuffer(key.length));
+  keyBytes.set(key);
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", cryptoKey, utf8(value));
+  const bytes = new Uint8Array(new ArrayBuffer(signature.byteLength));
+  bytes.set(new Uint8Array(signature));
+  return bytes;
+}
+
+function awsPartitionSuffix(partition: OAuthAwsPartition): string {
+  switch (partition) {
+    case "aws":
+    case "aws-us-gov":
+      return "amazonaws.com";
+    case "aws-cn":
+      return "amazonaws.com.cn";
+    case "aws-iso":
+      return "c2s.ic.gov";
+    case "aws-iso-b":
+      return "sc2s.sgov.gov";
+    case "aws-iso-e":
+      return "cloud.adc-e.uk";
+    case "aws-iso-f":
+      return "csp.hci.ic.gov";
+  }
+}
+
+function awsStsHost(options: OAuthAwsRoleOptions): string {
+  if (options.stsHost) return options.stsHost;
+  return `sts.${options.region}.${awsPartitionSuffix(options.partition ?? "aws")}`;
+}
+
+function amzDate(seconds: number): string {
+  const iso = new Date(seconds * 1000).toISOString();
+  return `${iso.slice(0, 19).replaceAll("-", "").replaceAll(":", "")}Z`;
+}
+
+async function signAwsStsAssertion(
+  credentials: OAuthAwsRoleCredentials,
+  region: string,
+  host: string,
+  nowSeconds: number,
+): Promise<string> {
+  const timestamp = amzDate(nowSeconds);
+  const date = timestamp.slice(0, 8);
+  const contentType = "application/x-www-form-urlencoded";
+  const lowerHeaders: Record<string, string> = {
+    "content-type": contentType,
+    host,
+    "x-amz-date": timestamp,
+    "x-amz-security-token": credentials.sessionToken,
+  };
+  const names = Object.keys(lowerHeaders).sort();
+  const canonicalHeaders = names
+    .map((name) => `${name}:${lowerHeaders[name]}\n`)
+    .join("");
+  const signedHeaders = names.join(";");
+  const canonicalRequest = [
+    "POST",
+    "/",
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    await sha256Hex(AWS_STS_GET_CALLER_IDENTITY_BODY),
+  ].join("\n");
+  const scope = `${date}/${region}/sts/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    timestamp,
+    scope,
+    await sha256Hex(canonicalRequest),
+  ].join("\n");
+  let key = await hmacSha256(utf8(`AWS4${credentials.secretAccessKey}`), date);
+  key = await hmacSha256(key, region);
+  key = await hmacSha256(key, "sts");
+  key = await hmacSha256(key, "aws4_request");
+  const signature = bytesToHex(await hmacSha256(key, stringToSign));
+  const authorization = `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  return JSON.stringify({
+    authorization,
+    headers: {
+      "content-type": contentType,
+      "x-amz-date": timestamp,
+      "x-amz-security-token": credentials.sessionToken,
+    },
+  });
 }
 
 function decodePem(pem: string): Uint8Array<ArrayBuffer> {
@@ -325,6 +473,45 @@ export function createOAuthWorkloadCredential(options: OAuthWorkloadOptions): Cr
       grant_type: "client_credentials",
       client_id: options.clientId,
       client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: assertion,
+    });
+    const scope = scopeValue(options.scopes);
+    if (scope) body.set("scope", scope);
+    return tokenRequest(fetchImpl, endpoint, body, formHeaders());
+  });
+}
+
+
+/**
+ * Acquires SAP tokens for an AWS IAM role client by signing a short-lived
+ * `GetCallerIdentity` request with temporary STS credentials. The service is
+ * responsible for assuming the role and supplying fresh temporary credentials.
+ */
+export function createOAuthAwsRoleCredential(options: OAuthAwsRoleOptions): CredentialProvider {
+  const now = options.now ?? (() => Date.now());
+  const host = awsStsHost(options);
+  return cachedCredential(options, async (endpoint, fetchImpl) => {
+    const credentials =
+      typeof options.credentials === "function"
+        ? await options.credentials()
+        : options.credentials;
+    if (
+      !credentials.accessKeyId ||
+      !credentials.secretAccessKey ||
+      !credentials.sessionToken
+    ) {
+      throw new Error("AWS role credentials require accessKeyId, secretAccessKey, and sessionToken");
+    }
+    const assertion = await signAwsStsAssertion(
+      credentials,
+      options.region,
+      host,
+      Math.floor(now() / 1000),
+    );
+    const body = new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: options.clientId,
+      client_assertion_type: OAUTH_AWS_STS_ASSERTION_TYPE,
       client_assertion: assertion,
     });
     const scope = scopeValue(options.scopes);

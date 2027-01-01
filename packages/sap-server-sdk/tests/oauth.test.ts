@@ -1,11 +1,57 @@
 import { describe, expect, test } from "bun:test";
+import { createHash, createHmac } from "node:crypto";
 
 import {
+  createOAuthAwsRoleCredential,
   createOAuthClientSecretCredential,
   createOAuthPrivateKeyJwtCredential,
   createOAuthWorkloadCredential,
   createSapClient,
+  OAUTH_AWS_STS_ASSERTION_TYPE,
 } from "../src/index";
+
+function expectedAwsStsAuthorization(
+  accessKeyId: string,
+  secretAccessKey: string,
+  sessionToken: string,
+  region: string,
+  host: string,
+  timestamp: string,
+): string {
+  const date = timestamp.slice(0, 8);
+  const body = "Action=GetCallerIdentity&Version=2011-06-15";
+  const headers: Record<string, string> = {
+    "content-type": "application/x-www-form-urlencoded",
+    host,
+    "x-amz-date": timestamp,
+    "x-amz-security-token": sessionToken,
+  };
+  const names = Object.keys(headers).sort();
+  const canonicalHeaders = names.map((name) => `${name}:${headers[name]}\n`).join("");
+  const signedHeaders = names.join(";");
+  const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+  const canonicalRequest = [
+    "POST",
+    "/",
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    sha256(body),
+  ].join("\n");
+  const scope = `${date}/${region}/sts/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    timestamp,
+    scope,
+    sha256(canonicalRequest),
+  ].join("\n");
+  let key: Buffer = createHmac("sha256", `AWS4${secretAccessKey}`).update(date).digest();
+  key = createHmac("sha256", key).update(region).digest();
+  key = createHmac("sha256", key).update("sts").digest();
+  key = createHmac("sha256", key).update("aws4_request").digest();
+  const signature = createHmac("sha256", key).update(stringToSign).digest("hex");
+  return `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+}
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -260,6 +306,157 @@ describe("OAuth client credentials", () => {
     workloadToken = "workload-token-2";
     expect(await credential()).toBe("sap-token-2");
     expect(assertions).toEqual(["workload-token-1", "workload-token-2"]);
+  });
+
+
+  test("aws role credential signs STS GetCallerIdentity, caches, and refreshes credentials", async () => {
+    let now = 1_700_000_000_000;
+    let calls = 0;
+    let credentialCalls = 0;
+    let credentials = {
+      accessKeyId: "TESTEXAMPLEACCESSKEY",
+      secretAccessKey: "secret-access-key-1",
+      sessionToken: "session-token-1",
+    };
+    const assertions: Array<{
+      authorization: string;
+      headers: Record<string, string>;
+    }> = [];
+    const credential = createOAuthAwsRoleCredential({
+      baseUrl: "https://sap.example.com",
+      clientId: "aws-role-client",
+      region: "us-east-1",
+      credentials: async () => {
+        credentialCalls++;
+        return credentials;
+      },
+      scopes: ["jobs:read", "live:use"],
+      now: () => now,
+      fetch: async (url, init) => {
+        calls++;
+        expect(url).toBe("https://sap.example.com/oauth/token");
+        const params = new URLSearchParams(String(init?.body));
+        expect(params.get("grant_type")).toBe("client_credentials");
+        expect(params.get("client_id")).toBe("aws-role-client");
+        expect(params.get("client_assertion_type")).toBe(OAUTH_AWS_STS_ASSERTION_TYPE);
+        expect(params.get("scope")).toBe("jobs:read live:use");
+        expect(params.has("client_secret")).toBe(false);
+        const bodyText = String(init?.body);
+        expect(bodyText).not.toContain("secret-access-key");
+        // The temporary session token is part of the signed assertion, never an unsigned field.
+        const assertion = JSON.parse(params.get("client_assertion") ?? "{}") as {
+          authorization: string;
+          headers: Record<string, string>;
+        };
+        const timestamp = calls === 1 ? "20231114T221320Z" : "20231114T222730Z";
+        expect(assertion.headers["x-amz-date"]).toBe(timestamp);
+        expect(assertion.headers["x-amz-security-token"]).toBe(credentials.sessionToken);
+        expect(assertion.headers.host).toBeUndefined();
+        expect(assertion.authorization).toBe(
+          expectedAwsStsAuthorization(
+            credentials.accessKeyId,
+            credentials.secretAccessKey,
+            credentials.sessionToken,
+            "us-east-1",
+            "sts.us-east-1.amazonaws.com",
+            timestamp,
+          ),
+        );
+        assertions.push(assertion);
+        return json(200, {
+          access_token: `aws-token-${calls}`,
+          token_type: "Bearer",
+          expires_in: 900,
+        });
+      },
+    });
+    expect(await credential()).toBe("aws-token-1");
+    expect(await credential()).toBe("aws-token-1");
+    expect(calls).toBe(1);
+    expect(credentialCalls).toBe(1);
+
+    now += 850_000;
+    credentials = {
+      accessKeyId: "ASIANEWACCESSKEY",
+      secretAccessKey: "secret-access-key-2",
+      sessionToken: "session-token-2",
+    };
+    expect(await credential()).toBe("aws-token-2");
+    expect(calls).toBe(2);
+    expect(credentialCalls).toBe(2);
+    expect(assertions[1]!.headers["x-amz-security-token"]).toBe("session-token-2");
+    expect(await credential(true)).toBe("aws-token-3");
+    expect(calls).toBe(3);
+  });
+
+  test("aws role credential derives partition STS hosts and supports an explicit host", async () => {
+    let seenToken = "";
+    const credential = createOAuthAwsRoleCredential({
+      baseUrl: "https://sap.example.com",
+      clientId: "aws-cn-client",
+      region: "cn-north-1",
+      partition: "aws-cn",
+      credentials: {
+        accessKeyId: "ASIACNACCESSKEY",
+        secretAccessKey: "cn-secret",
+        sessionToken: "cn-token",
+      },
+      now: () => 1_700_000_000_000,
+      fetch: async (_url, init) => {
+        const params = new URLSearchParams(String(init?.body));
+        const assertion = JSON.parse(params.get("client_assertion") ?? "{}") as {
+          authorization: string;
+          headers: Record<string, string>;
+        };
+        seenToken = assertion.headers["x-amz-security-token"] ?? "";
+        expect(assertion.authorization).toBe(
+          expectedAwsStsAuthorization(
+            "ASIACNACCESSKEY",
+            "cn-secret",
+            "cn-token",
+            "cn-north-1",
+            "sts.cn-north-1.amazonaws.com.cn",
+            "20231114T221320Z",
+          ),
+        );
+        return json(200, { access_token: "cn-token-response", expires_in: 900 });
+      },
+    });
+    expect(await credential()).toBe("cn-token-response");
+    expect(seenToken).toBe("cn-token");
+
+    let overrideAuthorization = "";
+    const override = createOAuthAwsRoleCredential({
+      tokenEndpoint: "https://sap.example.com/oauth/token",
+      clientId: "aws-override-client",
+      region: "us-east-1",
+      stsHost: "sts.internal.example:8443",
+      credentials: {
+        accessKeyId: "ASIAOVERRIDEKEY",
+        secretAccessKey: "override-secret",
+        sessionToken: "override-token",
+      },
+      now: () => 1_700_000_000_000,
+      fetch: async (_url, init) => {
+        const params = new URLSearchParams(String(init?.body));
+        const assertion = JSON.parse(params.get("client_assertion") ?? "{}") as {
+          authorization: string;
+        };
+        overrideAuthorization = assertion.authorization;
+        return json(200, { access_token: "override-token-response", expires_in: 900 });
+      },
+    });
+    expect(await override()).toBe("override-token-response");
+    expect(overrideAuthorization).toBe(
+      expectedAwsStsAuthorization(
+        "ASIAOVERRIDEKEY",
+        "override-secret",
+        "override-token",
+        "us-east-1",
+        "sts.internal.example:8443",
+        "20231114T221320Z",
+      ),
+    );
   });
 
   test("token endpoint errors surface as SapApiError", async () => {

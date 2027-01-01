@@ -5050,6 +5050,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "quick-xml",
  "reqwest",
  "rust_decimal",
  "rustls",

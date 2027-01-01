@@ -38,6 +38,7 @@ fn client_audit_value(client: &OAuthClientRecord) -> Value {
         "app_id": client.app_id.0,
         "client_type": client.client_type.as_str(),
         "scopes": client.allowed_scopes,
+        "aws_role_arn": client.aws_role_arn,
     })
 }
 
@@ -86,7 +87,7 @@ pub(crate) struct CreateOAuthClient {
     pub app_id: Uuid,
     /// Display name.
     pub name: String,
-    /// `secret`, `private_key_jwt`, or `workload`.
+    /// `secret`, `private_key_jwt`, `workload`, or `aws_role`.
     pub client_type: OAuthClientKind,
     /// App scopes the client may request.
     #[serde(default)]
@@ -109,6 +110,9 @@ pub(crate) struct CreateOAuthClient {
     /// Workload subject patterns (exact subjects or bounded wildcards).
     #[serde(default)]
     pub workload_subject_patterns: Vec<String>,
+    /// Exact IAM role ARN for an `aws_role` client.
+    #[serde(default)]
+    pub aws_role_arn: Option<String>,
 }
 
 /// Public metadata for one registered signing key.
@@ -155,6 +159,8 @@ pub(crate) struct OAuthClientInfo {
     pub workload_audience: Option<String>,
     /// Workload subject patterns.
     pub workload_subject_patterns: Vec<String>,
+    /// Exact IAM role ARN for an `aws_role` client.
+    pub aws_role_arn: Option<String>,
     /// Active registered signing keys.
     pub keys: Vec<OAuthClientKeyInfo>,
     /// Creation timestamp.
@@ -253,6 +259,7 @@ fn client_info(record: OAuthClientRecord) -> OAuthClientInfo {
         workload_issuer: record.workload_issuer,
         workload_audience: record.workload_audience,
         workload_subject_patterns: record.workload_subject_patterns,
+        aws_role_arn: record.aws_role_arn,
         keys: record.keys.into_iter().map(key_info).collect(),
         created_at: record.created_at,
         revoked_at: record.revoked_at,
@@ -377,6 +384,7 @@ pub(crate) async fn create_oauth_client(
         workload_issuer,
         workload_audience,
         workload_subject_patterns,
+        aws_role_arn,
     ) = match request.client_type {
         OAuthClientKind::Secret => {
             if !request.allowed_algorithms.is_empty()
@@ -385,6 +393,7 @@ pub(crate) async fn create_oauth_client(
                 || request.workload_issuer.is_some()
                 || request.workload_audience.is_some()
                 || !request.workload_subject_patterns.is_empty()
+                || request.aws_role_arn.is_some()
             {
                 return Err(ApiError::BadRequest(
                     "secret clients only take allowed_scopes".into(),
@@ -393,12 +402,13 @@ pub(crate) async fn create_oauth_client(
             let value = generate_api_key("sapcs_");
             let hash = hash_credential(&value);
             secret = Some((Uuid::now_v7(), value, hash));
-            (Vec::new(), None, None, None, Vec::new())
+            (Vec::new(), None, None, None, Vec::new(), None)
         }
         OAuthClientKind::PrivateKeyJwt => {
             if request.workload_issuer.is_some()
                 || request.workload_audience.is_some()
                 || !request.workload_subject_patterns.is_empty()
+                || request.aws_role_arn.is_some()
             {
                 return Err(ApiError::BadRequest(
                     "private_key_jwt clients do not take workload trust rules".into(),
@@ -418,12 +428,17 @@ pub(crate) async fn create_oauth_client(
                     ));
                 }
             }
-            (algorithms, request.jwks_url, None, None, Vec::new())
+            (algorithms, request.jwks_url, None, None, Vec::new(), None)
         }
         OAuthClientKind::Workload => {
             if !request.jwks.is_empty() {
                 return Err(ApiError::BadRequest(
                     "workload clients use jwks_url, not registered jwks".into(),
+                ));
+            }
+            if request.aws_role_arn.is_some() {
+                return Err(ApiError::BadRequest(
+                    "workload clients do not take aws_role_arn".into(),
                 ));
             }
             let algorithms = validate_algorithms(&request.allowed_algorithms)?;
@@ -456,6 +471,33 @@ pub(crate) async fn create_oauth_client(
                 Some(issuer.to_owned()),
                 Some(audience.to_owned()),
                 request.workload_subject_patterns,
+                None,
+            )
+        }
+        OAuthClientKind::AwsRole => {
+            if !request.allowed_algorithms.is_empty()
+                || request.jwks_url.is_some()
+                || !request.jwks.is_empty()
+                || request.workload_issuer.is_some()
+                || request.workload_audience.is_some()
+                || !request.workload_subject_patterns.is_empty()
+            {
+                return Err(ApiError::BadRequest(
+                    "aws_role clients only take allowed_scopes and aws_role_arn".into(),
+                ));
+            }
+            let role_arn = request
+                .aws_role_arn
+                .as_deref()
+                .ok_or_else(|| ApiError::BadRequest("aws_role_arn is required".into()))?;
+            sap_domain::AwsRoleArn::parse(role_arn).map_err(ApiError::BadRequest)?;
+            (
+                Vec::new(),
+                None,
+                None,
+                None,
+                Vec::new(),
+                Some(role_arn.to_owned()),
             )
         }
     };
@@ -470,6 +512,7 @@ pub(crate) async fn create_oauth_client(
         workload_issuer,
         workload_audience,
         workload_subject_patterns,
+        aws_role_arn,
     };
     let record = state
         .store
@@ -610,6 +653,12 @@ pub(crate) async fn rotate_oauth_client(
         OAuthClientKind::Workload => {
             return Err(ApiError::BadRequest(
                 "workload clients rotate keys at their issuer JWKS URL".into(),
+            ));
+        }
+        OAuthClientKind::AwsRole => {
+            return Err(ApiError::BadRequest(
+                "aws_role clients have no rotating credential; update or revoke the role mapping"
+                    .into(),
             ));
         }
     }

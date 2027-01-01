@@ -159,7 +159,7 @@ existing same-listener behavior is unchanged.
   hashed at rest. Logs never include raw credentials.
 - OAuth token and authorization-server metadata endpoints are
   `POST /oauth/token` and `GET /.well-known/oauth-authorization-server`; see
-  [oauth-client-credentials.md](oauth-client-credentials.md) for all three client
+  [oauth-client-credentials.md](oauth-client-credentials.md) for all client
   types, rotation, rate limits, SSRF-safe key fetching, and examples.
 
 ### WebSocket authentication
@@ -285,6 +285,10 @@ key.
   `SAP_OIDC_JWKS_TTL_SECONDS`.
 - OAuth authorization server issuer: `SAP_OAUTH_ISSUER` (default
   `https://sap.local`; set it to the public server origin).
+- AWS role workload verification uses the regional STS endpoint derived from the
+  role partition and credential region; `SAP_AWS_STS_ENDPOINT` optionally
+  overrides it with an `https` origin. See
+  [oauth-client-credentials.md](oauth-client-credentials.md#4-aws-iam-role-aws_role).
 - Sysadmin changes are recorded in `admin_audit`.
 - External secret-manager references for configuration secrets are future work; protect
   process environment/config file permissions where secrets are supplied before startup.
@@ -295,9 +299,9 @@ These are intentionally not implemented yet and are documented so behavior is ex
 
 - OIDC identity binding supports existing app principals only. Admin credential creation
   does not have request idempotency keys; callers should resolve a conflict before retrying.
-- OAuth AWS workload roles (SigV4/STS token exchange), dynamic client registration
-  (#115), and the tenant-facing apps/clients API (#113) are separate follow-up
-  slices. OAuth client management is currently sysadmin-only.
+- Dynamic client registration (#115) and the tenant-facing apps/clients API
+  (#113) are separate follow-up slices. OAuth client and AWS role management is
+  currently sysadmin-only.
 - WebSocket message-rate limits (chunks/drafts/control frames per second) and a dedicated
   connections/minute rate dimension are not implemented. Concurrent connections are capped
   by `ws_connections`, and HTTP plus ticket handshakes use `requests_per_minute`.

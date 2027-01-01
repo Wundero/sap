@@ -31,6 +31,8 @@ pub struct OAuthClientRecord {
     pub workload_audience: Option<String>,
     /// Workload subject patterns.
     pub workload_subject_patterns: Vec<String>,
+    /// Exact IAM role ARN for an `aws_role` client.
+    pub aws_role_arn: Option<String>,
     /// Creation timestamp.
     pub created_at: String,
     /// Revocation timestamp.
@@ -81,6 +83,8 @@ pub struct NewOAuthClient {
     pub workload_audience: Option<String>,
     /// Optional workload subject patterns.
     pub workload_subject_patterns: Vec<String>,
+    /// Exact IAM role ARN for an `aws_role` client.
+    pub aws_role_arn: Option<String>,
 }
 
 /// A new public key row for a signing-key client.
@@ -148,6 +152,7 @@ fn client_from_row(row: &sqlx::postgres::PgRow) -> Result<OAuthClientRecord, Sto
         workload_issuer: row.try_get("workload_issuer")?,
         workload_audience: row.try_get("workload_audience")?,
         workload_subject_patterns: row.try_get("workload_subject_patterns")?,
+        aws_role_arn: row.try_get("aws_role_arn")?,
         created_at: row.try_get("created_at")?,
         revoked_at: row.try_get("revoked_at")?,
         keys: Vec::new(),
@@ -185,8 +190,8 @@ impl Store {
             "INSERT INTO oauth_clients \
              (id, tenant_id, app_id, name, client_type, allowed_scopes, \
               allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
-              workload_subject_patterns) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+              workload_subject_patterns, aws_role_arn) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
         )
         .bind(client.id.0)
         .bind(tenant_id)
@@ -199,8 +204,12 @@ impl Store {
         .bind(&client.workload_issuer)
         .bind(&client.workload_audience)
         .bind(&client.workload_subject_patterns)
+        .bind(&client.aws_role_arn)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|error| {
+            crate::map_constraint_error(error, "AWS role ARN is already mapped to an app")
+        })?;
         if let Some((secret_id, secret_hash)) = secret {
             sqlx::query(
                 "INSERT INTO oauth_client_secrets (id, client_id, secret_hash) \
@@ -239,7 +248,7 @@ impl Store {
         let row = sqlx::query(
             "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
                     allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
-                    workload_subject_patterns, created_at::text AS created_at, \
+                    workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
                     revoked_at::text AS revoked_at \
              FROM oauth_clients WHERE id = $1",
         )
@@ -295,7 +304,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT id, tenant_id, app_id, name, client_type, allowed_scopes, \
                     allowed_algorithms, jwks_url, workload_issuer, workload_audience, \
-                    workload_subject_patterns, created_at::text AS created_at, \
+                    workload_subject_patterns, aws_role_arn, created_at::text AS created_at, \
                     revoked_at::text AS revoked_at \
              FROM oauth_clients \
              WHERE ($1::uuid IS NULL OR tenant_id = $1) \
@@ -323,7 +332,7 @@ impl Store {
         let row = sqlx::query(
             "SELECT c.id, c.tenant_id, c.app_id, c.name, c.client_type, c.allowed_scopes, \
                     c.allowed_algorithms, c.jwks_url, c.workload_issuer, c.workload_audience, \
-                    c.workload_subject_patterns, c.created_at::text AS created_at, \
+                    c.workload_subject_patterns, c.aws_role_arn, c.created_at::text AS created_at, \
                     c.revoked_at::text AS revoked_at, t.state AS tenant_state \
              FROM oauth_clients c JOIN tenants t ON t.id = c.tenant_id \
              WHERE c.id = $1",
@@ -657,6 +666,20 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         Ok(inserted.is_some())
+    }
+
+    /// Releases a replay record after a verification attempt did not complete.
+    pub async fn remove_oauth_replay(
+        &self,
+        client_id: OAuthClientId,
+        jti: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query("DELETE FROM oauth_assertion_replays WHERE client_id = $1 AND jti = $2")
+            .bind(client_id.0)
+            .bind(jti)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Removes expired OAuth tokens and replay records.

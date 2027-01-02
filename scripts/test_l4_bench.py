@@ -23,16 +23,16 @@ URLS = {
 }
 
 
-def boot_script(diarization_image=None):
+def boot_script(diarization_image=None, from_hf=False):
     return l4_bench.build_user_data(
-        URLS, 60, ["--repeat", "2"], "AWS g6.xlarge", diarization_image, "sap-gpu:bench"
+        URLS, 60, ["--repeat", "2"], "AWS g6.xlarge", diarization_image, "sap-gpu:bench", from_hf
     )
 
 
 class BootScriptTest(unittest.TestCase):
     """Runs the real boot script with fake system commands."""
 
-    def boot(self, docker_exit=0, diarization_image=None):
+    def boot(self, docker_exit=0, diarization_image=None, hf_script=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -41,7 +41,11 @@ class BootScriptTest(unittest.TestCase):
         inputs = root / "inputs-src"
         (inputs / "audio").mkdir(parents=True)
         (inputs / "model.toml").write_text("schema = 1\n")
-        (inputs / "audio" / "two words.wav").write_text("audio")
+        if hf_script:
+            (inputs / "audio").rmdir()
+            (inputs / "hf_audio.py").write_text(hf_script)
+        else:
+            (inputs / "audio" / "two words.wav").write_text("audio")
         with tarfile.open(root / "inputs.tar.gz", "w:gz") as archive:
             archive.add(inputs, ".")
         calls = root / "calls"
@@ -69,7 +73,7 @@ esac""",
             path.write_text(f'#!/bin/bash\necho "{name} $*" >>"{calls}"\n{body}\n')
             path.chmod(0o755)
         subprocess.run(
-            ["bash", "-c", boot_script(diarization_image)],
+            ["bash", "-c", boot_script(diarization_image, hf_script is not None)],
             env={
                 "PATH": f"{fake}:{os.environ['PATH']}",
                 "SAP_BENCH_WORK": str(root / "work"),
@@ -96,6 +100,22 @@ esac""",
         calls, code, log = self.boot(docker_exit=7)
         self.assertEqual(code, "7")
         self.assertIn("exit code 7", log)
+        self.assertEqual(calls[-1], "shutdown -h now")
+
+    def test_hugging_face_audio_is_downloaded_before_the_benchmark(self):
+        calls, code, _ = self.boot(
+            hf_script="import pathlib, sys\n"
+            "dest = pathlib.Path(sys.argv[sys.argv.index('--dest') + 1])\n"
+            "dest.mkdir()\n(dest / 'abc.webm').write_text('audio')\n"
+        )
+        self.assertEqual(code, "0")
+        bench = next(call for call in calls if "gpu-bench" in call)
+        self.assertIn("--audio /inputs/audio/abc.webm", bench)
+
+    def test_failed_hugging_face_download_stops_before_the_benchmark(self):
+        calls, code, _ = self.boot(hf_script="raise SystemExit(1)")
+        self.assertEqual(code, "1")
+        self.assertFalse(any("gpu-bench" in call for call in calls))
         self.assertEqual(calls[-1], "shutdown -h now")
 
     def test_signed_urls_are_not_logged(self):
@@ -226,6 +246,31 @@ class RunTest(unittest.TestCase):
         self.assertEqual(l4_bench.save_images.call_count, 1)
         request = aws.ec2.run_instances.call_args.kwargs
         self.assertEqual(request["InstanceMarketOptions"]["MarketType"], "spot")
+
+    def test_hugging_face_audio_never_goes_through_s3(self):
+        aws = FakeAws()
+        packed = []
+
+        def upload(path, _bucket, key):
+            aws.objects[key] = True
+            if key.endswith("inputs.tar.gz"):
+                with tarfile.open(path) as archive:
+                    packed.extend(archive.getnames())
+
+        aws.s3.upload_file.side_effect = upload
+        plan = {"language": "fr", "seconds": 3600, "estimated_bytes": 50e6, "shards": {"0000": ["a"]}}
+        argv = ["run", "--bucket", "b", "--hf-language", "fr", "--yes"]
+        argv += ["--output", str(self.root / "out")]
+        with (
+            mock.patch.object(l4_bench, "clients", return_value=aws.clients()),
+            mock.patch.object(l4_bench.hf_audio, "make_plan", return_value=plan) as make_plan,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(l4_bench.main(argv), 0)
+        self.assertEqual(make_plan.call_args.args[1:3], ("fr", 1))
+        self.assertEqual(sorted(packed), ["hf-sample.json", "hf_audio.py", "model.toml"])
+        script = aws.ec2.run_instances.call_args.kwargs["UserData"]
+        self.assertIn("hf_audio.py", script)
 
     def test_nothing_starts_without_confirmation(self):
         aws = FakeAws()

@@ -24,6 +24,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+import hf_audio
+
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "config/models/qwen3-asr-1.7b-q8_0.toml"
 WEIGHTS_URL = (
@@ -46,7 +48,9 @@ class BenchError(Exception):
     """A problem with a message meant for the person running the script."""
 
 
-def build_user_data(urls, max_minutes, bench_args, hardware, diarization_image, image):
+def build_user_data(
+    urls, max_minutes, bench_args, hardware, diarization_image, image, from_hf=False
+):
     """Returns the boot script. Scheduling the shutdown must stay its first action."""
     quoted = {name: shlex.quote(url) for name, url in urls.items()}
     diarization = ""
@@ -63,6 +67,14 @@ done
 curl -fsS http://127.0.0.1:8080/health >/dev/null
 BENCH+=(--diarization-url http://127.0.0.1:8080)
 """
+    start_audio = wait_audio = ""
+    if from_hf:
+        # Written to the instance's own disk only, so it is deleted with the instance.
+        start_audio = """
+python3 "$WORK/inputs/hf_audio.py" fetch --plan "$WORK/inputs/hf-sample.json" \\
+  --dest "$WORK/inputs/audio" --record "$WORK/out/hf-sample.json" &
+AUDIO=$!"""
+        wait_audio = '\nwait "$AUDIO"'
     extra = " ".join(shlex.quote(arg) for arg in bench_args)
     return f"""#!/bin/bash
 # Delete this instance after {max_minutes} minutes even if everything below fails.
@@ -90,11 +102,11 @@ set -e
 date -u +"started %FT%TZ"
 curl -fsSL --retry 5 -o "$WORK/inputs.tar.gz" {quoted["inputs"]}
 mkdir -p "$WORK/inputs"
-tar -xzf "$WORK/inputs.tar.gz" -C "$WORK/inputs"
+tar -xzf "$WORK/inputs.tar.gz" -C "$WORK/inputs"{start_audio}
 curl -fsSL --retry 5 -o "$WORK/model.gguf" {quoted["weights"]} &
 WEIGHTS=$!
 curl -fsSL --retry 5 {quoted["image"]} | gunzip | docker load
-wait "$WEIGHTS"
+wait "$WEIGHTS"{wait_audio}
 chmod -R a+rX "$WORK/inputs" "$WORK/model.gguf"
 
 for _ in $(seq 60); do nvidia-smi >/dev/null 2>&1 && break; sleep 2; done
@@ -114,8 +126,8 @@ date -u +"finished %FT%TZ"
 """
 
 
-def build_inputs(destination, manifest, audio, diarization_models):
-    """Packs the manifest, recordings and optional diarization models."""
+def build_inputs(destination, manifest, audio, diarization_models, sample=None):
+    """Packs the manifest, recordings or Hugging Face plan, and optional diarization models."""
     names = [path.name for path in audio]
     if len(set(names)) != len(names):
         raise BenchError("two recordings have the same file name; rename one")
@@ -123,6 +135,12 @@ def build_inputs(destination, manifest, audio, diarization_models):
         archive.add(manifest, "model.toml")
         for path in audio:
             archive.add(path, f"audio/{path.name}")
+        if sample:
+            content = json.dumps(sample).encode()
+            entry = tarfile.TarInfo("hf-sample.json")
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
+            archive.add(hf_audio.__file__, "hf_audio.py")
         if diarization_models:
             for name in DIARIZATION_MODELS:
                 source = diarization_models / name
@@ -317,10 +335,22 @@ def command_run(args, aws):
         price = PRICES.get(args.instance_type)
     if price is None:
         raise BenchError(f"pass --price-per-hour for {args.instance_type}")
-    audio = [path for path in args.audio if path.is_file()]
-    if len(audio) != len(args.audio):
-        missing = next(path for path in args.audio if not path.is_file())
-        raise BenchError(f"{missing} is not a file")
+    audio = args.audio or []
+    for path in audio:
+        if not path.is_file():
+            raise BenchError(f"{path} is not a file")
+    sample = None
+    if args.hf_language:
+        try:
+            sample = hf_audio.make_plan(
+                hf_audio.load_source(),
+                args.hf_language,
+                args.hf_hours,
+                hf_audio.load_blocklist(),
+            )
+        except hf_audio.SampleError as error:
+            raise BenchError(str(error)) from error
+        print(f"From Hugging Face: {hf_audio.describe(sample)}.")
     images = [args.image] + ([args.diarization_image] if args.diarization_image else [])
     image_key = f"{PREFIX}/images/{'-'.join(image_id(name)[:16] for name in images)}.tar.gz"
     run_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
@@ -341,7 +371,7 @@ def command_run(args, aws):
     with tempfile.TemporaryDirectory() as directory:
         inputs = Path(directory) / "inputs.tar.gz"
         models = args.diarization_models if args.diarization_image else None
-        build_inputs(inputs, args.manifest, audio, models)
+        build_inputs(inputs, args.manifest, audio, models, sample)
         if object_exists(s3, args.bucket, image_key):
             print("The image is already uploaded.")
         else:
@@ -370,6 +400,7 @@ def command_run(args, aws):
         f"AWS {args.instance_type} {args.region}",
         args.diarization_image,
         args.image,
+        from_hf=sample is not None,
     )
     if len(user_data.encode()) > 16384:
         raise BenchError("the boot script is over the 16 KiB EC2 limit")
@@ -459,7 +490,15 @@ def parse_args(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run the benchmark; asks before spending money")
     run.add_argument("--bucket", required=True, help="S3 bucket in the same region")
-    run.add_argument("--audio", required=True, nargs="+", type=Path, help="public recordings")
+    source = run.add_mutually_exclusive_group(required=True)
+    source.add_argument("--audio", nargs="+", type=Path, help="public recordings to upload")
+    source.add_argument(
+        "--hf-language",
+        help="let the instance download YODAS v3 audio in this language, such as en",
+    )
+    run.add_argument(
+        "--hf-hours", type=float, default=1, help="hours of audio with --hf-language (default 1)"
+    )
     run.add_argument("--image", default="sap-gpu:bench", help="local Docker image")
     run.add_argument("--diarization-image", help="also time this local onnx-diarization image")
     run.add_argument("--diarization-models", type=Path, default=ROOT / "docker/models")

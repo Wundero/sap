@@ -434,11 +434,12 @@ def render_dry_run_markdown(report):
     disabled = [row for row in report["rows"] if not row["enabled"]]
     if disabled:
         lines.append("")
-        lines.append("Disabled/unmeasured rows (enable after inspecting shards):")
+        lines.append("Disabled rows:")
         lines.append("")
         for row in disabled:
             lines.append(
-                f"- `{row['source_id']}` / `{row['language']}`: "
+                f"- `{row['source_id']}` / `{row['language']}` "
+                f"({_fmt_number(row['hours'])} h, {_fmt_bytes(row['bytes'])}): "
                 f"{row['size_basis'] or 'size not configured'}"
             )
     lines.append("")

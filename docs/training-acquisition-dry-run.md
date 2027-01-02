@@ -24,10 +24,10 @@ Licence policy auto-approves: CC-BY-3.0, CC-BY-4.0, CC-BY-SA-4.0, MIT, Apache-2.
 
 | source | language | license | status | transcript | adapter | revision | hours | bytes | cap hours | cap bytes | planned hours | planned bytes |
 |---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|
-| yodas3 | en | CC-BY-3.0 | approved | automatic | hf_shards | `0f84863482334602de47c4bfe2ff8f0b1dd25a46` | 17000 | 861000000000 (861.00 GB) | 250 | 12650000000 (12.65 GB) | 250 | 12650000000 |
-| granary-yodas | en | CC-BY-3.0 | approved | machine_made | hf_shards | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 8300 | 420000000000 (420.00 GB) | 250 | 12650000000 (12.65 GB) | 250 | 12650000000 |
-| granary-yodas | fr | CC-BY-3.0 | approved | machine_made | hf_shards | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 8300 | 420000000000 (420.00 GB) | 250 | 12650000000 (12.65 GB) | 250 | 12650000000 |
-| granary-yodas | es | CC-BY-3.0 | approved | machine_made | hf_shards | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 8300 | 420000000000 (420.00 GB) | 250 | 12650000000 (12.65 GB) | 250 | 12650000000 |
+| yodas3 | en | CC-BY-3.0 | approved | automatic | hf_shards | `0f84863482334602de47c4bfe2ff8f0b1dd25a46` | 346300 | 17523404742514 (17523.40 GB) | 250 | 12650000000 (12.65 GB) | 250 | 12650000000 |
+| granary-yodas | en | CC-BY-3.0 | approved | machine_made | hf_shards | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 115900 | 12960000000000 (12960.00 GB) | 113 | 12650000000 (12.65 GB) | 113 | 12650000000 |
+| granary-yodas | fr | CC-BY-3.0 | approved | machine_made | hf_shards | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 15100 | 1690000000000 (1690.00 GB) | 113 | 12650000000 (12.65 GB) | 113 | 12650000000 |
+| granary-yodas | es | CC-BY-3.0 | approved | machine_made | hf_shards | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 25200 | 2820000000000 (2820.00 GB) | 113 | 12650000000 (12.65 GB) | 113 | 12650000000 |
 | granary-voxpopuli | en | CC-BY-4.0 | needs_review | machine_made | hf_manifest | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 500 | 15000000000 (15.00 GB) | 200 | 6000000000 (6.00 GB) | 200 | 6000000000 |
 | granary-voxpopuli | fr | CC-BY-4.0 | needs_review | machine_made | hf_manifest | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 200 | 6000000000 (6.00 GB) | 100 | 3000000000 (3.00 GB) | 100 | 3000000000 |
 | granary-voxpopuli | es | CC-BY-4.0 | needs_review | machine_made | hf_manifest | `0fe23a860e3570b111e79a05ebeefc53822161e2` | 120 | 3600000000 (3.60 GB) | 100 | 3000000000 (3.00 GB) | 100 | 3000000000 |
@@ -44,16 +44,16 @@ Licence policy auto-approves: CC-BY-3.0, CC-BY-4.0, CC-BY-SA-4.0, MIT, Apache-2.
 | fareez | en | CC0-1.0 | needs_review | human | figshare_archive | `figshare-5545842-v1` | 51.8 | 1034153474 (1.03 GB) | 51.8 | 1034153474 (1.03 GB) | 51.8 | 1034153474 |
 | peoples-speech-sa | en | CC-BY-SA-4.0 | approved | automatic | hf_shards | `f10597c5d3d3a63f8b6827701297c3afdf178272` | 3100 | 41000000000 (41.00 GB) | 500 | 6600000000 (6.60 GB) | 500 | 6600000000 |
 
-Disabled/unmeasured rows (enable after inspecting shards):
+Disabled rows:
 
-- `yodas3` / `fr`: Per-language shard listing not inspected; fill hours/bytes/caps before enabling.
-- `yodas3` / `es`: Per-language shard listing not inspected; fill hours/bytes/caps before enabling.
+- `yodas3` / `fr` (39300 h, 1986916083976 (1986.92 GB)): Measured: Hugging Face tree size of data/fr, read 2027-01-01. Hours estimated at 50.6 MB/h (55.7 TB / 1.1M h). Disabled until the English run is checked.
+- `yodas3` / `es` (71300 h, 3609794848972 (3609.79 GB)): Measured: Hugging Face tree size of data/es, read 2027-01-01. Hours estimated at 50.6 MB/h (55.7 TB / 1.1M h). Disabled until the English run is checked.
 
 ## Totals
 
-- approved: 14 row(s), 2801.25 planned hours, 95136800000 (95.14 GB) planned bytes
+- approved: 14 row(s), 2390.25 planned hours, 95136800000 (95.14 GB) planned bytes
 - needs_review: 5 row(s), 701.8 planned hours, 44434153474 (44.43 GB) planned bytes
-- all enabled rows: 3503.05 planned hours, 139570953474 (139.57 GB) planned bytes
+- all enabled rows: 3092.05 planned hours, 139570953474 (139.57 GB) planned bytes
 - disk required with 1.1x headroom: 153528048822 (153.53 GB), max_disk_bytes 200000000000 (200.00 GB)
 - free disk check: skipped (pass `--data-dir /path` on the target host to check available space)
 
@@ -77,7 +77,7 @@ No size-cap errors. Shards will hold at most 10000 rows each.
 
 - Run `python3 eval/tools/acquire_bulk.py --spec eval/acquisition/training-v1.json --dry-run --data-dir /srv/sap-eval/training-v1` on the acquisition host to check actual free space against max_disk_bytes.
 - Implement or run the per-source download adapters outside CI: resume interrupted shards, verify SHA-256 checksums, skip finished shards, and stop at each source/language cap_hours and cap_bytes.
-- Inspect YODAS v3 French/Spanish shard listings, fill their hours/bytes/caps, and enable them only after the English run is checked.
+- Enable YODAS v3 French and Spanish only after the English run is checked; their sizes and caps are filled in.
 - Download English, French, and Spanish first; other languages can be enabled by adding per-language size rows to the spec.
 - Review the needs_review sources before export: Granary VoxPopuli CC0 audio, Loquacious CC0 components, and Fareez figshare CC0/CC-BY-4.0 mismatch.
 - Screen YouTube-derived sources (YODAS v3, Granary YODAS, Loquacious YODAS component) for real therapy or medical sessions and record youtube_screen=passed on cleared index rows.

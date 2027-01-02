@@ -171,8 +171,8 @@ dropped sources and the CC-BY-SA 4.0 policy update are in
 
 | Source | Enabled priority languages | Source size (hours / bytes) | Default cap per language | Licence / status | Transcript type | Notes |
 |---|---|---|---|---|---|---|
-| YODAS v3 | en (fr/es unmeasured, disabled) | en 17,000 h / 861 GB (full card 1.1M h / 55.7 TB) | 250 h / 12.65 GB | CC-BY-3.0 (card/tag mismatch), approved | automatic (3.7% manual) | YouTube; screen therapy/medical; cap first run. |
-| Granary YODAS-Granary | en, fr, es | estimated 8,300 h / 420 GB each | 250 h / 12.65 GB each | CC-BY-3.0, approved | machine_made | YouTube-derived; dedupe by video ID with YODAS/Loquacious. |
+| YODAS v3 | en (fr/es measured, disabled) | en ~346,300 h / 17.5 TB, fr ~39,300 h / 2.0 TB, es ~71,300 h / 3.6 TB (full card 1.1M h / 55.7 TB) | 250 h / 12.65 GB | CC-BY-3.0 (card/tag mismatch), approved | automatic (3.7% manual) | YouTube; screen therapy/medical; cap first run. |
+| Granary YODAS-Granary | en, fr, es | estimated en 115,900 h / 13.0 TB, fr 15,100 h / 1.7 TB, es 25,200 h / 2.8 TB | 113 h / 12.65 GB each | CC-BY-3.0, approved | machine_made | YouTube-derived; dedupe by video ID with YODAS/Loquacious. |
 | Granary VoxPopuli | en, fr, es | estimated en 500 h/15 GB, fr 200 h/6 GB, es 120 h/3.6 GB | en 200 h/6 GB, fr/es 100 h/3 GB | CC-BY-4.0 labels / CC0 audio, `needs_review` | machine_made | Needs review before export. |
 | LoquaciousSet | en | 25,000 h / 3.14 TB (250 h and 2,500 h splits) | 250 h / 31.4 GB | CC-BY 3.0/4.0 + CC0 component, `needs_review` | human (component mix; row-level metadata required) | Overlaps YODAS/People's Speech and MLS; CC0 review required. |
 | Multilingual LibriSpeech | en, fr, es | en 44,500 h/651 GB, fr 1,100 h/16 GB, es 960 h/14 GB | en 500 h/7.3 GB, fr/es 300 h/4.4 GB | CC-BY-4.0, approved | human | LibriVox overlap with Loquacious Libriheavy; dedupe by work ID. |
@@ -184,8 +184,8 @@ dropped sources and the CC-BY-SA 4.0 policy update are in
 | People's Speech CC-BY-SA subset | en | 3,100 h / ~41 GB | 500 h / 6.6 GB | CC-BY-SA-4.0, approved (policy change) | automatic | Reinstated after #129 share-alike policy update. |
 
 Dry-run totals from the checked-in report: 19 enabled source/language rows;
-approved rows 2,801.25 h / 95.14 GB planned, `needs_review` rows 701.8 h / 44.43 GB
-planned, all enabled 3,503.05 h / 139.57 GB (153.53 GB required with 1.1x disk headroom,
+approved rows 2,390.25 h / 95.14 GB planned, `needs_review` rows 701.8 h / 44.43 GB
+planned, all enabled 3,092.05 h / 139.57 GB (153.53 GB required with 1.1x disk headroom,
 below the 200 GB `max_disk_bytes` cap). Actual free-space checking is a manual target-host
 step (`--data-dir /srv/sap-eval/training-v1`).
 

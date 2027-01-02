@@ -63,6 +63,52 @@ scripts/l4_bench.py run --bucket my-bench-bucket --audio bench-audio/*.wav \
 Add `--diarization-image <image>` to include the diarization service, built from
 `services/onnx-diarization/Dockerfile`. Arguments after `--` go to `sap gpu-bench`.
 
+### Let the instance download audio from Hugging Face
+
+Use `--hf-language` in place of `--audio` to test on YODAS v3 without keeping a copy:
+
+```bash
+python3 -m pip install boto3 pyarrow
+scripts/l4_bench.py run --bucket my-bench-bucket --hf-language en --hf-hours 1 \
+  -- --batch-size 16 --parallel-segments 16
+```
+
+1. Your machine downloads about 10 MB of caption metadata and picks the recordings before
+   anything is launched. It takes 1-60 minute recordings in dataset order and skips those whose
+   captions are mostly music or silence, because `gpu-bench` fails on a recording with no text.
+2. The instance streams the 8 GB audio shard from Hugging Face, keeps only those recordings
+   (about 50 MB per hour) and stops after the last one.
+3. The audio is deleted with the instance. It never goes to S3 or your machine.
+
+No Hugging Face account is needed, and AWS doesn't charge for incoming traffic. You do pay for
+the instance while it downloads. The dataset revision is pinned, so the same language and hours
+give the same recordings on every instance type. `hf-sample.json` in the results lists them with
+checksums.
+
+- **Keep samples small.** One to three hours fill the batches. More audio costs GPU time without
+  making the speed result much more accurate. Every recording is also held in memory, at about
+  115 MB per hour, so the script stops at 40 hours.
+- **Allow enough time.** `gpu-bench` runs everything three times by default. At 10x real time,
+  two hours of audio take 36 minutes plus setup. Raise `--max-minutes` or pass `--repeat 1`.
+- **Use it for speed only.** YODAS captions are mostly automatic, so they can't score accuracy.
+  Use the evaluation corpus for that.
+- **The recordings aren't screened** for real therapy or medical sessions. Results contain word
+  and speaker counts but no transcripts. To drop a recording, add its ID to `item_ids` in
+  `eval/acquisition/training-blocklist.json`.
+
+To use the same sample on a local GPU, then delete it:
+
+```bash
+scripts/hf_audio.py plan --language en --hours 1 --output /tmp/sample.json
+scripts/hf_audio.py fetch --plan /tmp/sample.json --dest /tmp/bench-audio
+rm -r /tmp/bench-audio
+```
+
+The bucket keeps the compressed Docker image and small result files between runs. Delete them
+with `scripts/l4_bench.py cleanup --bucket my-bench-bucket`.
+
+### Limits and cost
+
 The script shows the most the run can cost and asks before it starts anything. It then uploads
 the image once per build, starts one `g6.xlarge`, waits, saves the results under
 `l4-bench-results/`, and deletes the instance.
